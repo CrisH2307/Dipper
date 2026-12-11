@@ -221,6 +221,7 @@ export class Doc {
   }
 
   private applyReady(op: Op, local = false): void {
+    let change: TextChange | null = null
     if (op.kind === 'ins') {
       const item: Item = {
         id: op.id,
@@ -235,18 +236,20 @@ export class Doc {
       }
       const raw = this.integrate(this.store, item)
       this.store.insertAt(raw, item)
-      if (this.listeners.size > 0) this.emit({ kind: 'ins', pos: this.store.visibleIndexOfRaw(raw), text: op.content, local, op })
+      if (this.listeners.size > 0) change = { kind: 'ins', pos: this.store.visibleIndexOfRaw(raw), text: op.content, local, op }
     } else {
       if (this.store.byId(op.target) === undefined) throw new Error(`op ${idKey(op.id)} deletes unknown ${idKey(op.target)}`)
       // The position must be read before the character is hidden.
       const pos = this.listeners.size > 0 ? this.store.visibleIndexOfRaw(this.store.indexOfId(op.target)) : 0
-      if (this.store.markDeleted(op.target) && this.listeners.size > 0) this.emit({ kind: 'del', pos, local, op })
+      if (this.store.markDeleted(op.target) && this.listeners.size > 0) change = { kind: 'del', pos, local, op }
     }
     this.next.set(op.id.agent, op.id.seq + 1)
     this.maxLamport = Math.max(this.maxLamport, op.lamport)
     for (const p of op.parents) if (this.frontier.get(p.agent)?.seq === p.seq) this.frontier.delete(p.agent)
     this.frontier.set(op.id.agent, op.id)
     this.log.push(op)
+    // Listeners run last, so they see the op in the version, the heads and the log.
+    if (change !== null) this.emit(change)
   }
 }
 

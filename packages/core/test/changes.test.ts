@@ -54,6 +54,19 @@ describe('change listener', () => {
     expect(seen.text()).toBe('ab')
   })
 
+  it('calls listeners after the op is counted in the version, the heads and the log', () => {
+    const d = new Doc('ann')
+    const seen: unknown[] = []
+    d.onChange((c) => seen.push([c.op.id.seq, d.version(), d.heads(), d.allOps().length, d.text()]))
+    d.insert(0, 'ab')
+    d.delete(0, 1)
+    expect(seen).toEqual([
+      [0, { ann: 1 }, [{ agent: 'ann', seq: 0 }], 1, 'a'],
+      [1, { ann: 2 }, [{ agent: 'ann', seq: 1 }], 2, 'ab'],
+      [2, { ann: 3 }, [{ agent: 'ann', seq: 2 }], 3, 'b'],
+    ])
+  })
+
   it('stops after unsubscribe', () => {
     const d = new Doc('ann')
     let calls = 0
