@@ -3,6 +3,7 @@ import { newReplicaId, readConfig } from './config.ts'
 import { byId, el } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
 import { createTextareaEditor } from './editor-textarea.ts'
+import { watchPending } from './pending.ts'
 import { STATUS_TEXT, pendingText, refusalText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import type { SyncStatus } from './sync.ts'
@@ -48,7 +49,9 @@ if (!result.ok) {
     pendingLabel.textContent = pendingText(count)
   }
 
-  const sync = new SyncClient({ url: relayUrl, docName, doc, onStatus: showStatus, onPending: showPending })
+  const sync = new SyncClient({ url: relayUrl, docName, doc, onStatus: showStatus, onPending: () => pending.refresh() })
+  // The count is read from the client, not taken from its callback: see `watchPending`.
+  const pending = watchPending(doc, () => sync.pending, showPending)
 
   let online = true
   offlineButton.addEventListener('click', () => {
@@ -76,7 +79,7 @@ if (!result.ok) {
 
   document.title = `Dipper: ${docName}`
   byId('app').hidden = false
-  showPending(0)
+  pending.refresh()
   sync.start()
   editor.focus()
 }
