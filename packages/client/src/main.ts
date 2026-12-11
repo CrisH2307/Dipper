@@ -7,7 +7,6 @@ import { createTextareaEditor } from './editor-textarea.ts'
 import type { Editor } from './editor.ts'
 import { indexedDbStorage } from './indexeddb-storage.ts'
 import { OfflineQueue } from './offline-queue.ts'
-import { watchPending } from './pending.ts'
 import { STATUS_TEXT, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import type { SyncStatus } from './sync.ts'
@@ -103,16 +102,13 @@ if (!result.ok) {
         showCarets()
       }
     },
-    onPending: () => pending.refresh(),
+    onPending: showPending,
     onAcked: (version) => queue?.acked(version),
     onPresence: (agent, state) => {
       cursors.receive(agent, state)
       showCarets()
     },
   })
-  // The count is read from the client, not taken from its callback: see `watchPending`.
-  const pending = watchPending(doc, () => sync.pending, showPending)
-
   let online = true
   offlineButton.addEventListener('click', () => {
     online = !online
@@ -145,7 +141,8 @@ if (!result.ok) {
   // Stored edits go into the document before the handshake, so the first hello already counts them.
   const begin = (found: number): void => {
     if (found > 0) restored = restoredText(found)
-    pending.refresh()
+    // The client reports the count only when it changes, so the first line is written here.
+    showPending(sync.pending)
     sync.start()
   }
   if (queue === null) begin(0)

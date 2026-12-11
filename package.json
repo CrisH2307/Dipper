@@ -10,8 +10,10 @@
   ],
   "scripts": {
     "build": "tsc -b packages/core/tsconfig.build.json",
-    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit",
+    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p e2e/tsconfig.json --noEmit",
     "test": "vitest run",
+    "e2e": "playwright test --project=chromium",
+    "walkthrough": "playwright test --project=walkthrough",
     "fuzz": "node packages/core/fuzz/run.ts",
     "bench": "node --expose-gc packages/core/bench/replay.ts",
     "dev:server": "node packages/server/src/main.ts",
@@ -20,6 +22,7 @@
     "build:client": "vite build packages/client"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@types/node": "22.20.8",
     "fast-check": "4.11.0",
     "typescript": "5.9.3",

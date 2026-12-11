@@ -1,6 +1,6 @@
 import type { Doc, Op } from '@dipper/core'
 import { codePointToUtf16, toWellFormed, unitsAt } from './text/codepoints.ts'
-import { diffText } from './text/diff.ts'
+import { applyEdit, diffText } from './text/diff.ts'
 
 /**
  * The link between a textarea and a `Doc`, without the DOM: the textarea is
@@ -52,15 +52,12 @@ export const bindTextarea = (doc: Doc, host: TextareaHost): TextareaBinding => {
     const edit = diffText(shown, clean, end)
     shown = clean
     if (edit === null) return []
-    const ops: Op[] = []
     writing = true
     try {
-      if (edit.deleteCount > 0) ops.push(...doc.delete(edit.pos, edit.deleteCount))
-      if (edit.insert !== '') ops.push(...doc.insert(edit.pos, edit.insert))
+      return applyEdit(doc, edit)
     } finally {
       writing = false
     }
-    return ops
   }
 
   const stop = doc.onChange((change) => {
