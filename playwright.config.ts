@@ -20,7 +20,11 @@ export default defineConfig({
   use: { baseURL: PAGES },
   // `channel: 'chromium'` runs the full browser without a window, not the separate headless shell: the tests
   // exist to see what a person's browser does with keys, the DOM and IndexedDB.
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], channel: 'chromium' } }],
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
+    // The recorded walkthrough: slow on purpose, so it is a project of its own and `npm run e2e` stays fast.
+    { name: 'walkthrough', testMatch: '**/*.walkthrough.ts', use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
+  ],
   webServer: {
     // The same command a person runs: the relay on 8787 and the pages on 5173.
     command: 'npm run dev',
