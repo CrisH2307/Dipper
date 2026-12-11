@@ -55,7 +55,7 @@ describe('checked store', () => {
     expect(store.indexOfId(id('ann', 1))).toBe(2)
     expect(store.rawIndexOfVisible(1)).toBe(1)
     expect(store.visibleIndexOfRaw(3)).toBe(2)
-    expect(store.items().map((it) => it.content)).toEqual(['a', 'b', 'c'])
+    expect(store.items().map((x) => x.content)).toEqual(['a', 'b', 'c'])
     expect(() => store.verify()).not.toThrow()
   })
 

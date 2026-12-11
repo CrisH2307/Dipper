@@ -5,6 +5,10 @@ import type { Id, Item } from '../types.ts'
  * talks to this interface, so the linear array (M1) can be swapped for a
  * balanced tree (M4) without touching the ordering code, and the array stays
  * available as a test oracle.
+ *
+ * Items handed out are for reading. A store may return copies, so the only
+ * way to change one is `markDeleted`. IDs are unique: inserting an ID twice
+ * throws.
  */
 export interface ItemStore {
   /** Number of items, tombstones included. */
