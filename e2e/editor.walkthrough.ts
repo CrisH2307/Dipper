@@ -77,6 +77,10 @@ test('walkthrough: two tabs, carets, offline edits and a reload', async ({ brows
     await type(a, 'Hello from tab A.')
     await expect.poll(() => editorText(b)).toBe('Hello from tab A.')
     await expect(content(b).locator('.cm-remote-caret')).toHaveCount(1)
+    // Nobody reviews the video before it is handed over, so what it is meant to show must be on screen.
+    await expect(content(a)).toBeInViewport()
+    await expect(content(b)).toBeInViewport()
+    await expect(content(b).locator('.cm-remote-caret')).toBeInViewport()
     await shot('tab-a-types')
 
     await step('3. Tab B types on a new line. Tab A shows it.')
@@ -90,6 +94,7 @@ test('walkthrough: two tabs, carets, offline edits and a reload', async ({ brows
     await content(b).press('ArrowLeft')
     for (let i = 0; i < 'tab B'.length; i++) await content(b).press('Shift+ArrowLeft', { delay: KEY_MS })
     await expect.poll(() => remoteSelectionText(a)).toBe('tab B')
+    await expect(content(a).locator('.cm-remote-selection').first()).toBeInViewport()
     await page.waitForTimeout(STEP_MS)
     await shot('selection')
 
@@ -109,6 +114,7 @@ test('walkthrough: two tabs, carets, offline edits and a reload', async ({ brows
     await step('6. Tab B goes offline and types. Tab A does not get it.')
     await b.locator('#offline').click()
     await expect(b.locator('#status')).toHaveAttribute('data-status', 'offline')
+    await expect(b.locator('#status')).toBeInViewport()
     await type(b, ' (typed offline)')
     await page.waitForTimeout(STEP_MS)
     expect(await editorText(a)).toBe(afterBoth)
@@ -122,6 +128,7 @@ test('walkthrough: two tabs, carets, offline edits and a reload', async ({ brows
     await page.locator('#b').evaluate((frame) => (frame as HTMLIFrameElement).contentWindow?.location.reload())
     await expectLive(b)
     await expect(b.locator('#notice')).toContainText('edits from an earlier visit')
+    await expect(b.locator('#notice')).toBeInViewport()
     await expect.poll(() => editorText(a)).toContain('(typed offline)')
     const merged = await sameText(a, b)
     expect(merged).toContain('(typed online)')
