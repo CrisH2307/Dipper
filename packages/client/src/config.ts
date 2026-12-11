@@ -61,12 +61,14 @@ const isWebSocketUrl = (value: string): boolean => {
 /**
  * A fresh replica ID: 48 random bits as 12 hex digits. Every page load gets
  * a new one. Two tabs that shared an ID would both mint `(agent, seq)` pairs
- * from 0, and the same ID would then name two different ops. Storage cannot
- * prevent that: a duplicated tab copies `sessionStorage`.
+ * from 0, and the same ID would then name two different ops. An ID kept in
+ * `sessionStorage` would not prevent that: a page opened from another page
+ * starts with a copy of the opener's `sessionStorage` (MDN, "Window:
+ * sessionStorage property").
  *
- * `crypto.getRandomValues` and not `crypto.randomUUID`: the second exists
- * only on secure origins, and the demo may be opened over plain HTTP from
- * another machine on the network.
+ * `crypto.getRandomValues` and not `crypto.randomUUID`: MDN lists the second
+ * as available only in secure contexts (HTTPS), and the demo may be opened
+ * over plain HTTP from another machine on the network.
  */
 export const newReplicaId = (fill: (bytes: Uint8Array) => void = (bytes) => crypto.getRandomValues(bytes)): string => {
   const bytes = new Uint8Array(6)
