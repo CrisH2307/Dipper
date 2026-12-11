@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, ProtocolError, decode, encode, nextSeq } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
-import { SNAPSHOT_EVERY, buildSnapshot } from './snapshot.ts'
+import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue } from './snapshot.ts'
 import type { OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
 /** One client as the relay sees it. The socket code implements this, tests fake it. */
@@ -159,7 +159,11 @@ export class Relay {
     room.sessions.set(hello.agent, session)
     // A client with nothing gets the snapshot and only the ops after it. Any
     // other client gets ops: a snapshot cannot be merged into a document.
-    const saved = Object.keys(hello.version).length === 0 ? room.snapshot : null
+    const empty = Object.keys(hello.version).length === 0
+    // During a long run the snapshot may be far behind. Catch it up first, so a
+    // welcome never carries `snapshotEvery` loose ops or more.
+    if (empty && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
+    const saved = empty ? room.snapshot : null
     const ops = room.log
       .readFrom(saved?.seq ?? 0)
       .filter((entry) => entry.op.id.seq >= nextSeq(hello.version, entry.op.id.agent))
@@ -209,7 +213,7 @@ export class Relay {
     if (fresh.length > 0) this.tellOthers(room, session, { t: 'ops', ops: fresh })
     if (stopped !== null) this.fail(session, stopped.code, stopped.why, room.log.algorithm)
     // Last, so nobody waits for a snapshot before seeing the ops that caused it.
-    if (this.rooms.get(room.name) === room && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
+    if (this.rooms.get(room.name) === room && snapshotDue(room.log.size, room.snapshot?.seq ?? 0, this.snapshotEvery)) this.takeSnapshot(room)
   }
 
   /** Presence is passed on and never logged: it describes a connection, not the document. */

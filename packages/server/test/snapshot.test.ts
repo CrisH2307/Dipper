@@ -3,7 +3,7 @@ import { Doc, rgaIntegrate } from '@dipper/core'
 import type { Integrate, Op, Version } from '@dipper/core'
 import { Relay } from '../src/relay.ts'
 import type { RelayOptions } from '../src/relay.ts'
-import { SNAPSHOT_EVERY, buildSnapshot } from '../src/snapshot.ts'
+import { SNAPSHOT_EVERY, SNAPSHOT_GROWTH, buildSnapshot, snapshotDue } from '../src/snapshot.ts'
 import { MemoryStores } from '../src/store/memory.ts'
 import type { OpLogStore, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
 import { Conn, frame, history } from './helpers.ts'
@@ -114,9 +114,92 @@ describe('buildSnapshot', () => {
 })
 
 describe('relay snapshots', () => {
-  it('snapshots every 1,000 logged ops unless told otherwise', () => {
+  it('waits at least 1,000 logged ops between snapshots unless told otherwise', () => {
     expect(SNAPSHOT_EVERY).toBe(1000)
     expect(() => new Relay(new MemoryStores(), { snapshotEvery: 0 })).toThrow(RangeError)
+  })
+
+  it('waits longer for the next snapshot the more the last one covers', () => {
+    expect(SNAPSHOT_GROWTH).toBe(0.5)
+    // Nothing covered yet, or little: the shortest wait decides.
+    expect(snapshotDue(999, 0, 1000)).toBe(false)
+    expect(snapshotDue(1000, 0, 1000)).toBe(true)
+    expect(snapshotDue(2499, 1500, 1000)).toBe(false)
+    expect(snapshotDue(2500, 1500, 1000)).toBe(true)
+    // Above that, half of what is covered.
+    expect(snapshotDue(149_999, 100_000, 1000)).toBe(false)
+    expect(snapshotDue(150_000, 100_000, 1000)).toBe(true)
+  })
+
+  it('takes a number of snapshots during one long run that grows with the logarithm of its length', () => {
+    const count = (length: number): { seqs: number[]; text: string; expected: string } => {
+      const source = new Doc('ann')
+      source.insert(0, 'abcdefghi\n'.repeat(length / 10))
+      const seqs: number[] = []
+      const stores = wrap(new MemoryStores(), (log) => ({
+        saveSnapshot: (snapshot) => {
+          seqs.push(snapshot.seq)
+          log.saveSnapshot(snapshot)
+        },
+      }))
+      const { join, push } = setup(stores, { snapshotEvery: 10 })
+      push(join('ann').conn, source.allOps(), 20)
+      return { seqs, text: join('fresh').doc.text(), expected: source.text() }
+    }
+    const short = count(2000)
+    const long = count(8000)
+    // A snapshot every 10 ops would be 200 and 800 of them.
+    expect(short.seqs.length).toBeLessThan(20)
+    expect(long.seqs.length).toBeLessThan(short.seqs.length + 6)
+    // Each one covers at least half as much again as the one before.
+    for (const { seqs } of [short, long]) {
+      for (let i = 1; i < seqs.length - 1; i++) expect(seqs[i]!).toBeGreaterThanOrEqual(seqs[i - 1]! * (1 + SNAPSHOT_GROWTH))
+    }
+    expect(short.text).toBe(short.expected)
+    expect(long.text).toBe(long.expected)
+  })
+
+  it('brings the snapshot up to date for a client that joins with nothing in the middle of a long run', () => {
+    const source = new Doc('ann')
+    source.insert(0, 'abcdefghi\n'.repeat(300))
+    const ops = source.allOps()
+    let saves = 0
+    const stores = wrap(new MemoryStores(), (log) => ({
+      saveSnapshot: (snapshot) => {
+        saves++
+        log.saveSnapshot(snapshot)
+      },
+    }))
+    const { join, push } = setup(stores, { snapshotEvery: 50 })
+    const writer = join('ann')
+    // 2,000 ops: the last snapshot during the run is far behind the log by now.
+    push(writer.conn, ops.slice(0, 2000), 20)
+    const during = saves
+
+    // A client that holds something gets ops and causes no snapshot.
+    const returning = join('returning', { ann: 1 })
+    expect(returning.welcome.ops.length).toBe(1999)
+    expect(saves).toBe(during)
+
+    const fresh = join('fresh')
+    expect(saves).toBe(during + 1)
+    expect(fresh.welcome.snapshot).toBeDefined()
+    expect(fresh.welcome.ops).toEqual([])
+    expect(fresh.doc.text()).toBe(source.text().slice(0, 2000))
+
+    // Fewer than 50 new ops: the next empty join gets them loose and no new snapshot is built.
+    push(writer.conn, ops.slice(2000, 2049), 20)
+    const next = join('next')
+    expect(saves).toBe(during + 1)
+    expect(next.welcome.ops.length).toBe(49)
+    expect(next.doc.text()).toBe(source.text().slice(0, 2049))
+
+    // One more op makes it 50.
+    push(writer.conn, ops.slice(2049, 2050), 20)
+    const last = join('last')
+    expect(saves).toBe(during + 2)
+    expect(last.welcome.ops).toEqual([])
+    expect(last.doc.text()).toBe(source.text().slice(0, 2050))
   })
 
   it('saves a snapshot every N logged ops and sends it to a client that has nothing (20 seeds)', () => {
