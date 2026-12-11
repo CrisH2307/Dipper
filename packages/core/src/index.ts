@@ -16,3 +16,15 @@ export { check, generate, shrink } from './sim/fuzz.ts'
 export type { CheckOptions, FuzzConfig, FuzzRun, Verdict } from './sim/fuzz.ts'
 export { playScenario, scenarioText, scenarios } from './scenarios.ts'
 export type { Scenario, ScenarioEdit } from './scenarios.ts'
+export { PROTOCOL_VERSION, ProtocolError, decode, encode, isValidDocName } from './protocol.ts'
+export type {
+  AckMessage,
+  ClientMessage,
+  ErrorCode,
+  ErrorMessage,
+  HelloMessage,
+  Message,
+  OpsMessage,
+  ServerMessage,
+  WelcomeMessage,
+} from './protocol.ts'
