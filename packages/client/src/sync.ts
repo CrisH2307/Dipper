@@ -258,7 +258,9 @@ export class SyncClient {
         } catch {
           // This document began as a snapshot, so it cannot resend the ops
           // that came before it. A relay that asks for them has lost its log.
-          this.refuse('the relay has lost ops that this document was loaded without and cannot send again')
+          // A client that holds the whole history can fill the log in again,
+          // so this is a wait and not a refusal: ask again later.
+          this.onClose('the relay lacks ops that this document was loaded without: waiting for another client to send them')
           return
         }
         this.acked = { ...message.version }
@@ -294,14 +296,14 @@ export class SyncClient {
     }
   }
 
-  private onClose(): void {
+  private onClose(detail?: string): void {
     this.stopHeartbeat()
     const socket = this.socket
     this.socket = null
     this.outbox = []
     socket?.close()
     if (!this.online || this.stopListening === null || this.state === 'refused') return
-    this.setStatus('connecting')
+    this.setStatus('connecting', detail)
     const delay = this.retryMs
     this.retryMs = Math.min(this.retryMs * 2, this.options.retry?.maxMs ?? 5000)
     this.retryHandle = (this.options.setTimer ?? setTimeout)(() => {

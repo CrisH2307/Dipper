@@ -45,7 +45,9 @@ if (!result.ok) {
     if (status === 'refused') {
       showNotice(refusalText(detail))
     } else if (status === 'connecting') {
-      slowTimer = setTimeout(() => showNotice(slowConnectText(relayUrl), true), 2500)
+      // A reason comes with the status only when the relay answered and the client has to wait: show it at once.
+      if (detail !== undefined) showNotice(`${detail}.`, true)
+      else slowTimer = setTimeout(() => showNotice(slowConnectText(relayUrl), true), 2500)
     } else {
       showNotice(status === 'live' ? restored : null, true)
       if (status === 'live') restored = null

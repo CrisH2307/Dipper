@@ -235,7 +235,8 @@ describe('sync client and relay, simulated network', () => {
         expect(peer.doc.itemIds(), label).toEqual(first!.doc.itemIds())
       }
       // The relay's log holds every op once and replays, front to back, to the same document.
-      expect(log.length, label).toBe(first!.doc.allOps().length)
+      // Counted from the version: a peer that began as a snapshot does not hold the ops before it.
+      expect(log.length, label).toBe(Object.values(first!.doc.version()).reduce((sum, seq) => sum + seq, 0))
       const replica = new Doc('replica')
       for (const op of log) expect(replica.apply(op), label).toBe(1)
       expect(replica.itemIds(), label).toEqual(first!.doc.itemIds())

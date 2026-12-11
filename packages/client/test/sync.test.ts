@@ -575,7 +575,7 @@ describe('snapshot in the welcome', () => {
     expect(statuses.at(-1)).toEqual(['live'])
   })
 
-  it('refuses a relay that asks for ops from before the snapshot', () => {
+  it('waits and tries again when the relay asks for ops from before the snapshot', () => {
     const { doc, client, socket, fire, statuses, due } = harness()
     const { author, snapshot, tail } = served()
     client.start()
@@ -587,11 +587,18 @@ describe('snapshot in the welcome', () => {
     socket().take()
     // A relay whose log is gone: it holds nothing and expects the client to fill it in.
     socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
-    expect(client.status).toBe('refused')
-    expect(statuses.at(-1)?.[1]).toMatch(/lost ops/)
+    expect(client.status).toBe('connecting')
+    expect(statuses.at(-1)?.[1]).toMatch(/lacks ops/)
     expect(socket().closed).toBe(true)
-    expect(due()).toEqual([])
+    expect(due()).toHaveLength(1)
     expect(doc.text()).toBe('ello!')
+    // Once a client that holds the whole history has filled the log in again, the next try goes through.
+    fire()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [] })
+    expect(client.status).toBe('live')
+    expect(client.pending).toBe(0)
   })
 })
 
