@@ -502,3 +502,91 @@ describe('stop', () => {
     expect(client.status).toBe('connecting')
   })
 })
+
+describe('snapshot in the welcome', () => {
+  /** A document other replicas wrote, as a relay would hand it over: a snapshot, then the ops after it. */
+  const served = () => {
+    const author = new Doc('bob')
+    author.insert(0, 'hello')
+    author.delete(0, 1)
+    const snapshot = author.snapshot()
+    const tail = author.insert(4, '!')
+    return { author, snapshot, tail }
+  }
+
+  it('loads the snapshot, applies the ops after it, and sends nothing back', () => {
+    const { doc, client, socket } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    expect(doc.text()).toBe('ello!')
+    expect(doc.itemIds()).toEqual(author.itemIds())
+    expect(socket().take()).toEqual([])
+    expect(client.status).toBe('live')
+    expect(client.pending).toBe(0)
+  })
+
+  it('keeps syncing edits made on top of a snapshot, across a reconnect', async () => {
+    const { doc, client, socket, fire } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    socket().take()
+    const mine = doc.insert(0, 'X')
+    await tick()
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+
+    // The relay never acked: the next handshake sends the edit again.
+    socket().drop()
+    fire()
+    socket().open()
+    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { bob: 7, ann: 1 } }])
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [] })
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+    expect(client.status).toBe('live')
+  })
+
+  it('asks again when an edit was made before the snapshot arrived', () => {
+    const { doc, client, socket, fire, statuses } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    expect(socket().take()).toEqual([expect.objectContaining({ t: 'hello', version: {} })])
+    const mine = doc.insert(0, 'X')
+    const first = socket()
+    first.receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    expect(first.closed).toBe(true)
+    expect(doc.text()).toBe('X')
+    expect(client.status).toBe('connecting')
+
+    fire()
+    socket().open()
+    expect(socket().take()).toEqual([expect.objectContaining({ t: 'hello', version: { ann: 1 } })])
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: author.allOps() })
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+    expect(doc.text()).toBe('Xello!')
+    expect(statuses.at(-1)).toEqual(['live'])
+  })
+
+  it('refuses a relay that asks for ops from before the snapshot', () => {
+    const { doc, client, socket, fire, statuses, due } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    socket().drop()
+    fire()
+    socket().open()
+    socket().take()
+    // A relay whose log is gone: it holds nothing and expects the client to fill it in.
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(client.status).toBe('refused')
+    expect(statuses.at(-1)?.[1]).toMatch(/lost ops/)
+    expect(socket().closed).toBe(true)
+    expect(due()).toEqual([])
+    expect(doc.text()).toBe('ello!')
+  })
+})

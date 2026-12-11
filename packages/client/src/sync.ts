@@ -80,6 +80,9 @@ export const platformSocket: SocketFactory = (url, handlers) => {
  * other lacks. So first load, reconnect after a drop and reconnect after
  * offline edits are one code path, and an op sent twice is harmless because
  * the relay and every `Doc` ignore duplicates.
+ *
+ * A document that holds nothing may be answered with a snapshot and the ops
+ * after it, in place of every op from the start.
  */
 export class SyncClient {
   private readonly options: SyncOptions
@@ -204,9 +207,28 @@ export class SyncClient {
     }
     switch (message.t) {
       case 'welcome': {
+        if (message.snapshot !== undefined) {
+          // The relay answers a hello that claimed nothing with a snapshot. If
+          // an edit was made since that hello, the document is no longer empty
+          // and cannot load it: ask again, saying what it holds now.
+          if (Object.keys(this.doc.version()).length > 0) {
+            this.onClose()
+            return
+          }
+          this.doc.loadSnapshot(message.snapshot)
+        }
         this.doc.applyAll(message.ops)
+        let missing: Op[]
+        try {
+          missing = this.doc.opsSince(message.version)
+        } catch {
+          // This document began as a snapshot, so it cannot resend the ops
+          // that came before it. A relay that asks for them has lost its log.
+          this.refuse('the relay has lost ops that this document was loaded without and cannot send again')
+          return
+        }
         this.acked = { ...message.version }
-        this.sendOps(this.doc.opsSince(message.version))
+        this.sendOps(missing)
         this.retryMs = this.options.retry?.baseMs ?? 250
         this.setStatus('live')
         this.reportPending()
