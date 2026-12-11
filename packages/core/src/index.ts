@@ -31,6 +31,7 @@ export type {
   HelloMessage,
   Message,
   OpsMessage,
+  PresenceMessage,
   ServerMessage,
   WelcomeMessage,
 } from './protocol.ts'

@@ -66,4 +66,22 @@ describe('protocol', () => {
     expect(isValidDocName('notes-2026_a')).toBe(true)
     for (const name of ['', 'a/b', '../x', 'a b', 'x'.repeat(65), 7, null]) expect(isValidDocName(name)).toBe(false)
   })
+
+  it('carries a snapshot in a welcome and rejects a broken one', () => {
+    const d = new Doc('ann')
+    d.insert(0, 'hi')
+    const welcome = { ...base, t: 'welcome', doc: 'notes', version: d.version(), ops: [], snapshot: d.snapshot() }
+    expect(decode(JSON.stringify(welcome))).toEqual(welcome)
+    expect(codeOf(JSON.stringify({ ...welcome, snapshot: { ...d.snapshot(), format: 0 } }))).toBe('bad-message')
+    expect(codeOf(JSON.stringify({ ...welcome, snapshot: null }))).toBe('bad-message')
+  })
+
+  it('carries presence with a caret or with null for leaving', () => {
+    const here = { ...base, t: 'presence', agent: 'ann', state: { head: { agent: 'bob', seq: 3 }, anchor: null } }
+    expect(decode(JSON.stringify(here))).toEqual(here)
+    expect(codeOf(JSON.stringify({ ...here, state: null }))).toBe('ok')
+    expect(codeOf(JSON.stringify({ ...here, agent: '' }))).toBe('bad-message')
+    expect(codeOf(JSON.stringify({ ...here, state: { head: 1, anchor: null } }))).toBe('bad-message')
+    expect(codeOf(JSON.stringify({ ...base, t: 'presence', agent: 'ann' }))).toBe('bad-message')
+  })
 })

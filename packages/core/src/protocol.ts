@@ -1,5 +1,9 @@
 import { assertOpShape } from './doc.ts'
 import { isValidAgent } from './id.ts'
+import { isPresenceState } from './presence.ts'
+import type { PresenceState } from './presence.ts'
+import { assertSnapshotShape } from './snapshot.ts'
+import type { Snapshot } from './snapshot.ts'
 import type { Op, Version } from './types.ts'
 
 /**
@@ -11,10 +15,13 @@ import type { Op, Version } from './types.ts'
  *   1. client -> hello    its version vector
  *   2. relay  -> welcome  the ops the client lacks, and the relay's vector
  *   3. client -> ops      the ops the relay lacks
+ * A client that says it has nothing may get a snapshot in the welcome, with
+ * only the ops after it.
  * After that both sides send `ops` as edits happen. The relay answers a
  * client's `ops` with `ack` once they are in its log.
  */
-export const PROTOCOL_VERSION = 1
+/** 2 since M6: a welcome may carry a snapshot, and `presence` exists. A version 1 peer can read neither. */
+export const PROTOCOL_VERSION = 2
 
 export type ErrorCode =
   | 'bad-message' // not JSON, or the wrong shape
@@ -42,8 +49,13 @@ export interface WelcomeMessage extends Envelope {
   readonly doc: string
   /** What the relay has, so the client can send the rest. */
   readonly version: Version
-  /** Everything the client lacks, in a causal order. */
+  /** Everything the client lacks, in a causal order. With a snapshot: everything after the snapshot. */
   readonly ops: readonly Op[]
+  /**
+   * Sent only to a client that said it has nothing, when the relay holds a
+   * snapshot: the document up to some point, in place of the ops before it.
+   */
+  readonly snapshot?: Snapshot
 }
 
 export interface OpsMessage extends Envelope {
@@ -63,8 +75,17 @@ export interface ErrorMessage extends Envelope {
   readonly message: string
 }
 
-export type ClientMessage = HelloMessage | OpsMessage
-export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage
+/**
+ * Where an agent's caret is, or null when it left. A client sends its own,
+ * the relay passes it to the others in the document. Never logged.
+ */
+export interface PresenceMessage extends Envelope {
+  readonly t: 'presence'
+  readonly agent: string
+  readonly state: PresenceState | null
+}
+export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage
+export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage
 export type Message = ClientMessage | ServerMessage
 
 /** Thrown by `decode`. `code` is what the relay reports back before closing. */
@@ -95,6 +116,15 @@ const isOps = (v: unknown): v is Op[] => {
   }
 }
 
+const isSnapshot = (v: unknown): v is Snapshot => {
+  try {
+    assertSnapshotShape(v)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export const encode = (message: Message): string => JSON.stringify(message)
 
 /**
@@ -115,14 +145,16 @@ export const decode = (raw: string): Message => {
     m.t === 'hello'
       ? isValidDocName(m.doc) && isValidAgent(m.agent) && isVersion(m.version)
       : m.t === 'welcome'
-        ? isValidDocName(m.doc) && isVersion(m.version) && isOps(m.ops)
+        ? isValidDocName(m.doc) && isVersion(m.version) && isOps(m.ops) && (m.snapshot === undefined || isSnapshot(m.snapshot))
         : m.t === 'ops'
           ? isOps(m.ops)
           : m.t === 'ack'
             ? isVersion(m.version)
             : m.t === 'error'
               ? typeof m.code === 'string' && typeof m.message === 'string'
-              : false
+              : m.t === 'presence'
+                ? isValidAgent(m.agent) && (m.state === null || isPresenceState(m.state))
+                : false
   if (!ok) throw new ProtocolError('bad-message', `malformed ${typeof m.t === 'string' ? m.t : 'message'}`)
   return m as unknown as Message
 }
