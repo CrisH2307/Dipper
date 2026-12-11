@@ -77,9 +77,10 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `npm test` | All unit, property and acceptance tests (vitest). |
+| `npm run e2e` | The pages in headless Chromium, with the relay running (Playwright). Needs `npx playwright install chromium` once. |
 | `npm run fuzz` | The convergence fuzzer: 10,000 seeded runs for each ordering rule. |
 | `npm run bench` | Replays real editing traces and prints the timings. Takes about 13 minutes. |
-| `npm run typecheck` | Type checks core, client and server. |
+| `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
 
 The relay reads `PORT` (default 8787) and `DATA_DIR` (default `data`).
