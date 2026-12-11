@@ -15,6 +15,7 @@
     "fuzz": "node packages/core/fuzz/run.ts",
     "bench": "node --expose-gc packages/core/bench/replay.ts",
     "dev:server": "node packages/server/src/main.ts",
+    "dev": "node scripts/dev.mjs",
     "dev:client": "vite packages/client",
     "build:client": "vite build packages/client"
   },
