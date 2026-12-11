@@ -28,7 +28,10 @@ export class Doc {
   private readonly store: ItemStore
   private readonly next = new Map<string, number>()
   private readonly pending = new Map<string, Op>()
-  private frontier = new Map<string, Id>()
+  // Keyed by agent: an op follows every earlier op of its own agent, so an
+  // agent has at most one head. Building an ID string per op to key this map
+  // was a fifth of remote apply time (docs/BENCHMARKS.md).
+  private readonly frontier = new Map<string, Id>()
   private readonly log: Op[] = []
   private maxLamport = 0
 
@@ -150,7 +153,7 @@ export class Doc {
    */
   apply(op: Op): number {
     assertOpShape(op)
-    if (this.hasSeen(op.id) || this.pending.has(idKey(op.id))) return 0
+    if (this.hasSeen(op.id) || (this.pending.size > 0 && this.pending.has(idKey(op.id)))) return 0
     if (!this.isReady(op)) {
       this.pending.set(idKey(op.id), op)
       return 0
@@ -212,8 +215,8 @@ export class Doc {
     }
     this.next.set(op.id.agent, op.id.seq + 1)
     this.maxLamport = Math.max(this.maxLamport, op.lamport)
-    for (const p of op.parents) this.frontier.delete(idKey(p))
-    this.frontier.set(idKey(op.id), op.id)
+    for (const p of op.parents) if (this.frontier.get(p.agent)?.seq === p.seq) this.frontier.delete(p.agent)
+    this.frontier.set(op.id.agent, op.id)
     this.log.push(op)
   }
 }

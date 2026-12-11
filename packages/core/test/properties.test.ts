@@ -1,8 +1,8 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { stores } from '../fuzz/config.ts'
-import { Doc, fugueMaxIntegrate, rgaIntegrate, sameIds } from '../src/index.ts'
-import type { DocOptions, Op } from '../src/index.ts'
+import { Doc, fugueMaxIntegrate, idKey, rgaIntegrate, sameIds } from '../src/index.ts'
+import type { DocOptions, Id, Op } from '../src/index.ts'
 
 const AGENTS = ['ann', 'bob', 'cat'] as const
 
@@ -29,6 +29,39 @@ const run = (options: DocOptions, edits: Edit[], syncs: boolean[]): { docs: Doc[
 }
 
 const RUNS = 300
+
+/** The frontier by its definition: drop what an op names as a parent, then add the op. */
+const headsOf = (doc: Doc): Id[] => {
+  const heads = new Map<string, Id>()
+  for (const op of doc.allOps()) {
+    for (const p of op.parents) heads.delete(idKey(p))
+    heads.set(idKey(op.id), op.id)
+  }
+  return [...heads.values()]
+}
+
+describe('causal frontier', () => {
+  it('heads are the applied ops that no applied op names as a parent, in the same order', () => {
+    fc.assert(
+      fc.property(fc.array(editArb, { maxLength: 40 }), fc.array(fc.boolean(), { maxLength: 40 }), fc.infiniteStream(fc.nat()), (edits, syncs, stream) => {
+        const { docs, ops } = run({}, edits, syncs)
+        // Replicas are checked while only partly in sync, then a late one that got the ops shuffled.
+        for (const d of docs) expect(d.heads()).toEqual(headsOf(d))
+        const shuffled = [...ops]
+        const it = stream[Symbol.iterator]()
+        for (let i = shuffled.length - 1; i > 0; i--) {
+          const j = it.next().value! % (i + 1)
+          ;[shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!]
+        }
+        const late = new Doc('zed')
+        late.applyAll(shuffled)
+        expect(late.heads()).toEqual(headsOf(late))
+        expect(late.heads().length).toBeLessThanOrEqual(AGENTS.length)
+      }),
+      { numRuns: RUNS },
+    )
+  })
+})
 
 // Every property must hold for every ordering, on the linear store and on a
 // small tree whose every answer is compared with the linear store.
