@@ -221,3 +221,28 @@ Not proven, not done:
 - The order in which ops that become ready at the same moment are applied has changed. Any such order is causal and all replicas converge (the fuzzer compares text and item IDs), but `allOps()` of a replica that received ops out of order can list them in another causal order than before.
 - A client of the relay rarely buffers at all, because the relay sends ops in causal order. This removes a worst case. It does not speed up a normal session.
 - The old code was timed once at 80,000 ops, not five times.
+
+## Faster editor binding on large documents (2026-12-11)
+
+Measured first: the CodeMirror binding found every position by scanning the editor text from its start. That is one scan per remote op, per typed character and per caret move. 2,000 remote inserts into 400,000 characters took 2,993 ms.
+
+Done:
+
+- When the editor's length in UTF-16 units equals the document's length in code points, the text has no surrogate pair, and an index is an offset. The binding, the caret drawing and the selection report then read no text (DESIGN.md, "Positions are converted without reading the text when it holds no surrogate pair").
+- `npm run bench:editor` measures remote inserts and typing at three document sizes, with and without an emoji. Its commit comes before the change.
+
+Numbers (2,000 ops, ms, median of 3, full tables in BENCHMARKS.md):
+
+| Characters | Remote before | Remote after | Typed before | Typed after |
+| --- | --- | --- | --- | --- |
+| 20,000 | 208 | 13 | 218 | 18 |
+| 100,000 | 833 | 11 | 934 | 16 |
+| 400,000 | 2,993 | 13 | 3,502 | 17 |
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 512 tests pass, eleven of them new. The new tests compare the fast answers with the scan for texts with and without pairs, run two bound editors under random edits with no two-unit character, and check with a spy that a bound editor without such a character does not scan its text. That last test fails when the count handed to the fast path is off by one in either direction (tried by hand, three variants).
+
+Not proven, not done:
+
+- A text with at least one emoji, or any other character outside the basic plane, is as slow as before. The fix (a sorted list of pair positions) is described in DESIGN.md and not built.
+- Measured without a view. Nothing here shows how a browser feels with 400,000 characters.
+- The textarea binding is unchanged. It rewrites the whole textarea value on every remote op, so it stays O(document) per op by design.
