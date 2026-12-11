@@ -29,8 +29,8 @@ export class Doc {
   private readonly next = new Map<string, number>()
   private readonly pending = new Map<string, Op>()
   // Keyed by agent: an op follows every earlier op of its own agent, so an
-  // agent has at most one head. Building an ID string per op to key this map
-  // was a fifth of remote apply time (docs/BENCHMARKS.md).
+  // agent has at most one head. Keying this map by an ID string built per op
+  // cost about a fifth of remote apply time (docs/BENCHMARKS.md).
   private readonly frontier = new Map<string, Id>()
   private readonly log: Op[] = []
   private maxLamport = 0

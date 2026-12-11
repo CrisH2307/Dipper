@@ -16,9 +16,9 @@ const replay = (store: () => ItemStore): Doc => {
 
 const STORES: Array<[name: string, store: () => ItemStore, timeout: number]> = [
   ['tree', () => new TreeStore(), 5_000],
-  // The linear store is O(n) per op: this test measured about 12 s on a
-  // 2.30 GHz Xeon, against 0.7 s on the tree, so it needs more than the
-  // default 5 s. It stays in, because the linear store is the oracle.
+  // The linear store is O(n) per op: this test measured 12 to 15 s on a
+  // 2.30 GHz Xeon, against 0.5 to 0.7 s on the tree, so it needs more than
+  // the default 5 s. It stays in, because the linear store is the oracle.
   ['linear', () => new LinearStore(), 120_000],
 ]
 

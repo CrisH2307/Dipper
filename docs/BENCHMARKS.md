@@ -1,0 +1,153 @@
+# Benchmarks
+
+Real editing traces replayed through `Doc`, once on the linear store (before M4) and once on the tree store (after M4). Everything on this page except the section "Yardsticks" was measured on the machine below. The trace files and their licences are described in `packages/core/bench/traces/ATTRIBUTION.md`.
+
+## How it was run
+
+```
+npm run bench
+```
+
+which is `node --expose-gc packages/core/bench/replay.ts`. The run below took 760 s (12 min 40 s wall time).
+
+- Date: 2026-12-11
+- CPU: `Intel(R) Xeon(R) Processor @ 2.30GHz`, 4 cores (`/proc/cpuinfo`). A virtual machine, so other tenants can add noise.
+- RAM: 16,473,328 kB (`MemTotal` in `/proc/meminfo`)
+- OS: `Linux 6.18.44-fc-v1523 x86_64` (`uname -srm`)
+- Node: v22.23.5 (V8 12.4.254.21-node.57)
+- Ordering: FugueMax, the default. Tree store with its defaults: node width 32, run cap 64.
+
+Useful options: `--trace sveltecomponent` for another trace, `--stores tree` for one store, `--warmup` and `--runs` to change the plan, `--txns N` to replay only the first N transactions of a sequential trace (the output then says PREFIX ONLY in the heading).
+
+## What each number means
+
+Each number is taken 3 times as warmup and then 10 times, all in one process, and the table gives the median, the fastest and the slowest of the 10. There is one exception, marked in the table: a timing whose first run takes more than 30 s gets 1 warmup and 3 measured runs. That rule exists because the linear store needs more than a minute per local replay of automerge-paper, so the full plan for that one number would be about 17 minutes on top of everything else. No number on this page comes from a prefix of a trace.
+
+- **Local apply.** A new document replays every edit of the trace through `Doc.insert` and `Doc.delete`, the way an editor would call them. This covers finding the position, creating one op per character, placing the item and appending to the op log. Afterwards the text must equal the `endContent` recorded in the trace, or the benchmark stops.
+- **Remote apply.** A second document receives all ops of the first through `Doc.applyAll`, in the order they were made. This is a peer catching up from nothing. It covers the shape check of each op, the causal readiness check, placing the item and appending to the log.
+- **Load.** The time from a saved document to a usable one. Dipper has no snapshot format yet, so the saved form is the op log as one JSON string. Load is `JSON.parse` of that string plus `applyAll` into a new document. The string is already in memory: no disk read is timed.
+- **heapUsed after GC, whole document.** `process.memoryUsage().heapUsed` after three forced collections with a loaded document alive, minus the same reading taken just before loading. It includes the op log, the store and the version bookkeeping.
+- **heapUsed after GC, store alone.** The same difference for a bare store with no document around it. The store is fed the exact `insertAt` and `markDeleted` calls that the document made, recorded once and parsed fresh from JSON for every run, so nothing else keeps the items alive.
+
+## automerge-paper
+
+259,778 transactions, each inserting or deleting one character, by one author. 182,315 inserts and 77,463 deletes, final length 104,852. All ASCII.
+
+### Linear store (before)
+
+| Metric | Median | Min | Max | Runs (warmup + measured) |
+| --- | --- | --- | --- | --- |
+| Local apply | 77,961 ms | 74,115 ms | 86,986 ms | 1 + 3 |
+| Remote apply | 13,238 ms | 12,293 ms | 14,956 ms | 3 + 10 |
+| Load (parse JSON op log, apply) | 13,830 ms | 13,588 ms | 14,688 ms | 3 + 10 |
+| heapUsed after GC, whole document | 102.3 MB | 102.3 MB | 102.3 MB | 3 + 10 |
+| heapUsed after GC, store alone | 47.8 MB | 47.8 MB | 47.8 MB | 3 + 10 |
+
+Store contents: 182,315 items (104,852 visible), one object each.
+
+### Tree store (after)
+
+| Metric | Median | Min | Max | Runs (warmup + measured) |
+| --- | --- | --- | --- | --- |
+| Local apply | 357 ms | 294 ms | 391 ms | 3 + 10 |
+| Remote apply | 175 ms | 164 ms | 196 ms | 3 + 10 |
+| Load (parse JSON op log, apply) | 479 ms | 466 ms | 508 ms | 3 + 10 |
+| heapUsed after GC, whole document | 79.3 MB | 79.3 MB | 79.4 MB | 3 + 10 |
+| heapUsed after GC, store alone | 5.6 MB | 5.6 MB | 5.6 MB | 3 + 10 |
+
+Store contents: 182,315 items (104,852 visible) in 13,684 runs, 687 leaves, height 3.
+
+### Linear median divided by tree median
+
+| Metric | Ratio |
+| --- | --- |
+| Local apply | 219x |
+| Remote apply | 76x |
+| Load | 29x |
+| heapUsed, whole document | 1.3x |
+| heapUsed, store alone | 8.5x |
+
+The linear local apply number is the noisiest on the page. Its first run in this benchmark took 64.6 s and a separate single run earlier the same day took 100.8 s, so read it as "65 to 100 s" and the ratio as "roughly 200x".
+
+## friendsforever
+
+A concurrent trace: 26,078 transactions by 2 agents typing into one document at the same time, 23,720 inserts and 2,358 deletes, final length 21,362.
+
+How it is replayed. Each agent gets its own document. Before an agent's transaction is replayed as a local edit, its document receives exactly those transactions of the other agent that the trace lists in the transaction's history (its `parents`, followed back). This needs no forking of documents as long as each agent's own transactions are in order and its view of the other agent only grows. The script checks both conditions on every transaction and stops if one fails. They hold for all 26,078. At the end both documents are merged and both must equal the recorded `endContent`.
+
+"Local apply with merging" is therefore the work of two replicas: every op is applied twice, once where it was typed and once on the other side. Remote apply and load use the op log of the first replica, as above.
+
+This trace is a benchmark only, not a correctness check: according to the README of the trace collection its concurrent traces contain no concurrent inserts at the same position, so the tie-breaking rules of the ordering are never exercised.
+
+### Linear store (before)
+
+| Metric | Median | Min | Max | Runs (warmup + measured) |
+| --- | --- | --- | --- | --- |
+| Local apply with merging (2 replicas, every op applied on each) | 991 ms | 853 ms | 1,136 ms | 3 + 10 |
+| Remote apply | 136 ms | 130 ms | 324 ms | 3 + 10 |
+| Load (parse JSON op log, apply) | 306 ms | 301 ms | 331 ms | 3 + 10 |
+| heapUsed after GC, whole document | 11.3 MB | 11.3 MB | 11.3 MB | 3 + 10 |
+| heapUsed after GC, store alone | 6.2 MB | 6.2 MB | 6.2 MB | 3 + 10 |
+
+Store contents: 23,720 items (21,362 visible), one object each.
+
+### Tree store (after)
+
+| Metric | Median | Min | Max | Runs (warmup + measured) |
+| --- | --- | --- | --- | --- |
+| Local apply with merging (2 replicas, every op applied on each) | 73.2 ms | 70.7 ms | 98.8 ms | 3 + 10 |
+| Remote apply | 16.1 ms | 15.9 ms | 17.8 ms | 3 + 10 |
+| Load (parse JSON op log, apply) | 68.1 ms | 63.3 ms | 91.9 ms | 3 + 10 |
+| heapUsed after GC, whole document | 8.3 MB | 8.3 MB | 8.4 MB | 3 + 10 |
+| heapUsed after GC, store alone | 0.8 MB | 0.8 MB | 0.9 MB | 3 + 10 |
+
+Store contents: 23,720 items (21,362 visible) in 2,673 runs, 141 leaves, height 3.
+
+### Linear median divided by tree median
+
+| Metric | Ratio |
+| --- | --- |
+| Local apply with merging | 14x |
+| Remote apply | 8.4x |
+| Load | 4.5x |
+| heapUsed, whole document | 1.4x |
+| heapUsed, store alone | 7.3x |
+
+## Reading the numbers
+
+**The speedup grows with the document.** The linear store pays O(n) per character, the tree O(log n). So the gap is 14x on a document of 24 thousand items and 219x on one of 182 thousand, and it would keep growing.
+
+**The store got 8.5x smaller, the document only 1.3x.** A loaded automerge-paper document takes 79.3 MB on the tree store. The store is at most 5.6 MB of that. The rest, about 74 MB or roughly 300 bytes per op, is the op log: one object per typed or deleted character, each with its own ID, parent list and origins. The log is the same on both stores, and it dominates. Storing the log as runs is future work and was deliberately not done in M4.
+
+**Store alone and whole document do not subtract cleanly.** The two stores differ by 42 MB alone but the two documents differ by only 23 MB. Inside a document the items of the linear store share their ID objects with the op log, so part of what "store alone" counts is not paid twice in a document.
+
+**Part of the tree's 5.6 MB is string bookkeeping.** Run contents are built by appending characters and cutting strings, and the JavaScript engine keeps such strings as small linked nodes. Rebuilding every content as one fresh string after the replay brought the store from 5.6 MB to 3.5 MB in a trial. Doing that inside the store made remote apply 10 to 25 percent slower, so it is not done (see `docs/DESIGN.md`).
+
+**Tree settings hardly matter for speed.** A sweep on automerge-paper (one-off script, 5 runs each, taken before the fix described next) gave local apply between 319 and 356 ms and remote apply between 206 and 226 ms for node widths 16, 32 and 64 and run caps 16, 32, 64, 128 and 256, which is within run to run noise. Store heap moved more: 7.7 MB at run cap 16, 5.6 MB at 64, 4.6 MB at 256. The defaults stay at width 32 and run cap 64.
+
+**One fix in `Doc`, measured.** Profiling the tree version showed `Doc` building an ID string per op to key its frontier map. Keying the map by agent instead changed the medians on automerge-paper (one-off script, 3 warmup and 10 runs, old and new code alternated twice) from 319 and 333 ms to 287 and 311 ms for local apply, and from 204 and 205 ms to 162 and 165 ms for remote apply. The tables above include this fix. After it, the profile of a replay is spread thin: about a fifth is garbage collection of the per-character ops, and no single function in `Doc`, the ordering or the store takes more than about a fifth.
+
+## Yardsticks
+
+Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):
+
+| Implementation | Time on automerge-paper |
+| --- | --- |
+| reference-crdts | 31 s |
+| Yjs | 0.97 s |
+| diamond-types, native | 0.056 s |
+| Dipper, linear store, this machine | about 78 s |
+| Dipper, tree store, this machine | 0.36 s |
+
+The Dipper rows are the local apply medians from above. The research note does not record what exactly each of the other runs timed or on what hardware, so the table only places Dipper on a scale: the tree store moved it from slower than the slowest entry to the same order of magnitude as Yjs. It does not show that Dipper is faster than Yjs.
+
+## What these numbers do not show
+
+- One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.
+- Totals, not latency. A replay of 259,778 edits in 357 ms averages 1.4 microseconds per edit, but the slowest single edit was not measured.
+- No concurrency stress. automerge-paper has one author. friendsforever has two, but no concurrent inserts at one position. The cost of the ordering when many concurrent items sit in the same gap is not measured by either trace.
+- ASCII only. None of the three traces contains a character above U+FFFF, so the code path for runs that hold surrogate pairs is tested but not benchmarked.
+- No network, no disk, no browser. Load is parsing a string that is already in memory.
+- `heapUsed` is the JavaScript heap after collection. It is not the process's resident memory and excludes memory outside the heap.
+- Only FugueMax was benchmarked. RGA was not.
+- Load replays the whole op log. A snapshot format would load faster and is not built.
