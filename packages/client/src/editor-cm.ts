@@ -1,7 +1,8 @@
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
-import { bindDoc, bindingExtension, toText } from './binding.ts'
+import { bindDoc, bindingExtension, countCodePoints, fromDoc, toText } from './binding.ts'
 import type { Binding } from './binding.ts'
+import { caretExtension, placeCarets, setCarets } from './carets-cm.ts'
 import { EDITOR_LABEL, PLACEHOLDER } from './editor.ts'
 import type { CreateEditor } from './editor.ts'
 
@@ -26,16 +27,25 @@ const insertNewline = (view: EditorView): boolean => {
  * holds all the logic. The view reports every transaction it applied, and
  * changes from the document come back in as transactions.
  */
-export const createCodeMirrorEditor: CreateEditor = (parent, doc) => {
+export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) => {
   let binding: Binding | null = null
+  // Counts from the start of the text: O(document) for each move of the caret.
+  const reportSelection = (state: EditorState): void => {
+    const { head, anchor } = state.selection.main
+    hooks.onSelection?.(countCodePoints(state.doc, 0, head), countCodePoints(state.doc, 0, anchor))
+  }
   const view = new EditorView({
     parent,
     state: EditorState.create({
       doc: toText(doc.text()),
       extensions: [
         bindingExtension,
+        caretExtension,
         EditorView.updateListener.of((update) => {
+          // The document takes the edit first, so the selection is reported against text it already holds.
           for (const tr of update.transactions) binding?.handle(tr)
+          const ownEdit = update.transactions.some((tr) => tr.docChanged && tr.annotation(fromDoc) !== true)
+          if (update.selectionSet || ownEdit) reportSelection(update.state)
         }),
         keymap.of([{ key: 'Enter', run: insertNewline }]),
         EditorView.lineWrapping,
@@ -47,9 +57,11 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc) => {
   })
   const bound = bindDoc(doc, { state: () => view.state, dispatch: (spec) => view.dispatch(spec) })
   binding = bound
+  reportSelection(view.state)
   return {
     kind: 'codemirror',
     focus: () => view.focus(),
+    showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc)) }),
     destroy: () => {
       bound.destroy()
       view.destroy()
