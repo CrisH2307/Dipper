@@ -46,10 +46,11 @@ test('keys that delete, and typing over a selection, make the same edits in the 
   await expect(a.locator('#pending')).toHaveText(ACKED)
 })
 
-test('the undo and redo keys change nothing: there is no undo', async ({ context }) => {
+test('the undo and redo keys change nothing in either editor: there is no undo', async ({ context }) => {
   const docName = newDocName()
   const a = await openTab(context, docName)
   const b = await openTab(context, docName)
+  const keys = ['ControlOrMeta+Z', 'ControlOrMeta+Shift+Z', 'ControlOrMeta+Y']
 
   await content(a).pressSequentially('hello')
   await expect.poll(() => editorText(b)).toBe('hello')
@@ -58,18 +59,32 @@ test('the undo and redo keys change nothing: there is no undo', async ({ context
   await content(b).pressSequentially(' world')
   await expect.poll(() => editorText(a)).toBe('hello world')
 
-  for (const key of ['ControlOrMeta+Z', 'ControlOrMeta+Shift+Z', 'ControlOrMeta+Y']) {
+  // Checked after every key. Before the editors cancelled it, Chromium took back the last typed character here.
+  for (const key of keys) {
     await content(a).press(key)
     await a.waitForTimeout(200)
-    console.log(`after ${key}: A shows ${JSON.stringify(await editorText(a))}, B shows ${JSON.stringify(await editorText(b))}`)
+    expect(await editorText(a), `this tab after ${key}`).toBe('hello world')
+    expect(await editorText(b), `the other tab after ${key}`).toBe('hello world')
   }
-  expect(await sameText(a, b)).toBe('hello world')
 
   // The editor still takes edits afterwards.
   await content(a).pressSequentially('!')
-  await expect.poll(() => editorText(b)).toContain('!')
-  expect(await sameText(a, b)).toHaveLength('hello world!'.length)
+  await expect.poll(() => editorText(b)).toBe('hello world!')
   await expect(a.locator('#pending')).toHaveText(ACKED)
+
+  // The textarea editor ignores the keys too.
+  const plain = await openTab(context, docName, '&editor=textarea')
+  const area = plain.locator('#editor textarea')
+  await area.pressSequentially('abc')
+  await expect.poll(() => editorText(a)).toContain('abc')
+  const typed = await area.inputValue()
+  expect(typed).toHaveLength('hello world!abc'.length)
+  for (const key of keys) {
+    await area.press(key)
+    await plain.waitForTimeout(200)
+    expect(await area.inputValue(), `the textarea after ${key}`).toBe(typed)
+    expect(await editorText(a), `the CodeMirror tab after ${key}`).toBe(typed)
+  }
 })
 
 test('text from the clipboard is pasted, cut and pasted again, and the other tab follows', async ({ context, browserName }) => {
