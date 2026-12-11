@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { brokenIntegrates } from '../fuzz/broken.ts'
-import { SimNetwork, check, generate, shrink } from '../src/index.ts'
+import { SimNetwork, check, fugueMaxIntegrate, generate, rgaIntegrate, shrink } from '../src/index.ts'
 
 describe('fuzz runs', () => {
   it('generates the same run for the same seed', () => {
@@ -14,13 +14,15 @@ describe('fuzz runs', () => {
     expect([...kinds].sort()).toEqual(['cut', 'del', 'deliver', 'dup', 'heal', 'ins'])
   })
 
-  it('converges on 300 seeds with RGA', () => {
-    for (let seed = 0; seed < 300; seed++) {
-      const run = generate(seed)
-      const verdict = check(run.replicas, run.events)
-      expect(verdict, `seed ${seed}: ${verdict.reason}`).toMatchObject({ ok: true })
-    }
-  })
+  for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
+    it(`converges on 300 seeds with ${integrate.algorithm}`, () => {
+      for (let seed = 0; seed < 300; seed++) {
+        const run = generate(seed, { integrate })
+        const verdict = check(run.replicas, run.events, { integrate })
+        expect(verdict, `seed ${seed}: ${verdict.reason}`).toMatchObject({ ok: true })
+      }
+    })
+  }
 
   it('replays a recorded run to the same texts', () => {
     const run = generate(42)
@@ -61,8 +63,9 @@ describe('shrink', () => {
     }
   })
 
-  it('returns a run that converges under the real ordering', () => {
-    expect(check(run.replicas, small).ok).toBe(true)
+  it('returns a run that converges under the real orderings', () => {
+    expect(check(run.replicas, small, { integrate: rgaIntegrate }).ok).toBe(true)
+    expect(check(run.replicas, small, { integrate: fugueMaxIntegrate }).ok).toBe(true)
   })
 })
 

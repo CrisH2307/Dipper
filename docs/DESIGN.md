@@ -44,6 +44,32 @@ Each entry says what was chosen and why, in a few lines. Evidence lives in `docs
 
 **Measured cost.** 10,000 seeds take about 6.5 s on a 4 core Intel Xeon at 2.30 GHz with Node 22.23 (one core used). The 30 s budget in the plan was an estimate.
 
+## M3: FugueMax ordering
+
+**Why change the ordering at all.** RGA orders concurrent inserts at one spot by timestamp. When two users each build a word right to left at the same spot, every letter is a sibling of every other and the timestamps alternate, so the words mix: `c`, `b`, `a` against `z`, `y`, `x` merges to `xaybzc`. The Fugue paper lists RGA as backward interleaving (Weidner and Kleppmann, arXiv 2305.00583, Table 1, Appendix A.1.8). The test for this lives in `test/interleaving.test.ts` and runs both orderings on the same scripted edits.
+
+**Why FugueMax and not Fugue or YATA.** FugueMax is proven to satisfy the strong list specification (Theorem 1, which the paper states holds unchanged for FugueMax) and to be maximally non-interleaving (Theorem 9). Theorem 10 goes further: any maximally non-interleaving list orders elements exactly as FugueMax does, so there is nothing stricter to move to later. Fugue is the simpler variant and interleaves one more pair in a rare three-way case (sec. 5.3). In list form the two differ by one comparison, so the stronger guarantee is free here.
+
+**How it avoids interleaving.** Each item keeps both neighbours it was inserted between: `originLeft` and `originRight`. Typing forward chains items by their left origins, typing backward by their right origins. Either way one user's word forms one subtree, and the document order is a walk that never mixes two subtrees.
+
+**List form, not a real tree.** `integrate/fuguemax.ts` keeps the flat item list and scans right from the left origin, skipping concurrent items that belong before the new one. It is about 30 lines and reuses the same store as RGA. The scan is the YjsMod rule: `integrateYjsMod` in josephg/reference-crdts, which that repo also uses as its FugueMax, and the same loop as josephg/crdt-from-scratch, whose README is titled "FugueMax from scratch". A real tree would need its own storage and would not fit the `ItemStore` interface that M4 replaces with a B-tree.
+
+**The list form is checked against the proven form.** The paper only conjectures that the YjsMod scan is equivalent to FugueMax (sec. 3.1). reference-crdts reports that its own validation found the two identical, which is testing, not proof. So `fuzz/oracle-tree.ts` implements the tree form straight from Algorithm 1 plus Definition 6, and the fuzzer requires the list form to produce the same item order as the tree on every replica of every seed. 10,000 seeds agree. That is evidence, not a proof, and it is the reason the oracle stays in the build.
+
+**The oracle is tested too.** Two variants of the list form (tie-break reversed, right-origin rule reversed) both converge on every seed, so a convergence check alone would accept them. The oracle rejects each on seed 0. Without that test, an oracle that always agrees would look the same as one that works.
+
+**Recovering parent and side from the origins.** The paper's insert message carries the tree parent and side. Dipper's ops carry the two origins, because the list form needs them. The oracle rebuilds parent and side: the new node is a left child of its right origin exactly when the right origin is a descendant of the left origin, else a right child of its left origin. One direction is in the proof of Theorem 1. The other holds because a node with no right children has only descendants that come before it.
+
+**Tie-break for equal origins: lower agent first.** Two inserts with the same left and right origin are concurrent inserts at the same gap, and the paper orders them by ID (Definition 4, condition 3). RGA in this code base puts the higher agent first on equal timestamps, as its own paper does. The two rules are independent and each matches its source, so `ann` then `bob` under FugueMax and `bob` then `ann` under RGA is expected.
+
+**FugueMax is now the default, RGA stays.** `new Doc(agent)` uses FugueMax. RGA remains selectable with `{ integrate: rgaIntegrate }` for the side by side demo and as a second ordering for the fuzzer. Replicas with different orderings would diverge, so every document carries `algorithm` and `mergeFrom` refuses a mismatch. The wire protocol in M5 carries the same tag.
+
+**Shared tests run under both orderings.** The property tests, the regression runs and the fuzz tests loop over RGA and FugueMax. `npm run fuzz` runs all 10,000 seeds once per ordering. A change to shared code (the buffer, the store) is then checked against two independent orderings.
+
+**Shared scenarios.** `src/scenarios.ts` holds the scripted cases (typing forward, typing backward, A.1.8) as data, with a function that plays one under a given ordering. The tests assert on them and the compare page in M5 will play the same data, so the demo cannot drift from what is tested.
+
+**Measured cost.** 10,000 seeds take about 6.5 s for RGA and about 13 s for FugueMax on a 4 core Intel Xeon at 2.30 GHz with Node 22.23. About half of the FugueMax time is the oracle, which rebuilds a tree for every replica of every seed: the same run without it takes 7 s.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

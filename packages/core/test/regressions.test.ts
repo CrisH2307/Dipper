@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { check } from '../src/index.ts'
+import { check, fugueMaxIntegrate, rgaIntegrate } from '../src/index.ts'
 import type { SimEvent } from '../src/index.ts'
 
 // Recorded runs that once exposed a bug, or that break a known wrong ordering.
 // A failing fuzz seed gets its shrunk run added here before the fix (AGENTS.md).
-// Each entry replays the steps, settles the network and expects every replica to agree.
-const RUNS: Array<{ name: string; replicas: number; events: SimEvent[]; text?: string }> = [
+// Each entry replays the steps, settles the network and expects every replica to agree,
+// under every ordering. `rgaText` pins the result where RGA's tie-break decides it.
+const RUNS: Array<{ name: string; replicas: number; events: SimEvent[]; rgaText?: string }> = [
   {
     // Shrunk from seed 0 against an ordering that ignores concurrent siblings.
     name: 'two concurrent inserts at the start',
@@ -14,7 +15,7 @@ const RUNS: Array<{ name: string; replicas: number; events: SimEvent[]; text?: s
       { t: 'ins', r: 0, pos: 0, text: 'a' },
       { t: 'ins', r: 1, pos: 0, text: 'b' },
     ],
-    text: 'ba',
+    rgaText: 'ba',
   },
   {
     // Shrunk from seed 0 against an ordering that skips deleted siblings without comparing.
@@ -25,7 +26,7 @@ const RUNS: Array<{ name: string; replicas: number; events: SimEvent[]; text?: s
       { t: 'ins', r: 1, pos: 0, text: 'ba' },
       { t: 'del', r: 0, pos: 0, len: 1 },
     ],
-    text: 'ba',
+    rgaText: 'ba',
   },
   {
     // Shrunk from seed 2 against the same ordering: delete, then a concurrent insert before the tombstone.
@@ -41,10 +42,12 @@ const RUNS: Array<{ name: string; replicas: number; events: SimEvent[]; text?: s
 
 describe('regression runs', () => {
   for (const run of RUNS) {
-    it(run.name, () => {
-      const verdict = check(run.replicas, run.events)
-      expect(verdict, verdict.reason).toMatchObject({ ok: true })
-      if (run.text !== undefined) expect(verdict.texts[0]).toBe(run.text)
-    })
+    for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
+      it(`${run.name} (${integrate.algorithm})`, () => {
+        const verdict = check(run.replicas, run.events, { integrate })
+        expect(verdict, verdict.reason).toMatchObject({ ok: true })
+        if (integrate === rgaIntegrate && run.rgaText !== undefined) expect(verdict.texts[0]).toBe(run.rgaText)
+      })
+    }
   }
 })

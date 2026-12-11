@@ -1,9 +1,10 @@
 import { sameIds } from '../doc.ts'
-import type { DocOptions } from '../doc.ts'
+import type { Doc, DocOptions } from '../doc.ts'
 import { idKey } from '../id.ts'
 import { mulberry32, pick, randInt } from '../prng.ts'
 import { SimNetwork } from './network.ts'
 import type { SimEvent } from './network.ts'
+import type { Id } from '../types.ts'
 
 export interface FuzzConfig extends DocOptions {
   /** Fixed replica count. Default: 2 to 5, chosen per seed. */
@@ -11,6 +12,14 @@ export interface FuzzConfig extends DocOptions {
   /** Edits per run. Default 40 to 80, chosen per seed. */
   readonly minEdits?: number
   readonly maxEdits?: number
+}
+
+export interface CheckOptions extends DocOptions {
+  /**
+   * An independent reference: given a settled replica, the item order it
+   * should have. Used to compare an ordering against a second implementation.
+   */
+  readonly oracle?: (doc: Doc) => Id[]
 }
 
 export interface FuzzRun {
@@ -74,7 +83,7 @@ export const generate = (seed: number, config: FuzzConfig = {}): FuzzRun => {
 }
 
 /** Replay a run, settle the network and check that every replica agrees. */
-export const check = (replicas: number, events: readonly SimEvent[], config: DocOptions = {}): Verdict => {
+export const check = (replicas: number, events: readonly SimEvent[], config: CheckOptions = {}): Verdict => {
   let texts: string[] = []
   try {
     const net = new SimNetwork({ ...config, replicas })
@@ -87,6 +96,11 @@ export const check = (replicas: number, events: readonly SimEvent[], config: Doc
       if (d.text() !== first!.text()) return { ok: false, reason: `${d.agent} text differs from ${first!.agent}`, texts }
       if (!sameIds(d.itemIds(), first!.itemIds())) return { ok: false, reason: `${d.agent} item order differs from ${first!.agent}`, texts }
     }
+    if (config.oracle !== undefined) {
+      for (const d of net.docs) {
+        if (!sameIds(d.itemIds(), config.oracle(d))) return { ok: false, reason: `${d.agent} item order differs from the oracle`, texts }
+      }
+    }
     return { ok: true, texts }
   } catch (err) {
     return { ok: false, reason: `threw: ${(err as Error).message}`, texts }
@@ -98,7 +112,7 @@ export const check = (replicas: number, events: readonly SimEvent[], config: Doc
  * as the run still fails. Returns a run that fails and from which no single
  * step can be removed.
  */
-export const shrink = (replicas: number, events: readonly SimEvent[], config: DocOptions = {}): SimEvent[] => {
+export const shrink = (replicas: number, events: readonly SimEvent[], config: CheckOptions = {}): SimEvent[] => {
   let current = [...events]
   let chunk = Math.max(1, Math.floor(current.length / 2))
   while (chunk >= 1) {

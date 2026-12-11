@@ -1,12 +1,12 @@
 import { idEquals, idKey, isValidAgent } from './id.ts'
-import { rgaIntegrate } from './integrate/rga.ts'
+import { fugueMaxIntegrate } from './integrate/fuguemax.ts'
 import type { Integrate } from './integrate/types.ts'
 import { LinearStore } from './store/linear.ts'
 import type { ItemStore } from './store/types.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 
 export interface DocOptions {
-  /** Ordering rule. Default RGA. */
+  /** Ordering rule. Default FugueMax. */
   readonly integrate?: Integrate
   /** Storage factory. Default the linear array. */
   readonly store?: () => ItemStore
@@ -35,7 +35,7 @@ export class Doc {
   constructor(agent: string, options: DocOptions = {}) {
     if (!isValidAgent(agent)) throw new Error(`invalid agent ${JSON.stringify(agent)}`)
     this.agent = agent
-    this.integrate = options.integrate ?? rgaIntegrate
+    this.integrate = options.integrate ?? fugueMaxIntegrate
     this.algorithm = this.integrate.algorithm
     this.store = (options.store ?? (() => new LinearStore()))()
   }

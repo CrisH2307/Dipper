@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, sameIds } from '../src/index.ts'
+import { Doc, rgaIntegrate, sameIds } from '../src/index.ts'
 import type { Op } from '../src/index.ts'
 
 const sync = (a: Doc, b: Doc): void => {
@@ -132,10 +132,12 @@ describe('merge', () => {
 })
 
 describe('RGA ordering', () => {
+  const rga = { integrate: rgaIntegrate }
+
   it('puts the newer of two inserts at one spot first', () => {
-    const a = new Doc('ann')
+    const a = new Doc('ann', rga)
     a.insert(0, 'ac')
-    const b = new Doc('bob')
+    const b = new Doc('bob', rga)
     b.applyAll(a.allOps())
     b.insert(1, 'b') // lamport 3
     a.mergeFrom(b)
@@ -143,8 +145,8 @@ describe('RGA ordering', () => {
   })
 
   it('breaks equal timestamps with the higher agent first', () => {
-    const a = new Doc('ann')
-    const b = new Doc('bob')
+    const a = new Doc('ann', rga)
+    const b = new Doc('bob', rga)
     a.insert(0, 'a')
     b.insert(0, 'b')
     sync(a, b)
@@ -153,8 +155,8 @@ describe('RGA ordering', () => {
   })
 
   it('does not interleave words typed forward at one spot', () => {
-    const a = new Doc('ann')
-    const b = new Doc('bob')
+    const a = new Doc('ann', rga)
+    const b = new Doc('bob', rga)
     a.insert(0, 'abc')
     b.insert(0, 'xyz')
     sync(a, b)
