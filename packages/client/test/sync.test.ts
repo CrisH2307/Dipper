@@ -401,6 +401,16 @@ describe('refusal', () => {
     })
   }
 
+  it('reports the reason even when the error is tagged with another algorithm', () => {
+    const { client, statuses, socket, due } = harness()
+    client.start()
+    socket().open()
+    socket().receive({ t: 'error', code: 'algorithm-mismatch', message: 'document notes uses rga, not fuguemax' }, 'rga')
+    expect(statuses.at(-1)).toEqual(['refused', 'algorithm-mismatch: document notes uses rga, not fuguemax'])
+    expect(due()).toEqual([])
+    expect(client.status).toBe('refused')
+  })
+
   it('refuses a relay that answers with another algorithm, without applying its ops', () => {
     const { doc, client, socket, due } = harness()
     client.start()
