@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { fugueMaxIntegrate, rgaIntegrate, scenarioText, scenarios } from '@dipper/core'
-import { compare, explain, finalChars, isMixed, scenarioKeys, textOf, verdictOf } from '../src/pages/compare-model.ts'
-import type { Comparison } from '../src/pages/compare-model.ts'
+import { compare, explain, finalChars, isMixed, scenarioKeys, textOf, verdictOf } from '../src/pages/compare-steps.ts'
+import type { Comparison } from '../src/pages/compare-steps.ts'
 import { Stepper } from '../src/pages/stepper.ts'
 
 const texts = (comparison: Comparison, column: number, step: number): string[] => comparison.columns[column]!.frames[step]!.map(textOf)
 
-describe('compare page model', () => {
+describe('compare page steps', () => {
   it('A.1.8 ends as axb under RGA and abx under FugueMax', () => {
     const c = compare(scenarios.a18)
     expect(c.columns.map((column) => column.id)).toEqual(['rga', 'fuguemax'])

@@ -2,8 +2,8 @@ import { idKey } from '@dipper/core'
 import type { Op } from '@dipper/core'
 import { byId, el } from '../dom.ts'
 import { defaultOrdering, orderingById, orderings } from '../orderings.ts'
-import { describeStep, describeVerdict, formatOp, fuzzCommand, loadRun, nextDelivery, parseSeed, touched } from './lab-model.ts'
-import type { LabRun } from './lab-model.ts'
+import { describeStep, describeVerdict, formatOp, fuzzCommand, loadRun, nextDelivery, parseSeed, touched } from './lab-steps.ts'
+import type { LabRun } from './lab-steps.ts'
 import { Stepper } from './stepper.ts'
 
 const PLAY_INTERVAL_MS = 450

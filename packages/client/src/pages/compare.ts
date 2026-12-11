@@ -1,7 +1,7 @@
 import { scenarios } from '@dipper/core'
 import { byId, el } from '../dom.ts'
-import { DEFAULT_SCENARIO, compare, displayName, explain, scenarioKeys, verdictOf } from './compare-model.ts'
-import type { Char, Comparison } from './compare-model.ts'
+import { DEFAULT_SCENARIO, compare, displayName, explain, scenarioKeys, verdictOf } from './compare-steps.ts'
+import type { Char, Comparison } from './compare-steps.ts'
 import { Stepper } from './stepper.ts'
 
 const select = byId<HTMLSelectElement>('scenario')

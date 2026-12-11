@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { Doc, check, generate, replay } from '@dipper/core'
 import type { SimEvent } from '@dipper/core'
 import { orderings } from '../src/orderings.ts'
-import { describeStep, describeVerdict, formatOp, fuzzCommand, loadRun, nextDelivery, parseSeed, touched } from '../src/pages/lab-model.ts'
-import type { LabRun } from '../src/pages/lab-model.ts'
+import { describeStep, describeVerdict, formatOp, fuzzCommand, loadRun, nextDelivery, parseSeed, touched } from '../src/pages/lab-steps.ts'
+import type { LabRun } from '../src/pages/lab-steps.ts'
 import { Stepper } from '../src/pages/stepper.ts'
 
-describe('fault lab model', () => {
+describe('fault lab steps', () => {
   for (const ordering of orderings) {
     it(`stepping a seed to the end gives the texts check reports (${ordering.id})`, () => {
       for (const seed of [0, 1, 7, 42, 1234, 9999, 4294967295]) {
