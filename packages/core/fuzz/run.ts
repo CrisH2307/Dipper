@@ -3,10 +3,14 @@
 //   node packages/core/fuzz/run.ts --seeds 500 --start 1000
 //   node packages/core/fuzz/run.ts --seed 42       one seed, prints its steps and texts
 //   node packages/core/fuzz/run.ts --algorithm fuguemax
+//   node packages/core/fuzz/run.ts --store linear  linear, tree or checked (see config.ts)
+// The default store is `checked`: every replica runs on a small tree store and
+// each store call is compared with the linear store, so a passing run also
+// means tree and linear list held equal items after every run.
 // On failure it prints the seed, shrinks the run, prints the shrunk steps and exits 1.
 import { parseArgs } from 'node:util'
 import { check, generate, shrink } from '../src/sim/fuzz.ts'
-import { configFor, orderings } from './config.ts'
+import { configFor, orderings, stores } from './config.ts'
 
 const { values } = parseArgs({
   options: {
@@ -15,7 +19,7 @@ const { values } = parseArgs({
     seed: { type: 'string' },
     replicas: { type: 'string' },
     algorithm: { type: 'string', default: 'all' },
-    store: { type: 'string', default: 'linear' },
+    store: { type: 'string', default: 'checked' },
   },
 })
 
@@ -23,7 +27,10 @@ const algorithms = values.algorithm === 'all' ? orderings : [values.algorithm]
 
 const runOne = (algorithm: string, seed: number, verbose: boolean): boolean => {
   const docOptions = configFor(algorithm, values.store)
-  const fuzzConfig = { ...docOptions, ...(values.replicas === undefined ? {} : { replicas: Number(values.replicas) }) }
+  // The steps of a run depend on document lengths and queued ops, never on
+  // how the store works, so they are made on the linear store. A broken store
+  // then fails inside `check`, which reports the seed and shrinks the run.
+  const fuzzConfig = { ...docOptions, store: stores.linear!, ...(values.replicas === undefined ? {} : { replicas: Number(values.replicas) }) }
   const run = generate(seed, fuzzConfig)
   const verdict = check(run.replicas, run.events, docOptions)
   if (verbose) {
