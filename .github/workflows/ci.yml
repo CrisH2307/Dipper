@@ -62,3 +62,12 @@ jobs:
       # Chromium only, in the version this Playwright release pins, with the system libraries it needs.
       - run: npx playwright install --with-deps --no-shell chromium
       - run: npm run e2e
+      # The same features played slowly and recorded, for a person to watch. Kept with the run for 30 days.
+      - run: npm run walkthrough
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: walkthrough
+          path: walkthrough/
+          if-no-files-found: warn
+          retention-days: 30
