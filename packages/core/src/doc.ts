@@ -256,6 +256,10 @@ export class Doc {
 const isId = (v: unknown): v is Id =>
   typeof v === 'object' && v !== null && isValidAgent((v as Id).agent) && Number.isInteger((v as Id).seq) && (v as Id).seq >= 0
 
+// An insert carries exactly one character. Positions count items, so a longer
+// string would shift every index an editor derives from the document.
+const isOneCodePoint = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 2 && [...v].length === 1
+
 /** Reject ops that could corrupt state. Ops come from the network, so check the shape. */
 export function assertOpShape(op: unknown): asserts op is Op {
   const o = op as Record<string, unknown> | null
@@ -269,8 +273,7 @@ export function assertOpShape(op: unknown): asserts op is Op {
     (o.lamport as number) > 0 &&
     Number.isInteger(o.pos) &&
     (o.kind === 'ins'
-      ? typeof o.content === 'string' &&
-        o.content.length > 0 &&
+      ? isOneCodePoint(o.content) &&
         (o.originLeft === null || isId(o.originLeft)) &&
         (o.originRight === null || isId(o.originRight))
       : o.kind === 'del' && isId(o.target))

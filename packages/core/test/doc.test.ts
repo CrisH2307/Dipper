@@ -142,6 +142,16 @@ describe('merge', () => {
     const d = new Doc('ann')
     expect(() => d.apply({ kind: 'ins' } as unknown as Op)).toThrow(TypeError)
   })
+
+  it('rejects an insert that carries more or less than one code point', () => {
+    const [op] = new Doc('ann').insert(0, 'x')
+    for (const content of ['', 'xy', '\u{1F600}\u{1F600}', 'e\u0301']) {
+      expect(() => new Doc('bob').apply({ ...op!, content }), JSON.stringify(content)).toThrow(TypeError)
+    }
+    const d = new Doc('bob')
+    d.apply({ ...op!, content: '\u{1F600}' })
+    expect(d.length).toBe(1)
+  })
 })
 
 describe('RGA ordering', () => {
