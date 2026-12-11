@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { mulberry32, pick, randInt } from '@dipper/core'
-import { diffText } from '../src/text/diff.ts'
+import { Doc, mulberry32, pick, randInt } from '@dipper/core'
+import { applyEdit, diffText } from '../src/text/diff.ts'
 import type { TextEdit } from '../src/text/diff.ts'
 
 const apply = (text: string, edit: TextEdit): string => {
@@ -108,5 +108,30 @@ describe('prefix and suffix diff', () => {
       const caret = points.slice(0, at).join('').length + 1
       expect(diffText(points.join(''), after, caret)).toEqual({ pos: at, deleteCount: 0, insert: 'a' })
     }
+  })
+})
+
+describe('writing an edit into a document', () => {
+  it('deletes first, then inserts at the same place, and returns the ops in that order', () => {
+    const doc = new Doc('ann')
+    doc.insert(0, 'hello world')
+    const ops = applyEdit(doc, { pos: 6, deleteCount: 5, insert: 'there' })
+    expect(doc.text()).toBe('hello there')
+    expect(ops.map((op) => op.kind).join(' ')).toBe('del del del del del ins ins ins ins ins')
+    expect(ops).toEqual(doc.allOps().slice(11))
+  })
+
+  it('makes no ops for an edit that changes nothing', () => {
+    const doc = new Doc('ann')
+    expect(applyEdit(doc, { pos: 0, deleteCount: 0, insert: '' })).toEqual([])
+    expect(doc.allOps()).toHaveLength(0)
+  })
+
+  it('takes a paste of 200,000 characters', () => {
+    const doc = new Doc('ann')
+    doc.insert(0, 'ab')
+    const ops = applyEdit(doc, { pos: 1, deleteCount: 0, insert: 'x'.repeat(200_000) })
+    expect(ops).toHaveLength(200_000)
+    expect(doc.length).toBe(200_002)
   })
 })

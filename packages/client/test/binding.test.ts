@@ -364,3 +364,17 @@ describe('loading a snapshot', () => {
     expect(p.doc.text()).toBe('Hi 😀\nthere')
   })
 })
+
+describe('a large paste', () => {
+  it('goes into the document in one transaction of 200,000 characters', () => {
+    const doc = new Doc('ann')
+    doc.insert(0, 'ab')
+    let state = EditorState.create({ doc: toText(doc.text()), extensions: [bindingExtension] })
+    const binding = bindDoc(doc, { state: () => state, dispatch: () => expect.unreachable('nothing remote happens here') })
+    const tr = state.update({ changes: { from: 1, insert: 'x'.repeat(200_000) } })
+    state = tr.state
+    expect(binding.handle(tr)).toHaveLength(200_000)
+    expect(doc.length).toBe(200_002)
+    expect(state.doc.toString()).toBe(doc.text())
+  })
+})
