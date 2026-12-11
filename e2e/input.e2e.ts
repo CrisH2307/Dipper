@@ -67,7 +67,8 @@ test('the undo and redo keys change nothing in either editor: there is no undo',
     expect(await editorText(b), `the other tab after ${key}`).toBe('hello world')
   }
 
-  // The editor still takes edits afterwards.
+  // The editor still takes edits afterwards. End first: this tab's caret is still where its own typing stopped, before " world".
+  await content(a).press('End')
   await content(a).pressSequentially('!')
   await expect.poll(() => editorText(b)).toBe('hello world!')
   await expect(a.locator('#pending')).toHaveText(ACKED)
