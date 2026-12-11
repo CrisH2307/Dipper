@@ -77,9 +77,13 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `npm test` | All unit, property and acceptance tests (vitest). |
+| `npm run e2e` | The pages in headless Chromium, with the relay running (Playwright). Needs `npx playwright install chromium` once. |
+| `npm run walkthrough` | Plays the editor slowly in two frames side by side and records a video and pictures into `walkthrough/`. |
 | `npm run fuzz` | The convergence fuzzer: 10,000 seeded runs for each ordering rule. |
 | `npm run bench` | Replays real editing traces and prints the timings. Takes about 13 minutes. |
-| `npm run typecheck` | Type checks core, client and server. |
+| `npm run bench:order` | Times a document that receives its ops in order, reversed and shuffled. |
+| `npm run bench:editor` | Times the CodeMirror binding on large documents, without a browser. |
+| `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
 
 The relay reads `PORT` (default 8787) and `DATA_DIR` (default `data`).
@@ -134,11 +138,11 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 
 ## What is not proven and not done
 
-- The pages were not opened in a real browser where this was built. Everything below the DOM is tested in Node. The IndexedDB adapter, the caret drawing and the page wiring are the untested part.
+- The pages are tested in headless Chromium only, and only in CI (12 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
 - The tree store and the FugueMax list form are tested against simpler versions (10,000 seeds per ordering, a real trace), not proven equal to them.
 - No auth, no Origin check, no back pressure and no rate limits on the relay. It is a demo relay for a trusted network.
 - The op log is never truncated and tombstones are never collected.
-- No undo.
+- No undo. The undo and redo keys do nothing: the browser's own undo is cancelled, because it knows nothing about edits from other tabs.
 
 ## Documents
 

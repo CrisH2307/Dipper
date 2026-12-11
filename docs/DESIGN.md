@@ -14,6 +14,8 @@ Each entry says what was chosen and why, in a few lines. Evidence lives in `docs
 
 **Causal buffering inside the library.** The convergence proofs for RGA and Fugue assume causal delivery with no duplicates. A real network reorders and resends. So `Doc.apply` ignores ops it has seen, buffers ops whose agent seq or parents are missing, and applies the buffer as soon as it can. The network layer can then be dumb.
 
+**The buffer is indexed by what each op waits for.** A buffered op is filed under one op it is still missing: the op before it from the same agent, or its first missing parent. When an op is applied, only the ops filed under it are looked at. Each is applied if it is now ready, or filed again under the next thing it misses. So a buffered op is visited once per dependency, and draining costs O(ops + parents) in total. The first version scanned the whole buffer after every applied op, which is O(n²) when n ops arrive early: 80,000 ops received backwards took 44 s, and take 0.2 s now (`docs/BENCHMARKS.md`). Trade-off: a second map next to the buffer, and a rule to keep true, that every buffered op is filed under exactly one missing op. The one place where the version moves without ops being applied one by one is a snapshot load, so that path files the whole buffer again. Ops in causal order never touch either map.
+
 **`parents` is the frontier, not a full version vector.** The frontier is the set of ops nothing else depends on, usually one ID. It grows with concurrency, not with the number of agents who ever edited.
 
 **Equal Lamport: higher agent first.** Any fixed rule converges. This one matches the RGA specification paper and gives the `axb` result for the Fugue paper's Appendix A.1.8 case that M3 tests. Decided by Cris on 2026-12-11.
@@ -215,7 +217,9 @@ The client lives in `packages/client`. `binding.ts` links a CodeMirror state to 
 
 **Echo suppression.** A remote op becomes a CodeMirror transaction tagged with the `fromDoc` annotation, and a local edit sets a `writing` flag while it calls into the `Doc`. Either mark stops the change from being sent back where it came from. Without this every edit would loop.
 
-**One transaction per remote op.** Simple, and the editor text equals `doc.text()` after every step, which is the invariant the tests assert. The cost is an O(document) scan per remote op to turn a code point index into a UTF-16 offset. Fine for a demo, a known limit for long documents.
+**One transaction per remote op.** Simple, and the editor text equals `doc.text()` after every step, which is the invariant the tests assert. The cost is one conversion from a code point index to a UTF-16 offset per remote op.
+
+**Positions are converted without reading the text when it holds no surrogate pair.** A pair is two UTF-16 units and one code point, so the editor's length in units equals the document's length in code points exactly when the text has no pair. Both lengths are O(1) to read: CodeMirror keeps one, the tree store keeps the other. When they are equal, a code point index and an offset are the same number, and the binding skips the scan. This is the rule the tree store already uses inside one run. It needs no state of its own, so nothing can drift. Before, every remote op, every typed character and every caret move scanned the text from its start: 2,000 remote inserts into 400,000 characters took 3.0 s, and take 13 ms now (`docs/BENCHMARKS.md`). Known limit: one emoji anywhere in the text brings the scan back for the whole document. The fix for that is a sorted list of the pair positions, kept up to date on every change, so an offset is the index plus the pairs before it. It is not built: it is state that must follow every transaction exactly, in the part of the client where a wrong position means editor and document differ.
 
 **Where the caret goes.** The selection is left to CodeMirror, which maps it through each change. A caret keeps the character on its left, so a remote insert exactly at the caret lands after it.
 
@@ -223,7 +227,7 @@ The client lives in `packages/client`. `binding.ts` links a CodeMirror state to 
 
 **Bad URL parameters are reported, not defaulted.** `?doc=`, `?algorithm=`, `?relay=` and `?editor=` are validated. Opening the wrong document or the wrong ordering silently is worse than an error message.
 
-**The pending count is read after the edit.** The page shows how many local ops the relay has not acked. It asks the sync client after each change instead of counting events itself, so the number cannot drift.
+**The pending count comes from two version vectors.** The page shows how many local ops the relay has not acked. The sync client computes it as what the document holds minus what the relay is known to hold, per agent, instead of counting events, so the number cannot drift. The page shows what the client reports. An earlier helper read the count a second time after every edit, because `Doc` once called its listeners before it had counted the op. `Doc` now calls them last, so the helper did the same work twice and was removed.
 
 **The compare and lab pages need no relay.** `compare.html` replays the scripted interleaving cases under RGA and FugueMax side by side. `lab.html` runs a fuzz seed in the browser and steps through it. Both use `replay` from core, which lives next to `check` so the browser and the fuzzer run the same code. Frames are computed up front, so stepping back is an array lookup. The lab does not run the FugueMax tree oracle: that stays in `npm run fuzz`.
 
@@ -231,10 +235,20 @@ The client lives in `packages/client`. `binding.ts` links a CodeMirror state to 
 
 **`npm run dev`.** `scripts/dev.mjs` starts the relay and Vite as plain node child processes, prefixes their output, and stops both when either exits (SIGTERM, then SIGKILL after 3 s). No extra dependency for process management.
 
+**The undo keys do nothing.** A browser test showed that "no undo" was not true: with no history extension, Chromium ran its own undo on the page. Ctrl+Z took back the last character typed in that tab, and CodeMirror turned that into a delete op. The browser's undo list knows nothing about edits from other tabs and differs between browsers, so what a second Ctrl+Z does after remote text arrived is not something this code controls. Options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| A. Leave the browser's undo on | No code. Takes back simple typing in a tab that works alone | Works by accident. Differs per browser. Not safe to reason about once others edit |
+| B. Cancel it in both editors | The limit in the README is true in every browser, and a test holds it | Ctrl+Z does nothing, which a user will notice |
+| C. Build undo in the CRDT | The right answer for a real editor: undo only your own ops, as new ops | A feature with its own design (what undoing a delete means, redo, grouping). Not started |
+
+Choice: B, because A cannot be defended and C is a feature that has to be asked for. Both editors cancel the `beforeinput` event that announces `historyUndo` or `historyRedo`, which covers the keys, the Edit menu and gestures. Easy to reverse: remove the handler.
+
 Known limits:
 
 - The DOM glue and the CSS are not covered by tests. Everything below them is.
-- No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own.
+- No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own. Both editors cancel the browser's own undo and redo (see "The undo keys do nothing" below).
 - Remote cursors are described in the M6 section.
 
 ## M6: Offline edits, snapshots and presence
@@ -328,3 +342,15 @@ Building the snapshot from a loaded `Doc` took 33 ms. The snapshot has 10,824 ru
 **TypeScript 5.9, pinned.** TypeScript 7 is the newest major, but 5.9 is the stable line every tool supports. Moving up later is one version bump.
 
 **fast-check for properties.** Approved by Cris on 2026-12-11. It shrinks failures and prints a replayable seed.
+
+**Playwright for the browser tests.** Approved by Cris on 2026-12-11. The unit and acceptance tests run in Node, which has no IndexedDB, no key handling and no layout, so the page wiring, the storage adapter and the drawn carets were untested. The options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| Fake DOM and fake IndexedDB in Node | Fast, no browser to install | Tests the fakes. The risk is in what the real browser does. |
+| vitest browser mode | Same runner as the unit tests | Runs one page per test file. Two tabs that share storage and a reload are the point here. |
+| Playwright (chosen) | Real Chromium, several tabs in one profile, reloads, starts `npm run dev` itself | A second runner, and CI downloads a browser (about a minute). |
+
+The tests live in `e2e/` as `*.e2e.ts` so vitest does not collect them. They run one at a time against one relay, each on a document name of its own. They use the full Chromium without a window, not the smaller headless shell, because the goal is to see what a person's browser does. Only Chromium: the code under test uses nothing engine specific, and each extra engine is another download on every CI run.
+
+**A recorded walkthrough next to the tests.** A passing test says nothing a person can look at. `npm run walkthrough` plays the same features slowly and records them. Playwright records one video per page, so two real tabs would give two videos to watch side by side by hand. The walkthrough instead opens one window with two frames, each holding the editor page: one video shows both. Frames of one origin share IndexedDB and each has a WebSocket of its own, so they behave like two tabs. What is lost: a window has one keyboard, so typing "at once" is alternating keystrokes, and closing a tab is not shown. The real two tab cases stay in the tests. CI keeps the video for 30 days with `actions/upload-artifact`, pinned by commit like the other actions.

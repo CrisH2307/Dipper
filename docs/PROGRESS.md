@@ -130,3 +130,148 @@ Not proven, not done:
 - The log is never truncated, and opening a document still reads all of it.
 - Still no auth, no Origin check and no back pressure on the relay.
 - The stretch goal (eg-walker) was not started.
+
+## Browser tests (2026-12-11)
+
+Done:
+
+- Playwright as a dev dependency (approved by Cris) and seven tests in `e2e/` that drive the real pages in headless Chromium against the relay that `npm run dev` starts.
+- CI job `e2e` runs them on every PR and on push to `qa`.
+
+Checked, in CI (Chrome for Testing 160, Ubuntu 24.04), first run, 7 passed in 5.7 s:
+
+- Two tabs converge after plain typing, Backspace, Enter, text inserted in one piece with an emoji, and both tabs typing at once. A third tab that joins late shows the same text.
+- A tab draws the caret, the label and the selection of the other tab, keeps the selection on its characters when text is typed before it, and removes caret and name when the other tab closes.
+- Four edits typed offline are in IndexedDB, survive a reload, reach the other tab, and leave IndexedDB once the relay confirms them. The page says how many it restored.
+- A textarea tab and a CodeMirror tab share a document in both directions, and the CodeMirror tab draws the caret of the textarea tab.
+- A wrong `?algorithm=` is reported and no editor starts. `compare.html` and `lab.html` load and step forward and back.
+- No page threw an uncaught error in any test.
+
+No fault was found in the pages. This closes the "nothing was opened in a real browser" gap of M6 for Chromium.
+
+A recorded walkthrough (`npm run walkthrough`, also run by the `e2e` job) plays typing, the remote caret, a selection, typing in turns, offline edits and a reload in two frames side by side, about 30 s. CI keeps its video and six pictures for 30 days as the artifact `walkthrough` of the run. It passed in CI, with checks that the editor, the caret, the selection, the offline status and the restore notice are on screen when they are shown.
+
+Not proven, not done:
+
+- The tests were not run on the machine that wrote them, only in CI. They were not checked by breaking a feature to see the test fail.
+- Only Chromium. Firefox and Safari are not tested.
+- How things look is not judged: colors, where the caret label sits, layout on a small screen.
+- "Offline" is the page's own button. A sleeping laptop and a killed tab are not tested in a browser. (A dropped connection is tested since "Wider browser tests" below.)
+- The arrow keys beyond one caret move are not tested. (The undo keys and a paste from the real clipboard are tested since "Wider browser tests" below.)
+- Nobody has tried the pages by hand yet.
+- The walkthrough video was not watched by its author: the machine that wrote it cannot download CI artifacts. Its checks passed, but nobody has confirmed that it reads well.
+- The walkthrough shows two frames in one window, not two real tabs, and plays "typing at once" as alternating keys.
+
+## Cleanup (2026-12-11)
+
+Asked: find code that is redundant, duplicated or dead, and remove it without changing behaviour.
+
+Measured first, on `qa` (6,330 lines of source, fuzz and benchmark code):
+
+- Unused code: none. `tsc --noUnusedLocals --noUnusedParameters` reports nothing in core, client or server, and every export is imported by source or by a test.
+- Repeated code: 8 runs of five equal lines in source, in five places, and 1 run of eight equal lines in tests. The five places: the two editor bindings, the step buttons of the two comparison pages, and three places in `fuzz/` where a broken ordering or a broken store copies real code on purpose, so the fuzzer has something to catch.
+- So the code is not mostly redundant. What was removed is small.
+
+Done:
+
+- One function, `applyEdit`, writes an editor edit into the document. The CodeMirror binding and the textarea binding each had their own copy.
+- The two binding tests share one `exchange` helper.
+- `watchPending` is removed (48 lines and its 121 lines of tests). It read the pending count a second time because `Doc` once told its listeners about an op before counting it. `Doc` tells them last now, so the sync client's own report is right.
+- The relay sends to "everyone else in the room" through one method for ops and for presence.
+
+Two faults found on the way, both fixed with a test that fails on `qa`:
+
+- A paste of more than about 120,000 characters threw "Maximum call stack size exceeded" in both bindings, after the document had taken the text, so editor and document no longer matched. Cause: `ops.push(...doc.insert(...))` passes one argument per character. Before: 150,000 and 300,000 characters fail. After: 150,000 ops in 273 ms, 300,000 in 642 ms, same text on both sides (one run each, on the machine that wrote the fix).
+- After a reload with edits restored from the offline queue, the line under the editor kept saying "4 local ops not acknowledged yet." once the relay had them, until the next edit. Cause: the sync client only reports a changed count, and it started from 0 with the restored ops already in the document. It now reports once at start.
+
+After the cleanup the same scan finds the step buttons and the three `fuzz/` places, nothing else.
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 497 tests pass (`qa`: 39 files, 495 tests; one test file left with the helper, new tests cover the two faults and the shared function). The browser test of offline edits now also reads the pending line.
+
+Not proven, not done:
+
+- The repeated step buttons of `compare.html` and `lab.html` (four listeners and one key handler each) are left as they are: sharing them saves about ten lines and the browser tests only step forward and back.
+- The large paste is tested through the binding with a made transaction, not through a real clipboard in a browser. (Tested in a browser since "Wider browser tests" below.)
+- The paste timings are single runs, not a benchmark.
+- `Op.pos` is not read by any code today. It stays, because the event graph walker in the stretch goal needs it (see DESIGN.md).
+
+## Faster out of order delivery (2026-12-11)
+
+Asked: measure, then make the slow paths fast, with before and after numbers.
+
+Measured first: `Doc` rescanned its whole buffer after every applied op, so n ops that arrive early cost O(n²). 20,000 ops received backwards took 2,961 ms against 12 ms in order.
+
+Done:
+
+- The buffer is indexed by what each op waits for (DESIGN.md, "The buffer is indexed by what each op waits for"). No change to what `Doc.apply` accepts, returns or reports.
+- `npm run bench:order` measures in order, reversed and shuffled delivery. Its commit comes before the change, so the old numbers can be reproduced.
+
+Numbers (median of 5, ms, full tables in BENCHMARKS.md):
+
+| Ops | Reversed before | Reversed after | Shuffled before | Shuffled after |
+| --- | --- | --- | --- | --- |
+| 5,000 | 176 | 9 | 196 | 9 |
+| 20,000 | 2,961 | 32 | 4,651 | 42 |
+| 80,000 | 43,875 (one run) | 194 | not run | 277 |
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 501 tests pass, four of them new (two ways an op can wait for two things, a second copy of a buffered op, 30,000 ops received backwards). `npm run fuzz`: 10,000 seeds pass for each ordering, and the fuzzer delivers out of order and with duplicates. Remote apply in causal order on automerge-paper is unchanged within noise (288 ms before, 297 and 274 ms after).
+
+Not proven, not done:
+
+- The order in which ops that become ready at the same moment are applied has changed. Any such order is causal and all replicas converge (the fuzzer compares text and item IDs), but `allOps()` of a replica that received ops out of order can list them in another causal order than before.
+- A client of the relay rarely buffers at all, because the relay sends ops in causal order. This removes a worst case. It does not speed up a normal session.
+- The old code was timed once at 80,000 ops, not five times.
+
+## Faster editor binding on large documents (2026-12-11)
+
+Measured first: the CodeMirror binding found every position by scanning the editor text from its start. That is one scan per remote op, per typed character and per caret move. 2,000 remote inserts into 400,000 characters took 2,993 ms.
+
+Done:
+
+- When the editor's length in UTF-16 units equals the document's length in code points, the text has no surrogate pair, and an index is an offset. The binding, the caret drawing and the selection report then read no text (DESIGN.md, "Positions are converted without reading the text when it holds no surrogate pair").
+- `npm run bench:editor` measures remote inserts and typing at three document sizes, with and without an emoji. Its commit comes before the change.
+
+Numbers (2,000 ops, ms, median of 3, full tables in BENCHMARKS.md):
+
+| Characters | Remote before | Remote after | Typed before | Typed after |
+| --- | --- | --- | --- | --- |
+| 20,000 | 208 | 13 | 218 | 18 |
+| 100,000 | 833 | 11 | 934 | 16 |
+| 400,000 | 2,993 | 13 | 3,502 | 17 |
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 512 tests pass, eleven of them new. The new tests compare the fast answers with the scan for texts with and without pairs, run two bound editors under random edits with no two-unit character, and check with a spy that a bound editor without such a character does not scan its text. That last test fails when the count handed to the fast path is off by one in either direction (tried by hand, three variants).
+
+Not proven, not done:
+
+- A text with at least one emoji, or any other character outside the basic plane, is as slow as before. The fix (a sorted list of pair positions) is described in DESIGN.md and not built.
+- Measured without a view. Nothing here shows how a browser feels with 400,000 characters.
+- The textarea binding is unchanged. It rewrites the whole textarea value on every remote op, so it stays O(document) per op by design.
+
+## Wider browser tests (2026-12-11)
+
+Asked: widen the tests (undo, paste, a real dropped connection) and keep the README and these notes true to the code.
+
+Done, five new browser tests (12 in all):
+
+- A dropped connection. One tab reaches the relay through a small TCP proxy that the test can cut and restore (`e2e/link.ts`). While it is cut, the tab says it is connecting, shows after 2.5 s that the relay does not answer, keeps its four typed ops in IndexedDB, and the other tab no longer lists it. After the restore it is live again within 20 s, both tabs hold both edits, and IndexedDB is empty.
+- Delete, Backspace over a selection, typing over a selection, and Backspace on an emoji make the same edits in the other tab.
+- The undo and redo keys change nothing, in the CodeMirror editor and in the textarea editor. Checked after every key.
+- Text written to the real clipboard is pasted, cut and pasted again, and the other tab follows.
+- A paste of 129,999 characters (1,625 lines) from the clipboard reaches the relay and a replica outside the browser whole, the other tab draws its first and its last line, and a character typed afterwards arrives.
+
+A replica that runs in Node with the client's own sync code (`e2e/replica.ts`) reads the relay's document in these tests, so a large text is compared as a string and not read back out of an editor that only draws what is on screen.
+
+Found by these tests:
+
+- "No undo" was not true in Chromium. With "hello" typed in one tab and " world" in the other, Ctrl+Z turned the text into "hell world" in both tabs and Ctrl+Shift+Z put the "o" back. The browser ran its own undo. Both editors now cancel it (DESIGN.md, "The undo keys do nothing"). The first version of the test compared the text only at the end and passed, so it was changed to check after every key.
+- The large paste needs about 10 s to reach the relay and come back (10,466 ms and 9,254 ms in two CI runs). The same insert takes 0.4 s in a document outside the browser. A profile of the relay shows the time goes into rebuilding its snapshot every 1,000 ops. Not changed here. It is the subject of the next section.
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 512 tests pass. In CI (Chrome for Testing 160): 12 browser tests passed in 25.9 s and the walkthrough passed. The run before the undo keys were cancelled printed the "hell world" lines above. The run after it passed the checks after every key.
+
+Not proven, not done:
+
+- Still only Chromium. The two clipboard tests skip any other browser. Firefox and WebKit were not added.
+- There is no undo. Building one on the CRDT (undo only your own ops, as new ops) is a feature of its own and was not started.
+- The proxy closes the connection, as a relay that stops or a route that resets does. A link that goes silent without closing, a sleeping laptop and a killed tab are not tested, and the sync client has no timer that would notice a silent link.
+- The dropped connection test was not run with the retry code broken to see it fail.
+- The paste time is one number per CI run on a shared runner, not a benchmark.

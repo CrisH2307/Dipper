@@ -28,3 +28,14 @@ export type CreateEditor = (parent: HTMLElement, doc: Doc, hooks?: EditorHooks) 
 
 export const PLACEHOLDER = 'Type here. Open this page in a second tab and watch both stay the same.'
 export const EDITOR_LABEL = 'Document text'
+
+/**
+ * True for the event a browser sends before it runs its own undo or redo,
+ * whether a key, a menu or a gesture asked for it. Both editors cancel it:
+ * there is no undo (docs/DESIGN.md, M5), and the browser's own would take
+ * back some typing in some browsers without knowing what other tabs wrote.
+ */
+export const isHistoryInput = (event: Event): boolean => {
+  const type = (event as InputEvent).inputType
+  return type === 'historyUndo' || type === 'historyRedo'
+}
