@@ -43,6 +43,8 @@ export class Doc {
   private readonly store: ItemStore
   private readonly next = new Map<string, number>()
   private readonly pending = new Map<string, Op>()
+  /** Buffered ops, each filed under the one op it is waiting for right now. */
+  private readonly waiting = new Map<string, Op[]>()
   // Keyed by agent: an op follows every earlier op of its own agent, so an
   // agent has at most one head. Keying this map by an ID string built per op
   // cost about a fifth of remote apply time (docs/BENCHMARKS.md).
@@ -142,7 +144,7 @@ export class Doc {
     // Ops the snapshot already covers may sit in the buffer. They will never be ready, so drop them.
     for (const [key, op] of this.pending) if (this.hasSeen(op.id)) this.pending.delete(key)
     if (text !== '') this.emit({ kind: 'load', text, local: false })
-    return this.drain()
+    return this.refile()
   }
 
   /** Every applied op, in the order applied here (a causal order). */
@@ -249,12 +251,18 @@ export class Doc {
   apply(op: Op): number {
     assertOpShape(op)
     if (this.hasSeen(op.id) || (this.pending.size > 0 && this.pending.has(idKey(op.id)))) return 0
-    if (!this.isReady(op)) {
+    const blocker = this.blockerOf(op)
+    if (blocker !== null) {
       this.pending.set(idKey(op.id), op)
+      this.waitFor(blocker, op)
       return 0
     }
-    this.applyReady(op)
-    return 1 + this.drain()
+    // Nothing is buffered, so nothing can be released: the usual case, ops in causal order.
+    if (this.pending.size === 0) {
+      this.applyReady(op)
+      return 1
+    }
+    return this.applyAndRelease(op)
   }
 
   applyAll(ops: Iterable<Op>): number {
@@ -269,24 +277,66 @@ export class Doc {
     return this.applyAll(other.opsSince(this.version()))
   }
 
-  private isReady(op: Op): boolean {
-    if (op.id.seq !== (this.next.get(op.id.agent) ?? 0)) return false
-    return op.parents.every((p) => this.hasSeen(p))
+  /**
+   * The first op that must be applied before `op` can be, or null when `op` is ready.
+   * An op needs the op before it from the same agent, and all of its parents.
+   */
+  private blockerOf(op: Op): Id | null {
+    if (op.id.seq > (this.next.get(op.id.agent) ?? 0)) return { agent: op.id.agent, seq: op.id.seq - 1 }
+    for (const p of op.parents) if (!this.hasSeen(p)) return p
+    return null
   }
 
-  private drain(): number {
+  private waitFor(blocker: Id, op: Op): void {
+    const key = idKey(blocker)
+    const list = this.waiting.get(key)
+    if (list === undefined) this.waiting.set(key, [op])
+    else list.push(op)
+  }
+
+  /**
+   * Apply a ready op, then every buffered op this unblocks, and so on.
+   *
+   * Only the ops filed under the op just applied are looked at, so a buffered
+   * op is visited once per op it waits for. A loop with a stack, not
+   * recursion: a long chain received backwards unblocks one op per step.
+   */
+  private applyAndRelease(first: Op): number {
     let applied = 0
-    let progress = true
-    while (progress && this.pending.size > 0) {
-      progress = false
-      for (const [key, op] of this.pending) {
-        if (!this.isReady(op)) continue
-        this.pending.delete(key)
-        this.applyReady(op)
-        applied++
-        progress = true
+    const ready: Op[] = [first]
+    while (ready.length > 0) {
+      const op = ready.pop()!
+      this.applyReady(op)
+      applied++
+      const key = idKey(op.id)
+      const released = this.waiting.get(key)
+      if (released === undefined) continue
+      this.waiting.delete(key)
+      for (const waiter of released) {
+        // Cannot happen while `pending` holds one op per id. If it ever did, applying it twice would corrupt the store.
+        if (this.hasSeen(waiter.id)) throw new Error(`op ${idKey(waiter.id)} was buffered and applied`)
+        const blocker = this.blockerOf(waiter)
+        if (blocker !== null) {
+          this.waitFor(blocker, waiter)
+          continue
+        }
+        this.pending.delete(idKey(waiter.id))
+        ready.push(waiter)
       }
     }
+    return applied
+  }
+
+  /**
+   * File every buffered op again. Needed when the version moved without ops
+   * being applied one by one, which only a snapshot load does.
+   */
+  private refile(): number {
+    const held = [...this.pending.values()]
+    this.pending.clear()
+    this.waiting.clear()
+    let applied = 0
+    for (const op of held) applied += this.apply(op)
     return applied
   }
 

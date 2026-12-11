@@ -3,7 +3,7 @@ import { EditorView, keymap, placeholder } from '@codemirror/view'
 import { bindDoc, bindingExtension, countCodePoints, fromDoc, toText } from './binding.ts'
 import type { Binding } from './binding.ts'
 import { caretExtension, placeCarets, setCarets } from './carets-cm.ts'
-import { EDITOR_LABEL, PLACEHOLDER } from './editor.ts'
+import { EDITOR_LABEL, PLACEHOLDER, isHistoryInput } from './editor.ts'
 import type { CreateEditor } from './editor.ts'
 
 // Colors come from the page stylesheet, so the editor follows light and dark with the rest of the page.
@@ -29,10 +29,10 @@ const insertNewline = (view: EditorView): boolean => {
  */
 export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) => {
   let binding: Binding | null = null
-  // Counts from the start of the text: O(document) for each move of the caret.
+  // Editor and document hold the same text here, so the document's length is the code point count of the editor text.
   const reportSelection = (state: EditorState): void => {
     const { head, anchor } = state.selection.main
-    hooks.onSelection?.(countCodePoints(state.doc, 0, head), countCodePoints(state.doc, 0, anchor))
+    hooks.onSelection?.(countCodePoints(state.doc, 0, head, doc.length), countCodePoints(state.doc, 0, anchor, doc.length))
   }
   const view = new EditorView({
     parent,
@@ -48,6 +48,13 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
           if (update.selectionSet || ownEdit) reportSelection(update.state)
         }),
         keymap.of([{ key: 'Enter', run: insertNewline }]),
+        EditorView.domEventHandlers({
+          beforeinput: (event) => {
+            if (!isHistoryInput(event)) return false
+            event.preventDefault()
+            return true
+          },
+        }),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({ 'aria-label': EDITOR_LABEL }),
         placeholder(PLACEHOLDER),
@@ -61,7 +68,7 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
   return {
     kind: 'codemirror',
     focus: () => view.focus(),
-    showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc)) }),
+    showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc, doc.length)) }),
     destroy: () => {
       bound.destroy()
       view.destroy()

@@ -1,0 +1,177 @@
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { content, editorText, newDocName, openTab, pageErrors, sameText, storedOps } from './helpers.ts'
+import { openReplica } from './replica.ts'
+
+test.afterEach(({ context }) => {
+  expect(pageErrors.get(context) ?? [], 'uncaught errors in the pages').toEqual([])
+})
+
+const ACKED = 'Every local op is acknowledged by the relay.'
+
+const copy = (page: Page, text: string): Promise<void> => page.evaluate((value) => navigator.clipboard.writeText(value), text)
+
+test('keys that delete, and typing over a selection, make the same edits in the other tab', async ({ context }) => {
+  const docName = newDocName()
+  const a = await openTab(context, docName)
+  const b = await openTab(context, docName)
+
+  await content(a).pressSequentially('abcdef')
+  await expect.poll(() => editorText(b)).toBe('abcdef')
+
+  // Delete removes the character after the caret.
+  await content(a).press('ArrowLeft')
+  await content(a).press('ArrowLeft')
+  await content(a).press('Delete')
+  await expect.poll(() => editorText(b)).toBe('abcdf')
+
+  // Backspace on a selection removes all of it.
+  await content(a).press('Shift+ArrowLeft')
+  await content(a).press('Shift+ArrowLeft')
+  await content(a).press('Backspace')
+  await expect.poll(() => editorText(b)).toBe('abf')
+
+  // Typing over a selection replaces it.
+  await content(a).press('Shift+ArrowLeft')
+  await content(a).pressSequentially('XY')
+  await expect.poll(() => editorText(b)).toBe('aXYf')
+
+  // One Backspace removes a character that takes two UTF-16 units, as one character of the document.
+  await a.keyboard.insertText('\u{1F600}')
+  await expect.poll(() => editorText(b)).toBe('aXY\u{1F600}f')
+  await content(a).press('Backspace')
+  await expect.poll(() => editorText(b)).toBe('aXYf')
+
+  expect(await sameText(a, b)).toBe('aXYf')
+  await expect(a.locator('#pending')).toHaveText(ACKED)
+})
+
+test('the undo and redo keys change nothing in either editor: there is no undo', async ({ context }) => {
+  const docName = newDocName()
+  const a = await openTab(context, docName)
+  const b = await openTab(context, docName)
+  const keys = ['ControlOrMeta+Z', 'ControlOrMeta+Shift+Z', 'ControlOrMeta+Y']
+
+  await content(a).pressSequentially('hello')
+  await expect.poll(() => editorText(b)).toBe('hello')
+  // An edit from the other tab in between: an undo that took this back would undo somebody else's typing.
+  for (let i = 0; i < 'hello'.length; i++) await content(b).press('ArrowRight')
+  await content(b).pressSequentially(' world')
+  await expect.poll(() => editorText(a)).toBe('hello world')
+
+  // Checked after every key. Before the editors cancelled it, Chromium took back the last typed character here.
+  for (const key of keys) {
+    await content(a).press(key)
+    await a.waitForTimeout(200)
+    expect(await editorText(a), `this tab after ${key}`).toBe('hello world')
+    expect(await editorText(b), `the other tab after ${key}`).toBe('hello world')
+  }
+
+  // The editor still takes edits afterwards. End first: this tab's caret is still where its own typing stopped, before " world".
+  await content(a).press('End')
+  await content(a).pressSequentially('!')
+  await expect.poll(() => editorText(b)).toBe('hello world!')
+  await expect(a.locator('#pending')).toHaveText(ACKED)
+
+  // The textarea editor ignores the keys too.
+  const plain = await openTab(context, docName, '&editor=textarea')
+  const area = plain.locator('#editor textarea')
+  await area.pressSequentially('abc')
+  await expect.poll(() => editorText(a)).toContain('abc')
+  const typed = await area.inputValue()
+  expect(typed).toHaveLength('hello world!abc'.length)
+  for (const key of keys) {
+    await area.press(key)
+    await plain.waitForTimeout(200)
+    expect(await area.inputValue(), `the textarea after ${key}`).toBe(typed)
+    expect(await editorText(a), `the CodeMirror tab after ${key}`).toBe(typed)
+  }
+})
+
+test('text from the clipboard is pasted, cut and pasted again, and the other tab follows', async ({ context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'only Chromium lets a test read and write the clipboard')
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const docName = newDocName()
+  const a = await openTab(context, docName)
+  const b = await openTab(context, docName)
+
+  // Several lines and a character outside the BMP, as one paste.
+  const copied = 'first line\nsecond \u{1F600} line\nthird'
+  await copy(a, copied)
+  await content(a).pressSequentially('> ')
+  await content(a).press('ControlOrMeta+V')
+  await expect.poll(() => editorText(b)).toBe(`> ${copied}`)
+  await sameText(a, b)
+
+  // Select all and cut: both tabs are empty, and the clipboard holds what was cut.
+  await content(a).press('ControlOrMeta+A')
+  await content(a).press('ControlOrMeta+X')
+  await expect.poll(() => editorText(b)).toBe('')
+  expect(await sameText(a, b)).toBe('')
+  expect(await a.evaluate(() => navigator.clipboard.readText())).toBe(`> ${copied}`)
+
+  // Paste twice, then select all and type: the typed text replaces everything.
+  await content(a).press('ControlOrMeta+V')
+  await content(a).press('ControlOrMeta+V')
+  await expect.poll(() => editorText(b)).toBe(`> ${copied}> ${copied}`)
+  await content(a).press('ControlOrMeta+A')
+  await content(a).pressSequentially('new')
+  await expect.poll(() => editorText(b)).toBe('new')
+  expect(await sameText(a, b)).toBe('new')
+  await expect(a.locator('#pending')).toHaveText(ACKED)
+})
+
+test('a paste of 130,000 characters reaches the relay and the other tab whole', async ({ context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'only Chromium lets a test read and write the clipboard')
+  test.setTimeout(240_000)
+  const slow = { timeout: 180_000 }
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const docName = newDocName()
+  const a = await openTab(context, docName)
+  const b = await openTab(context, docName)
+  // The whole text, read with no page: a page draws only the lines in view.
+  const reader = await openReplica(docName)
+  try {
+    // 1,625 lines of 79 characters. More than the 120,000 or so characters at which one paste used to fail.
+    const lines = Array.from({ length: 1625 }, (_, i) => `${String(i).padStart(5, '0')} ${'abcdefghij'.repeat(8).slice(0, 73)}`)
+    const big = lines.join('\n')
+    expect(big.length).toBeGreaterThan(125_000)
+    const first = lines[0] ?? ''
+    const last = lines[lines.length - 1] ?? ''
+
+    await copy(a, big)
+    const started = Date.now()
+    await content(a).press('ControlOrMeta+V')
+
+    await expect.poll(() => reader.doc.length, slow).toBe(big.length)
+    const atRelay = Date.now() - started
+    // Compared as a boolean: a failed comparison of the texts themselves would print both.
+    expect(reader.doc.text() === big, 'the relay sends out exactly the pasted text').toBe(true)
+
+    // The other tab drew the first lines, and after scrolling down, the last.
+    await expect.poll(() => editorText(b), slow).toContain(first)
+    const scroller = b.locator('#editor .cm-scroller')
+    await expect
+      .poll(async () => {
+        await scroller.evaluate((node) => (node.scrollTop = node.scrollHeight))
+        return (await editorText(b)).endsWith(last)
+      }, slow)
+      .toBe(true)
+    console.log(`paste of ${big.length} characters: at the relay and back after ${atRelay} ms, end drawn in the other tab after ${Date.now() - started} ms`)
+
+    // Nothing is left unconfirmed in the pasting tab, on the page or in IndexedDB.
+    await expect(a.locator('#pending')).toHaveText(ACKED, slow)
+    await expect.poll(() => storedOps(a), slow).toBe(0)
+
+    // The other tab can still edit the large document: one character typed into its first line.
+    await scroller.evaluate((node) => (node.scrollTop = 0))
+    await content(b).locator('.cm-line').first().click()
+    await content(b).pressSequentially('Z')
+    await expect.poll(() => reader.doc.length, slow).toBe(big.length + 1)
+    const edited = reader.doc.text()
+    expect(edited.slice(0, 80)).toContain('Z')
+    expect(edited.replace('Z', '') === big, 'only the typed character was added').toBe(true)
+  } finally {
+    reader.close()
+  }
+})

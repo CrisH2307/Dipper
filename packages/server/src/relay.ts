@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, ProtocolError, decode, encode, nextSeq } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
-import { SNAPSHOT_EVERY, buildSnapshot } from './snapshot.ts'
+import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue } from './snapshot.ts'
 import type { OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
 /** One client as the relay sees it. The socket code implements this, tests fake it. */
@@ -159,7 +159,11 @@ export class Relay {
     room.sessions.set(hello.agent, session)
     // A client with nothing gets the snapshot and only the ops after it. Any
     // other client gets ops: a snapshot cannot be merged into a document.
-    const saved = Object.keys(hello.version).length === 0 ? room.snapshot : null
+    const empty = Object.keys(hello.version).length === 0
+    // During a long run the snapshot may be far behind. Catch it up first, so a
+    // welcome never carries `snapshotEvery` loose ops or more.
+    if (empty && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
+    const saved = empty ? room.snapshot : null
     const ops = room.log
       .readFrom(saved?.seq ?? 0)
       .filter((entry) => entry.op.id.seq >= nextSeq(hello.version, entry.op.id.agent))
@@ -206,15 +210,10 @@ export class Relay {
       const version: Version = Object.fromEntries([...covered].map((agent) => [agent, room.logged.get(agent)?.length ?? 0]))
       this.send(session, { t: 'ack', version }, room.log.algorithm)
     }
-    if (fresh.length > 0) {
-      const frame = envelope({ t: 'ops', ops: fresh }, room.log.algorithm)
-      for (const other of [...room.sessions.values()]) {
-        if (other !== session) this.sendFrame(other, frame)
-      }
-    }
+    if (fresh.length > 0) this.tellOthers(room, session, { t: 'ops', ops: fresh })
     if (stopped !== null) this.fail(session, stopped.code, stopped.why, room.log.algorithm)
     // Last, so nobody waits for a snapshot before seeing the ops that caused it.
-    if (this.rooms.get(room.name) === room && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
+    if (this.rooms.get(room.name) === room && snapshotDue(room.log.size, room.snapshot?.seq ?? 0, this.snapshotEvery)) this.takeSnapshot(room)
   }
 
   /** Presence is passed on and never logged: it describes a connection, not the document. */
@@ -224,11 +223,13 @@ export class Relay {
       return
     }
     session.presence = message.state
-    this.tellOthers(room, session, message.state)
+    this.tellOthers(room, session, { t: 'presence', agent: session.agent, state: message.state })
   }
 
-  private tellOthers(room: Room, session: Session, state: PresenceState | null): void {
-    const frame = envelope({ t: 'presence', agent: session.agent, state }, room.log.algorithm)
+  /** Send one message to every client in the room except `session`. It is encoded once, not once per client. */
+  private tellOthers(room: Room, session: Session, body: Body): void {
+    const frame = envelope(body, room.log.algorithm)
+    // A copy, because a send that fails ends that session and takes it out of the map.
     for (const other of [...room.sessions.values()]) {
       if (other !== session) this.sendFrame(other, frame)
     }
@@ -276,7 +277,7 @@ export class Relay {
     session.room = null
     if (room.sessions.get(session.agent) === session) {
       room.sessions.delete(session.agent)
-      if (session.presence !== null) this.tellOthers(room, session, null)
+      if (session.presence !== null) this.tellOthers(room, session, { t: 'presence', agent: session.agent, state: null })
     }
     session.presence = null
     this.unloadIfEmpty(room)

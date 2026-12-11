@@ -2,8 +2,20 @@ import { Doc, fugueMaxIntegrate, rgaIntegrate } from '@dipper/core'
 import type { Integrate } from '@dipper/core'
 import type { OpLogStore, SavedSnapshot } from './store/types.ts'
 
-/** Take a new snapshot once this many ops were logged after the last one. See docs/DESIGN.md, section M6. */
+/** The shortest stretch of logged ops between two snapshots. See docs/DESIGN.md, section M6. */
 export const SNAPSHOT_EVERY = 1000
+
+/**
+ * While ops keep arriving, the next snapshot waits until the log has grown by
+ * this share of what the last one covers. A snapshot costs time in proportion
+ * to the document, so a fixed interval makes a long run of ops cost the
+ * square of its length. An interval that grows with the document keeps the
+ * total in proportion to the log, the way a growing array doubles.
+ */
+export const SNAPSHOT_GROWTH = 0.5
+
+/** True when `size` logged ops are enough for a new snapshot after one that covers `covered` of them. */
+export const snapshotDue = (size: number, covered: number, every: number): boolean => size - covered >= Math.max(every, covered * SNAPSHOT_GROWTH)
 
 /** The server replays logs and never edits, so its replica name only has to be a valid one. */
 const REPLICA = 'relay'

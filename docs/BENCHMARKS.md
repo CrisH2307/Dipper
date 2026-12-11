@@ -139,6 +139,97 @@ Building the snapshot from the loaded document took 33 ms. It holds 182,315 item
 
 **One fix in `Doc`, measured.** Profiling the tree version showed `Doc` building an ID string per op to key its frontier map. Keying the map by agent instead changed the medians on automerge-paper (one-off script, 3 warmup and 10 runs, old and new code alternated twice) from 319 and 333 ms to 287 and 311 ms for local apply, and from 204 and 205 ms to 162 and 165 ms for remote apply. The tables above include this fix. After it, the profile of a replay is spread thin: about a fifth is garbage collection of the per-character ops, and no single function in `Doc`, the ordering or the store takes more than about a fifth.
 
+## Ops that arrive out of order
+
+Added with the indexed causal buffer (2026-12-11). Run with `npm run bench:order`. Two agents type in turns of 50 characters, so ops have parents from both agents. A fresh document then receives all ops through `Doc.applyAll` in the order they were made, in reverse, and shuffled with a fixed seed. Reverse is the worst case: every op but the last one is buffered. Median of 5 runs, in ms, on a different virtual machine than the tables above: `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, Node v22.23.5.
+
+Before, the buffer was scanned from the start after every applied op:
+
+| Ops | In order | Reversed | Shuffled |
+| --- | --- | --- | --- |
+| 5,000 | 3 | 176 | 196 |
+| 20,000 | 12 | 2,961 | 4,651 |
+| 80,000 | not run | 43,875 (one run) | not run |
+
+After, each buffered op is filed under the op it waits for:
+
+| Ops | In order | Reversed | Shuffled |
+| --- | --- | --- | --- |
+| 5,000 | 3 | 9 | 9 |
+| 20,000 | 12 | 32 | 42 |
+| 80,000 | 59 | 194 | 277 |
+
+The old code grows with the square of the count: four times the ops took about 16 times as long. The new code grows in step with the count. At 80,000 the full run of the old code was stopped after 15 minutes, so that row has a single reversed run, taken separately.
+
+The in-order path did not get slower. Remote apply of automerge-paper (tree store, 1 warmup and 5 runs, same session): 288 ms before, 297 ms and 274 ms in two runs after. That is inside the spread of the runs (272 to 307 ms before). This machine runs the whole benchmark slower than the one in the tables above (remote apply 175 ms there), so only numbers from the same session are compared.
+
+What this does not show: real networks rarely deliver a whole document backwards. The relay sends ops in causal order, so a client of this relay buffers only in special cases, such as offline edits restored before the handshake. The numbers bound the worst case. They do not describe a typical session.
+
+## The editor binding on large documents
+
+Added with the no-pair fast path (2026-12-11). Run with `npm run bench:editor`. A CodeMirror state with no view is bound to a `Doc`, as in the binding tests. The text is lines of 80 characters. Then 2,000 single characters arrive from another replica at the end of the text, one transaction each, and 2,000 are typed at the end. "One emoji" puts one character outside the basic plane at the start of the text. Median of 3 runs, in ms, same machine and session as the section above.
+
+Before, every position was found by a scan from the start of the text:
+
+| Characters | Text | 2,000 remote inserts | 2,000 typed |
+| --- | --- | --- | --- |
+| 20,000 | no emoji | 208 | 218 |
+| 20,000 | one emoji | 209 | 252 |
+| 100,000 | no emoji | 833 | 934 |
+| 100,000 | one emoji | 852 | 1,065 |
+| 400,000 | no emoji | 2,993 | 3,502 |
+| 400,000 | one emoji | 3,272 | 3,964 |
+
+After, no text is read when the editor's length in UTF-16 units equals the document's length in code points:
+
+| Characters | Text | 2,000 remote inserts | 2,000 typed |
+| --- | --- | --- | --- |
+| 20,000 | no emoji | 13 | 18 |
+| 20,000 | one emoji | 278 | 287 |
+| 100,000 | no emoji | 11 | 16 |
+| 100,000 | one emoji | 1,096 | 983 |
+| 400,000 | no emoji | 13 | 17 |
+| 400,000 | one emoji | 4,224 | 3,825 |
+
+Without an emoji the cost no longer grows with the document: about 7 microseconds per remote op at every size. With an emoji nothing changed: the scan is still there. The "one emoji" rows after look slower than before for remote inserts. That comes from the order of the runs, not from the code: timed alone at 400,000 characters, the emoji case took 3,018 and 3,042 ms after and 3,585 ms before.
+
+What this does not show: no view, so no DOM, no layout and no painting. In a browser those may cost more than the binding does. Edits are at the end of the text only. A text of one very long line was tried first and gave other numbers, because CodeMirror stores a line as one string, so the text here has lines.
+
+## The relay under one long run of ops
+
+Added with the growing snapshot interval (2026-12-11). Run with `npm run bench:relay`. The relay is driven the way the socket layer drives it, frames in and frames out, with the real file store in a temporary folder (every batch is appended and synced to disk). One client sends one paste as ops in frames of 500, the batch size of the sync client. A second client receives them. Then a third joins with nothing. "No snapshots" is the same run with the interval set out of reach. Median of 3 runs, in ms, `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, Node v22.23.5.
+
+Before, a snapshot every 1,000 logged ops:
+
+| Ops | Run | Ops per s | No snapshots | Join afterwards | Welcome | Loose ops in it |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20,000 | 182 | 110,070 | 72 | below 1 | 20 KB | 0 |
+| 80,000 | 1,677 | 47,709 | 296 | below 1 | 79 KB | 0 |
+| 320,000 | 28,385 | 11,274 | 1,216 | 1 | 317 KB | 0 |
+
+After, the interval grows with the document and a join with nothing brings the snapshot up to date:
+
+| Ops | Run | Ops per s | No snapshots | Join afterwards | Welcome | Loose ops in it |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20,000 | 111 | 180,020 | 80 | 10 | 20 KB | 0 |
+| 80,000 | 389 | 205,475 | 322 | 50 | 79 KB | 0 |
+| 320,000 | 1,975 | 162,009 | 1,278 | 308 | 317 KB | 0 |
+
+Before, four times the ops took 17 times as long (80,000 to 320,000). After, they take 5 times as long, and the run is within 1.6 times of the relay with no snapshots at every size. The price is in the "join afterwards" column: the join that follows a long run now waits for one build, 0.3 s at 320,000 ops. Before, that work had been done during the run, 320 times.
+
+The growth factor was picked from this sweep (same benchmark, one median of 3 each, ms):
+
+| Growth | 80,000 ops | 320,000 ops |
+| --- | --- | --- |
+| 0.1 | 689 | 3,111 |
+| 0.25 | 523 | 2,290 |
+| 0.5 (chosen) | 488 | 1,815 |
+| 1 | 474 | 1,695 |
+
+The 320,000 run with growth 0.5 took 1,815 ms in the sweep and 1,975 ms in the table above. That spread is the noise of this machine.
+
+What this does not show: no sockets and no browser. One sender and one paste, so every op is an insert at the end of a run and the snapshot packs well. A long session of scattered edits has more runs and a larger snapshot. The temporary folder is on this machine's disk, and how long a sync takes differs between disks.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):
