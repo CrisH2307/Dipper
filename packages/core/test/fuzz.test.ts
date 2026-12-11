@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { brokenTrees } from '../fuzz/broken-store.ts'
 import { brokenIntegrates } from '../fuzz/broken.ts'
+import { CheckedStore } from '../fuzz/checked-store.ts'
+import { FUZZ_TREE, stores } from '../fuzz/config.ts'
 import { SimNetwork, check, fugueMaxIntegrate, generate, rgaIntegrate, shrink } from '../src/index.ts'
+import type { Integrate } from '../src/index.ts'
+import type { TreeStoreOptions } from '../src/store/tree.ts'
 
 describe('fuzz runs', () => {
   it('generates the same run for the same seed', () => {
@@ -24,6 +29,18 @@ describe('fuzz runs', () => {
     })
   }
 
+  // The gate of `npm run fuzz`, on fewer seeds: replicas run on a small tree
+  // and every store call is compared with the linear store.
+  for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
+    it(`converges on 300 seeds with ${integrate.algorithm} on the checked tree store`, () => {
+      for (let seed = 0; seed < 300; seed++) {
+        const run = generate(seed, { integrate })
+        const verdict = check(run.replicas, run.events, { integrate, store: stores.checked! })
+        expect(verdict, `seed ${seed}: ${verdict.reason}`).toMatchObject({ ok: true })
+      }
+    })
+  }
+
   it('replays a recorded run to the same texts', () => {
     const run = generate(42)
     expect(check(run.replicas, run.events).texts).toEqual(check(run.replicas, run.events).texts)
@@ -40,6 +57,36 @@ describe('fuzzer catches planted bugs', () => {
         if (!check(run.replicas, run.events, { integrate }).ok) failing = seed
       }
       expect(failing).toBeGreaterThanOrEqual(0)
+    })
+  }
+})
+
+// The same for the store gate: a wrong tree must make the checked store fail.
+describe('fuzzer catches planted tree bugs', () => {
+  /** First seed below `limit` that fails for a planted tree bug, or -1. */
+  const firstFailure = (name: string, integrate: Integrate, options: TreeStoreOptions, limit: number): number => {
+    const store = () => new CheckedStore(brokenTrees[name]!(options))
+    for (let seed = 0; seed < limit; seed++) {
+      const run = generate(seed, { integrate })
+      if (!check(run.replicas, run.events, { integrate, store }).ok) return seed
+    }
+    return -1
+  }
+
+  for (const name of Object.keys(brokenTrees)) {
+    for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
+      it(`fails within 50 seeds for ${name} (${integrate.algorithm})`, () => {
+        expect(firstFailure(name, integrate, FUZZ_TREE, 50)).toBeGreaterThanOrEqual(0)
+      })
+    }
+  }
+
+  // Why the fuzzer does not use the default width: a run is too short to
+  // build a deep tree with it, so bugs in the upper levels never show.
+  for (const name of ['broken-tree-counts', 'broken-tree-inner-split']) {
+    it(`misses ${name} on 100 seeds under the default node width`, () => {
+      expect(firstFailure(name, fugueMaxIntegrate, {}, 100)).toBe(-1)
+      expect(firstFailure(name, fugueMaxIntegrate, FUZZ_TREE, 100)).toBe(0)
     })
   }
 })
