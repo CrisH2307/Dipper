@@ -58,6 +58,7 @@ npm run dev            # relay server plus client, for the two-tab demo (M5 onwa
 | --- | --- | --- |
 | `test` | `npm ci`, `npm run build`, `npm run typecheck`, `npm test` | yes |
 | `fuzz` | `npm run fuzz` (10,000 seeded runs, fixed seed range) | yes, from M2 |
+| `e2e` | `npm run e2e`: the pages in headless Chromium against the real relay (Playwright) | yes |
 | `pr-rules` | every commit is Cris's, no em or en dashes added | yes |
 
 ## Code
