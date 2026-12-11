@@ -26,7 +26,7 @@ export const fromDoc = Annotation.define<boolean>()
  */
 export const toText = (text: string): Text => Text.of(text.split('\n'))
 
-const countCodePoints = (text: Text, from: number, to: number): number => {
+export const countCodePoints = (text: Text, from: number, to: number): number => {
   let count = 0
   // Chunks are whole lines or line breaks, so a pair is never cut by a chunk edge unless `from` or `to` cut it.
   for (const cursor = text.iterRange(from, to); !cursor.next().done; ) count += codePointCount(cursor.value)
@@ -37,7 +37,7 @@ const splitsPairAt = (text: Text, offset: number): boolean =>
   offset > 0 && offset < text.length && splitsPair(text.sliceString(offset - 1, offset + 1), 1)
 
 /** UTF-16 offset of the code point with this index. Scans from the start: O(document). */
-const offsetOfCodePoint = (text: Text, index: number): number => {
+export const offsetOfCodePoint = (text: Text, index: number): number => {
   let offset = 0
   let left = index
   for (const cursor = text.iter(); left > 0 && !cursor.next().done; ) {
