@@ -53,11 +53,22 @@ export interface SyncOptions {
  */
 const MAX_BATCH = 500
 
-const platformSocket: SocketFactory = (url, handlers) => {
+/** The default socket: the platform `WebSocket` of a browser or of Node 22. */
+export const platformSocket: SocketFactory = (url, handlers) => {
   const ws = new WebSocket(url)
+  let closed = false
+  const onClose = (): void => {
+    if (closed) return
+    closed = true
+    handlers.close()
+  }
   ws.onopen = () => handlers.open()
   ws.onmessage = (event) => handlers.message(String(event.data))
-  ws.onclose = () => handlers.close()
+  ws.onclose = onClose
+  // A browser follows every error with a close event. Node 22 sends only the
+  // error when the connection never opened, and the client would then wait
+  // forever instead of retrying.
+  ws.onerror = onClose
   return { send: (data) => ws.send(data), close: () => ws.close() }
 }
 
