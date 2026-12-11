@@ -3,6 +3,8 @@ import { fugueMaxIntegrate } from './integrate/fuguemax.ts'
 import type { Integrate } from './integrate/types.ts'
 import { TreeStore } from './store/tree.ts'
 import type { ItemStore } from './store/types.ts'
+import { SNAPSHOT_FORMAT, assertSnapshotShape, decodeRuns, encodeRuns } from './snapshot.ts'
+import type { Snapshot } from './snapshot.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 
 export interface DocOptions {
@@ -20,6 +22,8 @@ export interface DocOptions {
 export type TextChange =
   | { readonly kind: 'ins'; readonly pos: number; readonly text: string; readonly local: boolean; readonly op: Op }
   | { readonly kind: 'del'; readonly pos: number; readonly local: boolean; readonly op: Op }
+  /** The document was filled from a snapshot: `text` is the whole visible text. No single op stands behind it. */
+  | { readonly kind: 'load'; readonly text: string; readonly local: false }
 
 export type ChangeListener = (change: TextChange) => void
 
@@ -46,6 +50,8 @@ export class Doc {
   private readonly log: Op[] = []
   private readonly listeners = new Set<ChangeListener>()
   private maxLamport = 0
+  /** Version of the snapshot this document was loaded from. Ops below it are not in `log`. */
+  private base: Version = {}
 
   constructor(agent: string, options: DocOptions = {}) {
     if (!isValidAgent(agent)) throw new Error(`invalid agent ${JSON.stringify(agent)}`)
@@ -90,7 +96,53 @@ export class Doc {
 
   /** Ops applied here that a replica at `version` has not seen, in causal order. */
   opsSince(version: Version): Op[] {
+    for (const [agent, seq] of Object.entries(this.base)) {
+      if (nextSeq(version, agent) < seq) throw new Error(`ops of ${agent} below ${seq} are not kept: this document was loaded from a snapshot`)
+    }
     return this.log.filter((op) => op.id.seq >= nextSeq(version, op.id.agent))
+  }
+
+  /** The document as it stands, without the ops that led here. See `Snapshot`. */
+  snapshot(): Snapshot {
+    return {
+      format: SNAPSHOT_FORMAT,
+      algorithm: this.algorithm,
+      version: this.version(),
+      heads: this.heads(),
+      maxLamport: this.maxLamport,
+      runs: encodeRuns(this.store.items()),
+    }
+  }
+
+  /**
+   * Fill this document from a snapshot. Only a document that has applied
+   * nothing may do this. Ops that arrived early and are waiting for their
+   * parents are applied afterwards if the snapshot covers what they need.
+   *
+   * Afterwards `allOps` and `opsSince` hold only ops newer than the snapshot.
+   * Returns the number of ops applied from the waiting buffer.
+   */
+  loadSnapshot(snapshot: Snapshot): number {
+    assertSnapshotShape(snapshot)
+    if (snapshot.algorithm !== this.algorithm) throw new Error(`cannot load a ${snapshot.algorithm} snapshot into a ${this.algorithm} document`)
+    if (this.next.size > 0) throw new Error('only an empty document can load a snapshot')
+    let raw = 0
+    let text = ''
+    for (const item of decodeRuns(snapshot.runs)) {
+      const deleted = item.deleted
+      item.deleted = false
+      this.store.insertAt(raw++, item)
+      if (deleted) this.store.markDeleted(item.id)
+      else text += item.content
+    }
+    for (const [agent, seq] of Object.entries(snapshot.version)) if (seq > 0) this.next.set(agent, seq)
+    for (const head of snapshot.heads) this.frontier.set(head.agent, head)
+    this.maxLamport = snapshot.maxLamport
+    this.base = this.version()
+    // Ops the snapshot already covers may sit in the buffer. They will never be ready, so drop them.
+    for (const [key, op] of this.pending) if (this.hasSeen(op.id)) this.pending.delete(key)
+    if (text !== '') this.emit({ kind: 'load', text, local: false })
+    return this.drain()
   }
 
   /** Every applied op, in the order applied here (a causal order). */
@@ -110,6 +162,28 @@ export class Doc {
    * Call `listener` for every change to the visible text, local or remote,
    * in the order applied. Returns a function that stops the calls.
    */
+  /**
+   * A caret at visible position `pos`, as the ID of the character to its
+   * left, or null for the start of the document. Stored this way a caret
+   * keeps its place while other replicas insert and delete around it.
+   */
+  anchorAt(pos: number): Id | null {
+    if (!Number.isInteger(pos) || pos < 0 || pos > this.length) throw new RangeError(`position ${pos} out of range`)
+    return pos === 0 ? null : this.store.get(this.store.rawIndexOfVisible(pos - 1)).id
+  }
+
+  /**
+   * The visible position of a caret made by `anchorAt`: just right of its
+   * character, or where that character was if it has been deleted since.
+   * Undefined when the character has not arrived at this replica yet.
+   */
+  posOfAnchor(anchor: Id | null): number | undefined {
+    if (anchor === null) return 0
+    const raw = this.store.indexOfId(anchor)
+    if (raw < 0) return undefined
+    return this.store.visibleIndexOfRaw(raw) + (this.store.get(raw).deleted ? 0 : 1)
+  }
+
   onChange(listener: ChangeListener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)

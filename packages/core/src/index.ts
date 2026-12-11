@@ -2,6 +2,8 @@ export type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 export { idEquals, idKey, isValidAgent, nextSeq } from './id.ts'
 export { Doc, assertOpShape, sameIds } from './doc.ts'
 export type { ChangeListener, DocOptions, TextChange } from './doc.ts'
+export { SNAPSHOT_FORMAT, assertSnapshotShape, decodeRuns, encodeRuns } from './snapshot.ts'
+export type { Snapshot, SnapshotRun } from './snapshot.ts'
 export type { ItemStore } from './store/types.ts'
 export { LinearStore } from './store/linear.ts'
 export { TreeStore } from './store/tree.ts'
@@ -9,6 +11,8 @@ export type { TreeStoreOptions } from './store/tree.ts'
 export type { Integrate } from './integrate/types.ts'
 export { rgaIntegrate, rgaBefore } from './integrate/rga.ts'
 export { fugueMaxIntegrate } from './integrate/fuguemax.ts'
+export { PRESENCE_HEARTBEAT_MS, PRESENCE_TIMEOUT_MS, PresenceTable, isPresenceState } from './presence.ts'
+export type { PresenceState } from './presence.ts'
 export { mulberry32, randInt, pick } from './prng.ts'
 export { SimNetwork } from './sim/network.ts'
 export type { SimEvent, SimOptions } from './sim/network.ts'
@@ -27,6 +31,7 @@ export type {
   HelloMessage,
   Message,
   OpsMessage,
+  PresenceMessage,
   ServerMessage,
   WelcomeMessage,
 } from './protocol.ts'

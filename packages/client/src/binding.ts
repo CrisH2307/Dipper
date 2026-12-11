@@ -26,7 +26,7 @@ export const fromDoc = Annotation.define<boolean>()
  */
 export const toText = (text: string): Text => Text.of(text.split('\n'))
 
-const countCodePoints = (text: Text, from: number, to: number): number => {
+export const countCodePoints = (text: Text, from: number, to: number): number => {
   let count = 0
   // Chunks are whole lines or line breaks, so a pair is never cut by a chunk edge unless `from` or `to` cut it.
   for (const cursor = text.iterRange(from, to); !cursor.next().done; ) count += codePointCount(cursor.value)
@@ -37,7 +37,7 @@ const splitsPairAt = (text: Text, offset: number): boolean =>
   offset > 0 && offset < text.length && splitsPair(text.sliceString(offset - 1, offset + 1), 1)
 
 /** UTF-16 offset of the code point with this index. Scans from the start: O(document). */
-const offsetOfCodePoint = (text: Text, index: number): number => {
+export const offsetOfCodePoint = (text: Text, index: number): number => {
   let offset = 0
   let left = index
   for (const cursor = text.iter(); left > 0 && !cursor.next().done; ) {
@@ -91,11 +91,14 @@ export const localEdits = (tr: Transaction): TextEdit[] => {
  * so a remote insert exactly at the caret lands after it.
  */
 export const remoteSpec = (change: TextChange, text: Text): TransactionSpec => {
+  const annotations = [fromDoc.of(true), Transaction.remote.of(true), Transaction.addToHistory.of(false)]
+  // A snapshot replaces whatever the editor shows with the whole document text.
+  if (change.kind === 'load') return { changes: { from: 0, to: text.length, insert: toText(change.text) }, annotations, filter: false }
   const from = offsetOfCodePoint(text, change.pos)
   if (change.kind === 'del' && from >= text.length) throw new RangeError(`code point ${change.pos} is past the end of the editor text`)
   return {
     changes: change.kind === 'ins' ? { from, insert: toText(change.text) } : { from, to: from + unitsAt(text.sliceString(from, Math.min(from + 2, text.length)), 0) },
-    annotations: [fromDoc.of(true), Transaction.remote.of(true), Transaction.addToHistory.of(false)],
+    annotations,
     // No filter may drop or rewrite a change the `Doc` has already applied.
     filter: false,
   }

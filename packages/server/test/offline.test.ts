@@ -1,0 +1,223 @@
+import { describe, expect, it } from 'vitest'
+import { Doc } from '@dipper/core'
+import type { Op } from '@dipper/core'
+import { MemoryQueueStorage, OfflineQueue } from '../../client/src/offline-queue.ts'
+import { SyncClient } from '../../client/src/sync.ts'
+import type { SocketHandlers } from '../../client/src/sync.ts'
+import { Relay } from '../src/relay.ts'
+import type { Connection } from '../src/relay.ts'
+import { MemoryStores } from '../src/store/memory.ts'
+import { Conn, frame } from './helpers.ts'
+
+/**
+ * The real relay, sync client and offline queue wired together in memory.
+ * Frames wait in one queue until `run`, so a test decides what was delivered
+ * before a page died.
+ */
+const world = () => {
+  const stores = new MemoryStores()
+  const relay = new Relay(stores)
+  const inFlight: (() => void)[] = []
+  const run = (): void => {
+    while (inFlight.length > 0) inFlight.shift()!()
+  }
+
+  /** One page load: a new document under a new replica ID, with whatever `storage` kept. */
+  const open = async (agent: string, storage: MemoryQueueStorage) => {
+    const doc = new Doc(agent)
+    const queue = new OfflineQueue(storage)
+    const restored = await queue.restore(doc)
+    /** The page is gone: nothing more arrives in either direction. */
+    let dead = false
+    /** The relay's frames no longer reach the page, as when it dies with an ack on the way. */
+    let deaf = false
+    const retries: (() => void)[] = []
+    const client = new SyncClient({
+      url: 'memory',
+      docName: 'notes',
+      doc,
+      onAcked: (version) => queue.acked(version),
+      setTimer: (fn) => retries.push(fn),
+      clearTimer: () => {},
+      createSocket: (_url, handlers: SocketHandlers) => {
+        let closed = false
+        const conn: Connection = {
+          send: (data) => inFlight.push(() => (closed || dead || deaf ? undefined : handlers.message(data))),
+          close: () => inFlight.push(() => (closed || dead ? undefined : handlers.close())),
+          isOpen: () => !closed && !dead,
+        }
+        inFlight.push(() => (closed || dead ? undefined : handlers.open()))
+        return {
+          send: (data) => inFlight.push(() => (dead ? undefined : relay.receive(conn, data))),
+          close: () => {
+            if (closed) return
+            closed = true
+            inFlight.push(() => relay.disconnect(conn))
+          },
+        }
+      },
+    })
+    client.start()
+    run()
+    return {
+      doc,
+      queue,
+      client,
+      restored,
+      /** Stop hearing the relay. What the page already sent still arrives there. */
+      deafen: (): void => {
+        deaf = true
+      },
+      /** The tab is closed or crashes: no goodbye, the relay only sees the socket go. */
+      kill: async (): Promise<void> => {
+        await queue.flushed()
+        dead = true
+        queue.detach()
+        client.stop()
+        run()
+      },
+      /** Let storage and the network settle. */
+      settle: async (): Promise<void> => {
+        await queue.flushed()
+        run()
+        await queue.flushed()
+      },
+    }
+  }
+
+  /** The relay's whole log, read as ops by a client that asks for no snapshot. */
+  const log = (): Op[] => {
+    const conn = new Conn()
+    relay.receive(conn, frame({ t: 'hello', doc: 'notes', agent: 'log-reader', version: { 'log-reader': 0 } }))
+    const [welcome] = conn.take()
+    relay.disconnect(conn)
+    if (welcome?.t !== 'welcome') throw new Error('no welcome')
+    return [...welcome.ops]
+  }
+  /** Every op of the log applies exactly once, front to back, and gives this text. */
+  const replayed = (): string => {
+    const replica = new Doc('replica')
+    for (const op of log()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
+    return replica.text()
+  }
+  return { relay, open, run, log, replayed }
+}
+
+describe('offline edits', () => {
+  it('lets two clients edit while disconnected and converge when they reconnect', async () => {
+    const { open, replayed, log } = world()
+    const [a, b] = [await open('ann', new MemoryQueueStorage()), await open('bob', new MemoryQueueStorage())]
+    a.doc.insert(0, 'hello world')
+    await a.settle()
+    await b.settle()
+    expect(b.doc.text()).toBe('hello world')
+
+    a.client.setOnline(false)
+    b.client.setOnline(false)
+    a.doc.insert(5, ',')
+    a.doc.delete(0, 1)
+    a.doc.insert(0, 'H')
+    b.doc.insert(11, '!')
+    b.doc.insert(5, ' there')
+    await a.settle()
+    await b.settle()
+    expect(a.doc.text()).toBe('Hello, world')
+    expect(b.doc.text()).toBe('hello there world!')
+    expect(a.client.pending).toBe(3)
+    expect(b.client.pending).toBe(7)
+    expect(a.queue.size).toBe(3)
+
+    a.client.setOnline(true)
+    b.client.setOnline(true)
+    await a.settle()
+    await b.settle()
+    await a.settle()
+    expect(a.doc.text()).toBe(b.doc.text())
+    expect(a.doc.itemIds()).toEqual(b.doc.itemIds())
+    expect(a.doc.text()).toMatch(/^Hello(, there|  there,| there,) world!$/)
+    expect(replayed()).toBe(a.doc.text())
+    expect(log()).toHaveLength(a.doc.allOps().length)
+    expect([a.client.pending, b.client.pending, a.queue.size, b.queue.size]).toEqual([0, 0, 0, 0])
+  })
+
+  it('resends the queue of a page that died before the ack, and the relay keeps each op once', async () => {
+    const { open, log, replayed } = world()
+    const storage = new MemoryQueueStorage()
+    const first = await open('page-1', storage)
+    first.doc.insert(0, 'abc')
+    // The ops reach the relay, the ack does not reach the page.
+    first.deafen()
+    await first.settle()
+    expect(log()).toHaveLength(3)
+    expect(first.client.pending).toBe(3)
+    await first.kill()
+    expect(storage.size).toBe(3)
+
+    const second = await open('page-2', storage)
+    expect(second.restored).toBe(3)
+    await second.settle()
+    expect(second.doc.text()).toBe('abc')
+    expect(second.client.pending).toBe(0)
+    expect(storage.size).toBe(0)
+    expect(log()).toHaveLength(3)
+    expect(replayed()).toBe('abc')
+  })
+
+  it('sends the queue of a page that died before anything reached the relay', async () => {
+    const { open, log, replayed } = world()
+    const storage = new MemoryQueueStorage()
+    const first = await open('page-1', storage)
+    first.doc.insert(0, 'abc')
+    first.doc.delete(1, 1)
+    // Killed with the ops written to storage and still on their way to the relay.
+    await first.kill()
+    expect(log()).toHaveLength(0)
+    expect(storage.size).toBe(4)
+
+    const second = await open('page-2', storage)
+    expect(second.doc.text()).toBe('ac')
+    await second.settle()
+    expect(storage.size).toBe(0)
+    expect(log()).toHaveLength(4)
+    expect(replayed()).toBe('ac')
+
+    // A third load finds nothing left to resend.
+    await second.kill()
+    const third = await open('page-3', storage)
+    expect(third.restored).toBe(0)
+    await third.settle()
+    expect(third.doc.text()).toBe('ac')
+    expect(log()).toHaveLength(4)
+  })
+
+  it('keeps offline edits across a reload made while offline, on top of a snapshot', async () => {
+    const { relay, open, replayed, log } = world()
+    const storage = new MemoryQueueStorage()
+    const other = await open('bob', new MemoryQueueStorage())
+    other.doc.insert(0, 'base text')
+    await other.settle()
+    const first = await open('page-1', storage)
+    expect(first.doc.text()).toBe('base text')
+
+    first.client.setOnline(false)
+    first.doc.insert(9, ' plus mine')
+    first.doc.delete(0, 5)
+    await first.settle()
+    await first.kill()
+    // Everyone has left, so the relay saved a snapshot. The next load starts from it.
+    await other.kill()
+    const probe = new Conn()
+    relay.receive(probe, frame({ t: 'hello', doc: 'notes', agent: 'probe', version: {} }))
+    expect(probe.take()).toEqual([expect.objectContaining({ t: 'welcome', ops: [], snapshot: expect.anything() })])
+    relay.disconnect(probe)
+
+    const second = await open('page-2', storage)
+    expect(second.restored).toBe(15)
+    await second.settle()
+    expect(second.doc.text()).toBe('text plus mine')
+    expect(second.client.pending).toBe(0)
+    expect(storage.size).toBe(0)
+    expect(replayed()).toBe('text plus mine')
+    expect(log()).toHaveLength(9 + 15)
+  })
+})

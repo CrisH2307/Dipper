@@ -40,7 +40,9 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
   new Promise((resolve, reject) => {
     const host = options.host ?? '127.0.0.1'
     const report = options.onError ?? ((error: unknown) => console.error(error))
-    const relay = new Relay(new FileStores(options.dataDir))
+    const relay = new Relay(new FileStores(options.dataDir), {
+      onSnapshotError: (docName, error) => report(new Error(`no snapshot of ${docName} was saved`, { cause: error })),
+    })
     const wss = new WebSocketServer({ port: options.port, host, maxPayload: MAX_PAYLOAD })
 
     wss.on('connection', (ws) => {

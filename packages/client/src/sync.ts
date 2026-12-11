@@ -1,5 +1,5 @@
-import { PROTOCOL_VERSION, decode, encode, nextSeq } from '@dipper/core'
-import type { ClientMessage, Doc, Op, ServerMessage, Version } from '@dipper/core'
+import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, decode, encode, idEquals, nextSeq } from '@dipper/core'
+import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, Version } from '@dipper/core'
 
 /**
  * Where the connection stands.
@@ -35,8 +35,14 @@ export interface SyncOptions {
   /** Default: the platform `WebSocket` (browsers and Node 22). */
   readonly createSocket?: SocketFactory
   readonly onStatus?: (status: SyncStatus, detail?: string) => void
-  /** Called when the number of local ops the relay has not acknowledged changes. */
+  /** Called when the number of ops here that the relay is not known to hold changes. */
   readonly onPending?: (count: number) => void
+  /** Called with what the relay says it holds: its whole version on a welcome, the agents of a batch on an ack. */
+  readonly onAcked?: (version: Version) => void
+  /** Called when another client says where its caret is, or with null when it is gone. */
+  readonly onPresence?: (agent: string, state: PresenceState | null) => void
+  /** How often this client repeats its presence while live, in milliseconds. Default `PRESENCE_HEARTBEAT_MS`. */
+  readonly heartbeatMs?: number
   /** First retry delay and its cap, in milliseconds. Default 250 and 5000. */
   readonly retry?: { readonly baseMs: number; readonly maxMs: number }
   /** Timer functions, injected so tests control time. Default `setTimeout` and `clearTimeout`. */
@@ -80,6 +86,9 @@ export const platformSocket: SocketFactory = (url, handlers) => {
  * other lacks. So first load, reconnect after a drop and reconnect after
  * offline edits are one code path, and an op sent twice is harmless because
  * the relay and every `Doc` ignore duplicates.
+ *
+ * A document that holds nothing may be answered with a snapshot and the ops
+ * after it, in place of every op from the start.
  */
 export class SyncClient {
   private readonly options: SyncOptions
@@ -93,9 +102,13 @@ export class SyncClient {
   /** Local ops made in the current tick, sent as one message. */
   private outbox: Op[] = []
   private flushQueued = false
-  /** What the relay is known to hold, from its welcome and acks. */
+  /** What the relay is known to hold: from its welcome, its acks, and the ops it sent. */
   private acked: Version = {}
   private lastPending = 0
+  /** Where this replica's caret is, as last set. Null: not shown to others. */
+  private presence: PresenceState | null = null
+  private presenceQueued = false
+  private heartbeatHandle: unknown = null
 
   constructor(options: SyncOptions) {
     this.options = options
@@ -107,9 +120,15 @@ export class SyncClient {
     return this.state
   }
 
-  /** Ops made here that the relay has not acknowledged yet. */
+  /**
+   * Ops in this document that the relay is not known to hold. These are the
+   * edits made here and not acknowledged yet, and edits of an earlier page
+   * load that were restored from the offline queue under their old replica ID.
+   */
   get pending(): number {
-    return nextSeq(this.doc.version(), this.doc.agent) - nextSeq(this.acked, this.doc.agent)
+    let count = 0
+    for (const [agent, seq] of Object.entries(this.doc.version())) count += Math.max(0, seq - nextSeq(this.acked, agent))
+    return count
   }
 
   /** Begin syncing. Safe to call once. */
@@ -133,6 +152,23 @@ export class SyncClient {
     this.stopListening = null
     this.drop()
     this.setStatus('idle')
+  }
+
+  /**
+   * Say where this replica's caret is, or null to hide it. Sent while live,
+   * once per tick, again after every handshake, and again every heartbeat so
+   * the others can tell a quiet client from one that is gone.
+   */
+  setPresence(state: PresenceState | null): void {
+    if (samePresence(this.presence, state)) return
+    this.presence = state
+    if (this.state !== 'live' || this.presenceQueued) return
+    this.presenceQueued = true
+    // After the ops of the same tick, so the others have the character a caret sits on.
+    queueMicrotask(() => {
+      this.presenceQueued = false
+      if (this.state === 'live') this.sendPresence()
+    })
   }
 
   /**
@@ -172,6 +208,7 @@ export class SyncClient {
 
   /** Close the socket and cancel any retry, without changing the status. */
   private drop(): void {
+    this.stopHeartbeat()
     if (this.retryHandle !== null) {
       ;(this.options.clearTimer ?? clearTimeout)(this.retryHandle as ReturnType<typeof setTimeout>)
       this.retryHandle = null
@@ -204,23 +241,49 @@ export class SyncClient {
     }
     switch (message.t) {
       case 'welcome': {
+        if (message.snapshot !== undefined) {
+          // The relay answers a hello that claimed nothing with a snapshot. If
+          // an edit was made since that hello, the document is no longer empty
+          // and cannot load it: ask again, saying what it holds now.
+          if (Object.keys(this.doc.version()).length > 0) {
+            this.onClose()
+            return
+          }
+          this.doc.loadSnapshot(message.snapshot)
+        }
         this.doc.applyAll(message.ops)
+        let missing: Op[]
+        try {
+          missing = this.doc.opsSince(message.version)
+        } catch {
+          // This document began as a snapshot, so it cannot resend the ops
+          // that came before it. A relay that asks for them has lost its log.
+          // A client that holds the whole history can fill the log in again,
+          // so this is a wait and not a refusal: ask again later.
+          this.onClose('the relay lacks ops that this document was loaded without: waiting for another client to send them')
+          return
+        }
         this.acked = { ...message.version }
-        this.sendOps(this.doc.opsSince(message.version))
+        this.options.onAcked?.(message.version)
+        this.sendOps(missing)
         this.retryMs = this.options.retry?.baseMs ?? 250
         this.setStatus('live')
         this.reportPending()
+        if (this.presence !== null) this.sendPresence()
         break
       }
       case 'ops':
+        // The relay sends only what it has logged. Noted first, so these ops never count as pending.
+        for (const op of message.ops) this.noteHeld(op.id.agent, op.id.seq + 1)
         this.doc.applyAll(message.ops)
         break
       case 'ack':
-        // Rebuilt by spreading, so an agent named `__proto__` stays an own key.
-        for (const [agent, seq] of Object.entries(message.version)) {
-          if (seq > nextSeq(this.acked, agent)) this.acked = { ...this.acked, [agent]: seq }
-        }
+        for (const [agent, seq] of Object.entries(message.version)) this.noteHeld(agent, seq)
+        this.options.onAcked?.(message.version)
         this.reportPending()
+        break
+      case 'presence':
+        this.options.onPresence?.(message.agent, message.state)
         break
       case 'error':
         if (message.code === 'gap' || message.code === 'not-ready') {
@@ -233,19 +296,42 @@ export class SyncClient {
     }
   }
 
-  private onClose(): void {
+  private onClose(detail?: string): void {
+    this.stopHeartbeat()
     const socket = this.socket
     this.socket = null
     this.outbox = []
     socket?.close()
     if (!this.online || this.stopListening === null || this.state === 'refused') return
-    this.setStatus('connecting')
+    this.setStatus('connecting', detail)
     const delay = this.retryMs
     this.retryMs = Math.min(this.retryMs * 2, this.options.retry?.maxMs ?? 5000)
     this.retryHandle = (this.options.setTimer ?? setTimeout)(() => {
       this.retryHandle = null
       this.connect()
     }, delay)
+  }
+
+  private sendPresence(): void {
+    this.send({ t: 'presence', agent: this.doc.agent, state: this.presence })
+    this.stopHeartbeat()
+    if (this.presence === null) return
+    this.heartbeatHandle = (this.options.setTimer ?? setTimeout)(() => {
+      this.heartbeatHandle = null
+      if (this.state === 'live') this.sendPresence()
+    }, this.options.heartbeatMs ?? PRESENCE_HEARTBEAT_MS)
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatHandle === null) return
+    ;(this.options.clearTimer ?? clearTimeout)(this.heartbeatHandle as ReturnType<typeof setTimeout>)
+    this.heartbeatHandle = null
+  }
+
+  /** The relay holds the ops of `agent` below `seq`. */
+  private noteHeld(agent: string, seq: number): void {
+    // Rebuilt by spreading, so an agent named `__proto__` stays an own key.
+    if (seq > nextSeq(this.acked, agent)) this.acked = { ...this.acked, [agent]: seq }
   }
 
   private refuse(detail: string): void {
@@ -283,5 +369,10 @@ export class SyncClient {
     this.options.onPending?.(count)
   }
 }
+
+const sameEnd = (a: Id | null, b: Id | null): boolean => (a === null || b === null ? a === b : idEquals(a, b))
+
+const samePresence = (a: PresenceState | null, b: PresenceState | null): boolean =>
+  a === null || b === null ? a === b : sameEnd(a.head, b.head) && sameEnd(a.anchor, b.anchor)
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never

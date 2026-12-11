@@ -78,7 +78,7 @@ Not proven, not done:
 
 Next: M5, relay server and browser editor.
 
-## M5: Relay and editor
+## M5: Relay and editor (2026-12-11)
 
 Done:
 
@@ -104,3 +104,29 @@ Not proven, not done:
 - The op log only grows. Snapshots arrive in M6.
 
 Next: M6, offline queue, snapshots and presence.
+
+## M6: Offline edits, snapshots and presence (2026-12-11)
+
+Done:
+
+- Offline queue in the client: every local op is written to IndexedDB and removed when the relay confirms it. The next page load puts what is left into its document before the handshake, so an edit made offline survives a reload or a closed tab.
+- The sync client now counts and resends ops of any agent the relay lacks, not only its own, and reports what the relay holds on every welcome and ack.
+- Snapshots: the relay builds one from the log every 1,000 ops and when the last client leaves, saves it next to the log, and sends it to a client that joins with nothing, together with only the ops logged after it. Items are packed into runs. The log is still complete and still the truth.
+- Presence: carets travel as character IDs, the relay passes them on without logging them, a heartbeat and a timeout remove a tab that died, and the CodeMirror editor draws the carets and selections of the other tabs. The page lists who else has the document open.
+- Protocol version 2: `welcome` may carry a snapshot, new `presence` message.
+- Measured on the automerge-paper trace (one run, 4 core Intel Xeon at 2.30 GHz, Node 22): op log 53.2 MB of JSON, snapshot 1.92 MB, load 545 ms from the log and 255 ms from the snapshot. The table is in `docs/DESIGN.md`.
+
+Checked:
+
+- 495 tests pass (39 files). `npm run fuzz`: 10,000 seeds per ordering still pass (RGA 16.5 s, FugueMax 24.1 s). The sync fuzz test (300 seeds of edits, drops, offline spells, relay restarts and lost logs) passes with snapshots in play. It found one fault on the way: a client that began as a snapshot was refused for good after the relay lost its log. It now waits and retries.
+- Acceptance tests run the real relay, sync client and offline queue together in memory: two clients edit while disconnected and converge, a page dies before the ack, a page dies before anything is sent, offline edits survive a reload on top of a snapshot. After each, the relay log holds every op exactly once.
+- A relay restarted from its files serves the same document from the snapshot plus the ops logged after it (20 seeds).
+
+Not proven, not done:
+
+- Nothing was opened in a real browser. The IndexedDB adapter, the caret drawing and the page wiring in `main.ts` are untested by a person or a browser. Everything below them is tested in Node.
+- A tab killed within milliseconds of a keystroke can lose it: writes to IndexedDB are batched and asynchronous.
+- After a reload with no relay, restored edits that depend on relay text are kept but not shown until the relay answers.
+- The log is never truncated, and opening a document still reads all of it.
+- Still no auth, no Origin check and no back pressure on the relay.
+- The stretch goal (eg-walker) was not started.

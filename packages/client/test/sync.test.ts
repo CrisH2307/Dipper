@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, encode, rgaIntegrate } from '@dipper/core'
-import type { ClientMessage, Op, ServerMessage, Version } from '@dipper/core'
+import type { ClientMessage, Op, PresenceState, ServerMessage, Version } from '@dipper/core'
 import { SyncClient } from '../src/sync.ts'
 import type { SocketHandlers, SocketLike, SyncStatus } from '../src/sync.ts'
 
@@ -63,6 +63,8 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
   const timers: Timer[] = []
   const statuses: [SyncStatus, string?][] = []
   const pendings: number[] = []
+  const ackeds: Version[] = []
+  const seen: [string, PresenceState | null][] = []
   const client = new SyncClient({
     url: 'ws://relay.test',
     docName: 'notes',
@@ -74,6 +76,8 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     },
     onStatus: (status, detail) => statuses.push(detail === undefined ? [status] : [status, detail]),
     onPending: (count) => pendings.push(count),
+    onAcked: (version) => ackeds.push(version),
+    onPresence: (who, state) => seen.push([who, state]),
     setTimer: (fn, ms) => {
       const timer: Timer = { fn, ms, cancelled: false }
       timers.push(timer)
@@ -104,7 +108,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     s.take()
     return s
   }
-  return { doc, client, sockets, timers, statuses, pendings, socket, due, fire, goLive }
+  return { doc, client, sockets, timers, statuses, pendings, ackeds, seen, socket, due, fire, goLive }
 }
 
 /** Local edits are sent in a microtask. */
@@ -500,5 +504,234 @@ describe('stop', () => {
     client.start()
     expect(sockets).toHaveLength(2)
     expect(client.status).toBe('connecting')
+  })
+})
+
+describe('snapshot in the welcome', () => {
+  /** A document other replicas wrote, as a relay would hand it over: a snapshot, then the ops after it. */
+  const served = () => {
+    const author = new Doc('bob')
+    author.insert(0, 'hello')
+    author.delete(0, 1)
+    const snapshot = author.snapshot()
+    const tail = author.insert(4, '!')
+    return { author, snapshot, tail }
+  }
+
+  it('loads the snapshot, applies the ops after it, and sends nothing back', () => {
+    const { doc, client, socket } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    expect(doc.text()).toBe('ello!')
+    expect(doc.itemIds()).toEqual(author.itemIds())
+    expect(socket().take()).toEqual([])
+    expect(client.status).toBe('live')
+    expect(client.pending).toBe(0)
+  })
+
+  it('keeps syncing edits made on top of a snapshot, across a reconnect', async () => {
+    const { doc, client, socket, fire } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    socket().take()
+    const mine = doc.insert(0, 'X')
+    await tick()
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+
+    // The relay never acked: the next handshake sends the edit again.
+    socket().drop()
+    fire()
+    socket().open()
+    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { bob: 7, ann: 1 } }])
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [] })
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+    expect(client.status).toBe('live')
+  })
+
+  it('asks again when an edit was made before the snapshot arrived', () => {
+    const { doc, client, socket, fire, statuses } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    expect(socket().take()).toEqual([expect.objectContaining({ t: 'hello', version: {} })])
+    const mine = doc.insert(0, 'X')
+    const first = socket()
+    first.receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    expect(first.closed).toBe(true)
+    expect(doc.text()).toBe('X')
+    expect(client.status).toBe('connecting')
+
+    fire()
+    socket().open()
+    expect(socket().take()).toEqual([expect.objectContaining({ t: 'hello', version: { ann: 1 } })])
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: author.allOps() })
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+    expect(doc.text()).toBe('Xello!')
+    expect(statuses.at(-1)).toEqual(['live'])
+  })
+
+  it('waits and tries again when the relay asks for ops from before the snapshot', () => {
+    const { doc, client, socket, fire, statuses, due } = harness()
+    const { author, snapshot, tail } = served()
+    client.start()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot })
+    socket().drop()
+    fire()
+    socket().open()
+    socket().take()
+    // A relay whose log is gone: it holds nothing and expects the client to fill it in.
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(client.status).toBe('connecting')
+    expect(statuses.at(-1)?.[1]).toMatch(/lacks ops/)
+    expect(socket().closed).toBe(true)
+    expect(due()).toHaveLength(1)
+    expect(doc.text()).toBe('ello!')
+    // Once a client that holds the whole history has filled the log in again, the next try goes through.
+    fire()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [] })
+    expect(client.status).toBe('live')
+    expect(client.pending).toBe(0)
+  })
+})
+
+describe('what the relay holds', () => {
+  it('reports the version of every welcome and every ack', async () => {
+    const { doc, ackeds, goLive } = harness()
+    const s = goLive([], { bob: 3 })
+    expect(ackeds).toEqual([{ bob: 3 }])
+    doc.insert(0, 'ab')
+    await tick()
+    s.receive({ t: 'ack', version: { ann: 2 } })
+    expect(ackeds).toEqual([{ bob: 3 }, { ann: 2 }])
+  })
+
+  it('counts ops restored under an earlier replica ID as pending until the relay holds them', () => {
+    const { doc, client, pendings, socket } = harness()
+    // What an offline queue puts back after a reload: edits of the page that was closed.
+    const earlier = new Doc('ann-before-reload').insert(0, 'abc')
+    doc.applyAll(earlier)
+    doc.insert(3, 'd')
+    expect(client.pending).toBe(4)
+
+    client.start()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: doc.allOps() }])
+    expect(client.pending).toBe(4)
+    socket().receive({ t: 'ack', version: { 'ann-before-reload': 3, ann: 1 } })
+    expect(client.pending).toBe(0)
+    expect(pendings.at(-1)).toBe(0)
+  })
+
+  it('does not count ops as pending when the relay itself sent them, whoever made them', () => {
+    const { doc, client, goLive } = harness()
+    const s = goLive()
+    const remote = new Doc('bob').insert(0, 'xyz')
+    s.receive({ t: 'ops', ops: remote })
+    expect(doc.text()).toBe('xyz')
+    expect(client.pending).toBe(0)
+    // Still none after a drop: the relay is known to hold them.
+    s.drop()
+    expect(client.pending).toBe(0)
+  })
+})
+
+describe('presence', () => {
+  const at = (seq: number): PresenceState => ({ head: { agent: 'ann', seq }, anchor: { agent: 'ann', seq } })
+  const presence = (state: PresenceState | null) => ({ ...envelope, t: 'presence', agent: 'ann', state })
+
+  it('sends its presence once per tick while live, after the ops of that tick', async () => {
+    const { doc, client, goLive } = harness()
+    const s = goLive()
+    const ops = doc.insert(0, 'ab')
+    client.setPresence(at(0))
+    client.setPresence(at(1))
+    expect(s.take()).toEqual([])
+    await tick()
+    expect(s.take()).toEqual([{ ...envelope, t: 'ops', ops }, presence(at(1))])
+
+    // Setting the same place again sends nothing.
+    client.setPresence(at(1))
+    await tick()
+    expect(s.take()).toEqual([])
+  })
+
+  it('repeats its presence every heartbeat while live, and stops when it is cleared', async () => {
+    const { client, goLive, fire, due } = harness()
+    const s = goLive()
+    client.setPresence(at(0))
+    await tick()
+    s.take()
+    expect(fire()).toBe(15_000)
+    expect(s.take()).toEqual([presence(at(0))])
+    expect(fire()).toBe(15_000)
+    expect(s.take()).toEqual([presence(at(0))])
+
+    client.setPresence(null)
+    await tick()
+    expect(s.take()).toEqual([presence(null)])
+    expect(due()).toEqual([])
+  })
+
+  it('keeps its presence while disconnected and sends it after the next welcome', async () => {
+    const { client, goLive, fire, socket, due } = harness()
+    const s = goLive()
+    client.setPresence(at(0))
+    await tick()
+    s.drop()
+    // Only the retry is due: the heartbeat stopped with the connection.
+    expect(due()).toHaveLength(1)
+    client.setPresence(at(1))
+    await tick()
+    fire()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(socket().take()).toEqual([presence(at(1))])
+    expect(due()).toHaveLength(1)
+  })
+
+  it('sends no presence before it is live or when none was set', async () => {
+    const { client, socket, goLive, due } = harness()
+    client.start()
+    client.setPresence(at(0))
+    await tick()
+    socket().open()
+    expect(socket().take().map((m) => m.t)).toEqual(['hello'])
+    client.setPresence(null)
+    goLive()
+    await tick()
+    expect(socket().take()).toEqual([])
+    expect(due()).toEqual([])
+  })
+
+  it('reports the presence of other clients', () => {
+    const { seen, goLive } = harness()
+    const s = goLive()
+    const there: PresenceState = { head: { agent: 'bob', seq: 4 }, anchor: null }
+    s.receive({ t: 'presence', agent: 'bob', state: there })
+    s.receive({ t: 'presence', agent: 'bob', state: null })
+    expect(seen).toEqual([['bob', there], ['bob', null]])
+  })
+
+  it('stops the heartbeat when stopped or switched offline', async () => {
+    const { client, goLive, due } = harness()
+    goLive()
+    client.setPresence(at(0))
+    await tick()
+    expect(due()).toHaveLength(1)
+    client.setOnline(false)
+    expect(due()).toEqual([])
+    client.stop()
+    expect(due()).toEqual([])
   })
 })

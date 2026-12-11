@@ -1,13 +1,15 @@
 import { EDITOR_LABEL, PLACEHOLDER } from './editor.ts'
 import type { CreateEditor } from './editor.ts'
+import { utf16ToCodePoint } from './text/codepoints.ts'
 import { bindTextarea } from './textarea-binding.ts'
 
 /**
  * The fallback editor: a plain textarea around the binding in
  * `textarea-binding.ts`, which holds all the logic. Chosen with
- * `?editor=textarea`.
+ * `?editor=textarea`. It tells the others where its caret is, but a textarea
+ * has no way to draw theirs inside its text.
  */
-export const createTextareaEditor: CreateEditor = (parent, doc) => {
+export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
   const area = document.createElement('textarea')
   area.className = 'editor-textarea'
   area.spellcheck = false
@@ -25,17 +27,33 @@ export const createTextareaEditor: CreateEditor = (parent, doc) => {
       area.scrollTop = scrollTop
     },
   })
+  const reportSelection = (): void => {
+    const { value, selectionStart, selectionEnd, selectionDirection } = area
+    const start = utf16ToCodePoint(value, selectionStart)
+    const end = utf16ToCodePoint(value, selectionEnd)
+    if (selectionDirection === 'backward') hooks.onSelection?.(start, end)
+    else hooks.onSelection?.(end, start)
+  }
   const onInput = (): void => {
     binding.input()
+    reportSelection()
+  }
+  // The browser reports a moved caret in a textarea on the document, not on the textarea.
+  const onSelectionChange = (): void => {
+    if (document.activeElement === area) reportSelection()
   }
   area.addEventListener('input', onInput)
+  document.addEventListener('selectionchange', onSelectionChange)
+  reportSelection()
 
   return {
     kind: 'textarea',
     focus: () => area.focus(),
+    showCarets: () => {},
     destroy: () => {
       binding.destroy()
       area.removeEventListener('input', onInput)
+      document.removeEventListener('selectionchange', onSelectionChange)
       area.remove()
     },
   }

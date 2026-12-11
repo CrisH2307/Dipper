@@ -289,3 +289,15 @@ describe('two textareas', () => {
     }
   })
 })
+
+describe('textarea loading a snapshot', () => {
+  it('shows the snapshot text and keeps typing in step', () => {
+    const source = new Doc('ann')
+    source.insert(0, 'hi 😀 there')
+    const p = new Peer('bob')
+    p.doc.loadSnapshot(source.snapshot())
+    expect(p.value).toBe('hi 😀 there')
+    p.select(0).type('X')
+    expect(p.doc.text()).toBe('Xhi 😀 there')
+  })
+})

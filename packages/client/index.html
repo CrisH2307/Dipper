@@ -33,6 +33,7 @@
           <button id="offline" type="button" aria-pressed="false">Go offline</button>
         </div>
         <p id="notice" class="notice" role="alert" hidden></p>
+        <p id="people" class="muted people" role="status"></p>
         <div id="editor" class="editor"></div>
         <dl class="facts panel">
           <dt>Document</dt>
@@ -48,7 +49,8 @@
         </dl>
         <p class="muted">
           <a id="second-tab" href="./" target="_blank" rel="noopener">Open this document in a second tab</a> and type in
-          both. Press "Go offline" in one, edit in both, then go back online: both end with the same text.
+          both. Press "Go offline" in one, edit in both, then go back online: both end with the same text. Edits made
+          offline are kept in this browser, so they survive a reload and are sent the next time the relay answers.
           <a id="other-editor" href="./"></a>
         </p>
       </div>

@@ -235,7 +235,91 @@ Known limits:
 
 - The DOM glue and the CSS are not covered by tests. Everything below them is.
 - No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own.
-- Remote cursors arrive in M6.
+- Remote cursors are described in the M6 section.
+
+## M6: Offline edits, snapshots and presence
+
+Three additions on top of M5. None of them changes how text is ordered: the core ordering code and the relay's append rules are the same as before. The pieces are `packages/core/src/snapshot.ts` and `presence.ts`, `packages/server/src/snapshot.ts`, and in the client `offline-queue.ts`, `indexeddb-storage.ts`, `cursors.ts` and `carets-cm.ts`. The protocol version went from 1 to 2 because `welcome` may now carry a snapshot and there is a new `presence` message. A version 1 client is refused with `unsupported-version`, not half understood.
+
+### Offline edits
+
+**What was already there.** M5 kept local edits in the `Doc` while the socket was down and the handshake sent them on reconnect. That covers a network drop. It does not cover a reload or a closed tab, because the `Doc` lives in memory.
+
+**Why store ops, and only the unconfirmed ones.** The queue (`offline-queue.ts`) writes every local op to IndexedDB and removes it when the relay says it holds it. An op is the unit the rest of the system already speaks, so nothing new has to be merged: on the next load the stored ops go into the new `Doc` with `applyAll`, exactly as if another replica had sent them, and the normal handshake sends the relay what it lacks. The alternative, saving the whole document in the browser, also survives a reload and lets the page show text with no relay at all, but it stores the document twice (relay and browser), needs its own rule for when the saved copy is stale, and is not needed for the requirement, which is that an offline edit is never lost. It is listed as an extension below.
+
+**Why a new replica ID on every load still works.** A page load always edits under a fresh ID (see `newReplicaId`), so two tabs can never issue the same op ID. Stored ops keep the ID of the page that made them. The new page never makes ops under that old ID, it only passes them on, so there is no risk of numbering clash and no ID to save and reuse. The sync client counts and resends ops of any agent that the relay lacks, not only its own.
+
+**Why nothing is applied twice.** Delivery is at least once on purpose. A page can die after sending an op and before the ack, and then the next load sends it again. The relay recognises a logged ID, ignores the op and still acks it, and `Doc.apply` ignores an op it already has. The acceptance tests in `packages/server/test/offline.test.ts` run the real relay, sync client and queue together and cover: two clients editing while disconnected, a page that died before the ack, a page that died before anything was sent, and offline edits across a reload on top of a snapshot.
+
+**Ops that depend on text the page does not have yet.** A restored op can name characters that only the relay holds. `Doc.apply` keeps such an op in its causal buffer until its dependencies arrive, which is the same mechanism that handles out of order delivery, so the queue needs no ordering logic of its own.
+
+**Limits.**
+
+- Writes are batched per microtask and IndexedDB is asynchronous, so a tab killed within milliseconds of a keystroke can lose that keystroke.
+- After a reload with no relay, restored edits that depend on relay text are kept but not shown until the relay answers. Edits with no outside dependencies show at once.
+- The IndexedDB adapter (`indexeddb-storage.ts`, about 60 lines) is not covered by tests: Node has no IndexedDB and adding a fake one is a new dependency. The queue logic above it is tested against an in memory storage with the same interface.
+- Two tabs on one document share one range of keys. That is harmless (ops are idempotent and each tab removes only what the relay confirmed) but means a second tab may resend what the first already sent.
+- The page waits for the stored ops before it says hello. If the browser never answers the IndexedDB open, the page does not sync. A failed open is handled: the page carries on without storage.
+
+### Snapshots
+
+**The problem.** The op log only grows, and a new client had to download and apply all of it. On the automerge-paper trace (259,778 ops for a 104,852 character document) the log is 53.2 MB of JSON.
+
+**Options.**
+
+- A. Relay checkpoint: save the relay's own state (version vector and logged flags) so a restart does not reread the log. Cheap, but it does nothing for a joining client, and the file store already keeps the entries in memory.
+- B. Document snapshot built by the relay: the relay builds a `Doc` from the log with the same core code the clients run, packs the items into runs, saves that next to the log, and sends it in the `welcome` together with only the ops logged after it.
+- C. Snapshot uploaded by a client: no CRDT code on the server, but the relay would have to trust one client's view of the document, or verify it, which needs the CRDT code anyway.
+
+**Choice: B.** It is the only option that shortens a join, and the server already depends on the core package for the protocol types. The log stays the truth. A snapshot is a cache: the file can be deleted and is rebuilt from the log, and on load the relay drops a snapshot whose version does not match the log prefix it claims to cover. This is easy to reverse, since removing it only costs join time.
+
+**What it costs, measured.** One run on the automerge-paper trace with FugueMax (4 core Intel Xeon at 2.30 GHz, Node 22):
+
+| | Op log | Snapshot |
+| --- | --- | --- |
+| JSON size | 53.2 MB | 1.92 MB (27.7x smaller) |
+| gzip size | 4.27 MB | 0.25 MB |
+| Parse and load into an empty `Doc` | 545 ms | 255 ms |
+
+Building the snapshot from a loaded `Doc` took 33 ms. The snapshot has 10,824 runs for 182,315 items.
+
+**Why runs.** Typing produces items that sit side by side, come from one agent with consecutive seq and lamport, each with the previous one as its left origin and all with one right origin. A run stores that stretch as one object with its text. Deleted items stay in the run (they are still origins of later ops) and are marked by a list of lengths, visible first.
+
+**Why this weakens "the relay keeps no CRDT state", and why that is acceptable.** M5 argued that a relay bug cannot reorder text because the relay has no say in order. That is still true for the log and for every client that joins with a non-empty version. A client that joins empty now trusts the order inside the snapshot. The mitigations: the snapshot is built by the same integrate functions the clients run, the tests compare a snapshot-loaded document with a full replay item by item (40 seeds for the builder, 20 for the relay across a restart), and the full log is kept, so a bad snapshot can be deleted and nothing is lost.
+
+**Who gets a snapshot.** Only a `hello` with an empty version. A client that already holds ops gets the ops it lacks, as in M5, because a snapshot can only be loaded into an empty `Doc`. If a client that is not empty is sent one anyway, it closes and says hello again.
+
+**When one is taken.** Every 1,000 logged ops (`SNAPSHOT_EVERY`) and when the last client leaves a document. Building is synchronous and proportional to the document, so it blocks the relay's event loop for that long: 33 ms for the trace above plus the replay of the ops since the previous snapshot. It is not taken on shutdown, so a stop loses no data (the log has it) but the next start may replay up to 1,000 more ops. A snapshot that fails to save is reported through `onSnapshotError` and never stops the relay.
+
+**File format.** `<data>/<doc>.snapshot.json` holds `{format, version, doc, seq, snapshot}` where `seq` is the number of log entries the snapshot covers. It is written to a temporary file, synced and renamed, so a crash leaves the old snapshot or the new one, never half of one. A missing, unreadable or mismatched file is treated as no snapshot.
+
+**Limits.**
+
+- A replica loaded from a snapshot does not hold the ops before it. `opsSince` throws below that base, so such a client cannot serve the full history to someone else. With a healthy relay it never has to.
+- If the relay loses its log, a client that holds the whole history fills it in again on its next handshake, as in M5. A client that began as a snapshot cannot. It keeps retrying and says why, and goes live once another client has restored the log. If no client with the whole history comes back, the history before the snapshot is gone and that client never syncs again. The sync fuzz test loses the log on purpose and found this case: the first version refused such a client for good.
+- Opening a document still reads the whole log, to rebuild the relay's logged flags. The log is not truncated. Truncating it is possible once snapshots are trusted, and is the first step toward bounded storage.
+- A document with an ordering the server does not know gets no snapshot.
+- The `welcome` is still one frame.
+
+### Presence
+
+**Why carets are character IDs and not indexes.** An index goes stale with the next remote edit and would have to be transformed against every op, which is the problem a CRDT exists to avoid. A caret is sent as the ID of the character on its left (`Doc.anchorAt`), or null at the start of the document. Each receiver looks that ID up in its own document (`Doc.posOfAnchor`), so the caret stays on its character whatever arrives around it. If the character is deleted the caret stays where it was, because tombstones keep their place. A selection is two such anchors.
+
+**Why presence is not in the op log.** It is state that only matters now. Logging it would grow the log with every arrow key, and a client that joins tomorrow has no use for yesterday's carets. The relay passes a `presence` message on to the other clients of the document, remembers the last one per connection so that a late joiner sees who is already there, and sends `state: null` when a client that showed a caret leaves. It refuses a `presence` message that names another agent.
+
+**Why last write wins is enough.** One agent owns its own caret and its messages arrive in order on one connection. There is nothing to merge.
+
+**Why a heartbeat and a timeout.** A crashed tab or a dead network sends no leave message. Each client repeats its presence every 15 s (`PRESENCE_HEARTBEAT_MS`) and a receiver drops an agent it has not heard from for 30 s (`PRESENCE_TIMEOUT_MS`), two heartbeats, so one lost message does not drop a caret. A client also clears every caret the moment its own connection is not live.
+
+**How the page draws them.** `cursors.ts` holds who is here and returns positions on request. The page asks once per tick after any document or presence change. In CodeMirror a state field (`carets-cm.ts`) holds one widget per client and a mark for a selection, and maps them through changes in between. The color comes from a hash of the replica ID, so every client shows the same color for the same tab with nothing agreed or sent. The textarea editor sends its caret but cannot draw the others inside its text, so the list above the editor is the only sign there.
+
+**Limits.**
+
+- The relay does not check that an anchor exists. A client skips a caret it cannot place and shows it when the character arrives.
+- No rate limit: a client sends at most one presence message per tick, which is still one per caret move.
+- A caret position costs a scan from the start of the editor text for each move of the local caret, and each drawn caret costs a lookup by ID.
+- Caret drawing is tested at the state level in Node. How it looks in a browser has not been checked.
+- Presence has no names, only the first six characters of the replica ID.
 
 ## Tooling
 

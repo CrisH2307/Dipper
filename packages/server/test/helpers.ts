@@ -1,0 +1,45 @@
+import { Doc, PROTOCOL_VERSION, decode, fugueMaxIntegrate, mulberry32, randInt } from '@dipper/core'
+import type { Integrate, Op, ServerMessage } from '@dipper/core'
+import type { Connection } from '../src/relay.ts'
+
+/** A connection that records what the relay sends. */
+export class Conn implements Connection {
+  readonly sent: ServerMessage[] = []
+  closed = false
+  send(data: string): void {
+    if (this.closed) throw new Error('send after close')
+    this.sent.push(decode(data) as ServerMessage)
+  }
+  close(): void {
+    this.closed = true
+  }
+  isOpen(): boolean {
+    return !this.closed
+  }
+  /** Messages since the last call. */
+  take(): ServerMessage[] {
+    return this.sent.splice(0)
+  }
+}
+
+export const frame = (body: object, algorithm = 'fuguemax'): string => JSON.stringify({ v: PROTOCOL_VERSION, algorithm, ...body })
+
+/**
+ * Three replicas insert, delete and merge at random. `ops` is every op in the
+ * order it was made, which is a causal order: an op can only refer to ops its
+ * replica had already seen.
+ */
+export const history = (seed: number, edits = 120, integrate: Integrate = fugueMaxIntegrate): { ops: Op[]; reference: Doc } => {
+  const rand = mulberry32(seed)
+  const docs = ['ann', 'bob', 'cat'].map((agent) => new Doc(agent, { integrate }))
+  const ops: Op[] = []
+  for (let i = 0; i < edits; i++) {
+    const doc = docs[randInt(rand, docs.length)]!
+    if (rand() < 0.25) doc.mergeFrom(docs[randInt(rand, docs.length)]!)
+    else if (doc.length > 0 && rand() < 0.3) ops.push(...doc.delete(randInt(rand, doc.length), 1))
+    else ops.push(...doc.insert(randInt(rand, doc.length + 1), 'xyz'.slice(0, 1 + randInt(rand, 3))))
+  }
+  const reference = new Doc('reference', { integrate })
+  reference.applyAll(ops)
+  return { ops, reference }
+}

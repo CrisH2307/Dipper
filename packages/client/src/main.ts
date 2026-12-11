@@ -1,10 +1,14 @@
 import { Doc } from '@dipper/core'
 import { newReplicaId, readConfig } from './config.ts'
+import { Cursors, colorOf, shortName } from './cursors.ts'
 import { byId, el } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
 import { createTextareaEditor } from './editor-textarea.ts'
+import type { Editor } from './editor.ts'
+import { indexedDbStorage } from './indexeddb-storage.ts'
+import { OfflineQueue } from './offline-queue.ts'
 import { watchPending } from './pending.ts'
-import { STATUS_TEXT, pendingText, refusalText, slowConnectText } from './status.ts'
+import { STATUS_TEXT, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import type { SyncStatus } from './sync.ts'
 
@@ -32,6 +36,8 @@ if (!result.ok) {
 
   // The sync client says "connecting" for as long as it keeps retrying. Say what to check when that drags on.
   let slowTimer: ReturnType<typeof setTimeout> | undefined
+  // Set when edits from an earlier visit were found, and shown once the relay is reached.
+  let restored: string | null = null
   const showStatus = (status: SyncStatus, detail?: string): void => {
     clearTimeout(slowTimer)
     statusPill.dataset.status = status
@@ -39,9 +45,12 @@ if (!result.ok) {
     if (status === 'refused') {
       showNotice(refusalText(detail))
     } else if (status === 'connecting') {
-      slowTimer = setTimeout(() => showNotice(slowConnectText(relayUrl), true), 2500)
+      // A reason comes with the status only when the relay answered and the client has to wait: show it at once.
+      if (detail !== undefined) showNotice(`${detail}.`, true)
+      else slowTimer = setTimeout(() => showNotice(slowConnectText(relayUrl), true), 2500)
     } else {
-      showNotice(null)
+      showNotice(status === 'live' ? restored : null, true)
+      if (status === 'live') restored = null
     }
   }
 
@@ -49,7 +58,58 @@ if (!result.ok) {
     pendingLabel.textContent = pendingText(count)
   }
 
-  const sync = new SyncClient({ url: relayUrl, docName, doc, onStatus: showStatus, onPending: () => pending.refresh() })
+  // Edits the relay has not confirmed are kept in the browser, so they outlive a reload or a closed tab. One
+  // range of keys per relay, document and ordering rule. Without IndexedDB the page still works, for this load only.
+  let queue: OfflineQueue | null = null
+  try {
+    const storage = indexedDbStorage(`${relayUrl}|${docName}|${ordering.id}`)
+    queue = new OfflineQueue(storage, { onError: (e) => console.warn('Dipper: edits are not being saved in this browser', e) })
+  } catch (e) {
+    console.warn('Dipper: this browser has no storage for offline edits', e)
+  }
+
+  // The carets of the other tabs. They are placed again from the document after every change, once per tick.
+  const cursors = new Cursors(doc)
+  const people = byId('people')
+  let editor: Editor | null = null
+  let caretsQueued = false
+  const showCarets = (): void => {
+    if (caretsQueued) return
+    caretsQueued = true
+    queueMicrotask(() => {
+      caretsQueued = false
+      editor?.showCarets(cursors.carets())
+      const agents = cursors.agents()
+      people.replaceChildren(
+        peopleText(agents.length),
+        ...agents.map((agent) => el('span', { class: 'person', style: `--agent: ${colorOf(agent)}`, title: agent }, shortName(agent))),
+      )
+    })
+  }
+  doc.onChange(showCarets)
+  setInterval(() => {
+    if (cursors.expire()) showCarets()
+  }, 5000)
+
+  const sync = new SyncClient({
+    url: relayUrl,
+    docName,
+    doc,
+    onStatus: (status, detail) => {
+      showStatus(status, detail)
+      // Nothing is heard about the others while the connection is down, so their carets are not shown as if it were.
+      if (status !== 'live') {
+        cursors.clear()
+        showCarets()
+      }
+    },
+    onPending: () => pending.refresh(),
+    onAcked: (version) => queue?.acked(version),
+    onPresence: (agent, state) => {
+      cursors.receive(agent, state)
+      showCarets()
+    },
+  })
   // The count is read from the client, not taken from its callback: see `watchPending`.
   const pending = watchPending(doc, () => sync.pending, showPending)
 
@@ -62,24 +122,32 @@ if (!result.ok) {
   })
 
   const create = editorKind === 'textarea' ? createTextareaEditor : createCodeMirrorEditor
-  const editor = create(byId('editor'), doc)
+  const made = create(byId('editor'), doc, { onSelection: (head, anchor) => sync.setPresence(cursors.local(head, anchor)) })
+  editor = made
+  showCarets()
 
   byId('fact-doc').textContent = docName
   byId('fact-ordering').textContent = `${ordering.label} (${ordering.id})`
   byId('fact-replica').textContent = doc.agent
   byId('fact-relay').textContent = relayUrl
-  byId('fact-editor').textContent = editor.kind === 'textarea' ? 'textarea (fallback)' : 'CodeMirror 6'
+  byId('fact-editor').textContent = made.kind === 'textarea' ? 'textarea (fallback)' : 'CodeMirror 6'
   byId<HTMLAnchorElement>('second-tab').href = location.href
 
   const other = new URL(location.href)
-  other.searchParams.set('editor', editor.kind === 'textarea' ? 'codemirror' : 'textarea')
+  other.searchParams.set('editor', made.kind === 'textarea' ? 'codemirror' : 'textarea')
   const otherLink = byId<HTMLAnchorElement>('other-editor')
   otherLink.href = other.href
-  otherLink.textContent = editor.kind === 'textarea' ? 'Switch to the CodeMirror editor.' : 'Switch to the textarea editor.'
+  otherLink.textContent = made.kind === 'textarea' ? 'Switch to the CodeMirror editor.' : 'Switch to the textarea editor.'
 
   document.title = `Dipper: ${docName}`
   byId('app').hidden = false
-  pending.refresh()
-  sync.start()
-  editor.focus()
+  made.focus()
+  // Stored edits go into the document before the handshake, so the first hello already counts them.
+  const begin = (found: number): void => {
+    if (found > 0) restored = restoredText(found)
+    pending.refresh()
+    sync.start()
+  }
+  if (queue === null) begin(0)
+  else void queue.restore(doc).then(begin, () => begin(0))
 }
