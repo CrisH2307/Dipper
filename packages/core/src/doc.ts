@@ -1,14 +1,14 @@
 import { idEquals, idKey, isValidAgent } from './id.ts'
 import { fugueMaxIntegrate } from './integrate/fuguemax.ts'
 import type { Integrate } from './integrate/types.ts'
-import { LinearStore } from './store/linear.ts'
+import { TreeStore } from './store/tree.ts'
 import type { ItemStore } from './store/types.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 
 export interface DocOptions {
   /** Ordering rule. Default FugueMax. */
   readonly integrate?: Integrate
-  /** Storage factory. Default the linear array. */
+  /** Storage factory. Default the tree store. */
   readonly store?: () => ItemStore
 }
 
@@ -37,7 +37,7 @@ export class Doc {
     this.agent = agent
     this.integrate = options.integrate ?? fugueMaxIntegrate
     this.algorithm = this.integrate.algorithm
-    this.store = (options.store ?? (() => new LinearStore()))()
+    this.store = (options.store ?? (() => new TreeStore()))()
   }
 
   // ----- reading -----
@@ -97,7 +97,8 @@ export class Doc {
   insert(pos: number, text: string): InsertOp[] {
     if (!Number.isInteger(pos) || pos < 0 || pos > this.length) throw new RangeError(`insert position ${pos} out of range`)
     const ops: InsertOp[] = []
-    // One op per code point keeps every op the same shape. Runs come in M4.
+    // One op per code point keeps every op the same shape. The tree store
+    // joins the items of a typing burst back into one run.
     for (const ch of text) {
       const raw = pos === 0 ? 0 : this.store.rawIndexOfVisible(pos - 1) + 1
       const originLeft = raw === 0 ? null : this.store.get(raw - 1).id
