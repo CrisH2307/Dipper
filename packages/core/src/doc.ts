@@ -1,0 +1,245 @@
+import { idEquals, idKey, isValidAgent } from './id.ts'
+import { rgaIntegrate } from './integrate/rga.ts'
+import type { Integrate } from './integrate/types.ts'
+import { LinearStore } from './store/linear.ts'
+import type { ItemStore } from './store/types.ts'
+import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
+
+export interface DocOptions {
+  /** Ordering rule. Default RGA. */
+  readonly integrate?: Integrate
+  /** Storage factory. Default the linear array. */
+  readonly store?: () => ItemStore
+}
+
+/**
+ * One replica of a text document.
+ *
+ * Remote ops may arrive in any order and more than once. An op is applied
+ * only when it is causally ready: it is the next op from its agent and all of
+ * its parents are applied. Earlier copies are ignored, later ones wait in a
+ * buffer. The published convergence proofs assume causal delivery without
+ * duplicates, so this buffer is what lets them hold on a real network.
+ */
+export class Doc {
+  readonly agent: string
+  readonly algorithm: string
+  private readonly integrate: Integrate
+  private readonly store: ItemStore
+  private readonly next = new Map<string, number>()
+  private readonly pending = new Map<string, Op>()
+  private frontier = new Map<string, Id>()
+  private readonly log: Op[] = []
+  private maxLamport = 0
+
+  constructor(agent: string, options: DocOptions = {}) {
+    if (!isValidAgent(agent)) throw new Error(`invalid agent ${JSON.stringify(agent)}`)
+    this.agent = agent
+    this.integrate = options.integrate ?? rgaIntegrate
+    this.algorithm = this.integrate.algorithm
+    this.store = (options.store ?? (() => new LinearStore()))()
+  }
+
+  // ----- reading -----
+
+  get length(): number {
+    return this.store.visibleLength
+  }
+
+  text(): string {
+    let out = ''
+    for (const item of this.store.items()) if (!item.deleted) out += item.content
+    return out
+  }
+
+  /** IDs of every item in document order, tombstones included. */
+  itemIds(): Id[] {
+    return Array.from(this.store.items(), (item) => item.id)
+  }
+
+  /** IDs of the visible items in order. */
+  visibleIds(): Id[] {
+    const out: Id[] = []
+    for (const item of this.store.items()) if (!item.deleted) out.push(item.id)
+    return out
+  }
+
+  version(): Version {
+    return Object.fromEntries(this.next)
+  }
+
+  /** Current causal frontier: the ops nothing else applied here depends on. */
+  heads(): Id[] {
+    return [...this.frontier.values()]
+  }
+
+  /** Ops applied here that a replica at `version` has not seen, in causal order. */
+  opsSince(version: Version): Op[] {
+    return this.log.filter((op) => op.id.seq >= (version[op.id.agent] ?? 0))
+  }
+
+  /** Every applied op, in the order applied here (a causal order). */
+  allOps(): readonly Op[] {
+    return this.log
+  }
+
+  get pendingCount(): number {
+    return this.pending.size
+  }
+
+  hasSeen(id: Id): boolean {
+    return id.seq < (this.next.get(id.agent) ?? 0)
+  }
+
+  // ----- local edits -----
+
+  /** Insert `text` at visible position `pos`. Returns the ops to broadcast. */
+  insert(pos: number, text: string): InsertOp[] {
+    if (!Number.isInteger(pos) || pos < 0 || pos > this.length) throw new RangeError(`insert position ${pos} out of range`)
+    const ops: InsertOp[] = []
+    // One op per code point keeps every op the same shape. Runs come in M4.
+    for (const ch of text) {
+      const raw = pos === 0 ? 0 : this.store.rawIndexOfVisible(pos - 1) + 1
+      const originLeft = raw === 0 ? null : this.store.get(raw - 1).id
+      const originRight = raw < this.store.size ? this.store.get(raw).id : null
+      const op: InsertOp = {
+        kind: 'ins',
+        ...this.nextMeta(pos),
+        content: ch,
+        originLeft,
+        originRight,
+      }
+      this.applyReady(op)
+      ops.push(op)
+      pos++
+    }
+    return ops
+  }
+
+  /** Delete `count` visible characters starting at `pos`. Returns the ops to broadcast. */
+  delete(pos: number, count = 1): DeleteOp[] {
+    if (!Number.isInteger(pos) || !Number.isInteger(count) || pos < 0 || count < 0 || pos + count > this.length) {
+      throw new RangeError(`delete range ${pos}+${count} out of range`)
+    }
+    const ops: DeleteOp[] = []
+    for (let n = 0; n < count; n++) {
+      const target = this.store.get(this.store.rawIndexOfVisible(pos)).id
+      const op: DeleteOp = { kind: 'del', ...this.nextMeta(pos), target }
+      this.applyReady(op)
+      ops.push(op)
+    }
+    return ops
+  }
+
+  private nextMeta(pos: number): { id: Id; parents: Id[]; lamport: number; pos: number } {
+    return {
+      id: { agent: this.agent, seq: this.next.get(this.agent) ?? 0 },
+      parents: this.heads(),
+      lamport: this.maxLamport + 1,
+      pos,
+    }
+  }
+
+  // ----- remote ops -----
+
+  /**
+   * Apply a remote op. Duplicates are ignored and ops that are not causally
+   * ready are buffered. Returns the number of ops applied by this call,
+   * including buffered ones it unblocked.
+   */
+  apply(op: Op): number {
+    assertOpShape(op)
+    if (this.hasSeen(op.id) || this.pending.has(idKey(op.id))) return 0
+    if (!this.isReady(op)) {
+      this.pending.set(idKey(op.id), op)
+      return 0
+    }
+    this.applyReady(op)
+    return 1 + this.drain()
+  }
+
+  applyAll(ops: Iterable<Op>): number {
+    let n = 0
+    for (const op of ops) n += this.apply(op)
+    return n
+  }
+
+  /** Pull everything `other` has that this replica lacks. */
+  mergeFrom(other: Doc): number {
+    if (other.algorithm !== this.algorithm) throw new Error(`cannot merge ${other.algorithm} into ${this.algorithm}`)
+    return this.applyAll(other.opsSince(this.version()))
+  }
+
+  private isReady(op: Op): boolean {
+    if (op.id.seq !== (this.next.get(op.id.agent) ?? 0)) return false
+    return op.parents.every((p) => this.hasSeen(p))
+  }
+
+  private drain(): number {
+    let applied = 0
+    let progress = true
+    while (progress && this.pending.size > 0) {
+      progress = false
+      for (const [key, op] of this.pending) {
+        if (!this.isReady(op)) continue
+        this.pending.delete(key)
+        this.applyReady(op)
+        applied++
+        progress = true
+      }
+    }
+    return applied
+  }
+
+  private applyReady(op: Op): void {
+    if (op.kind === 'ins') {
+      const item: Item = {
+        id: op.id,
+        content: op.content,
+        originLeft: op.originLeft,
+        originRight: op.originRight,
+        lamport: op.lamport,
+        deleted: false,
+      }
+      for (const ref of [op.originLeft, op.originRight]) {
+        if (ref !== null && this.store.byId(ref) === undefined) throw new Error(`op ${idKey(op.id)} refers to unknown ${idKey(ref)}`)
+      }
+      this.store.insertAt(this.integrate(this.store, item), item)
+    } else {
+      if (this.store.byId(op.target) === undefined) throw new Error(`op ${idKey(op.id)} deletes unknown ${idKey(op.target)}`)
+      this.store.markDeleted(op.target)
+    }
+    this.next.set(op.id.agent, op.id.seq + 1)
+    this.maxLamport = Math.max(this.maxLamport, op.lamport)
+    for (const p of op.parents) this.frontier.delete(idKey(p))
+    this.frontier.set(idKey(op.id), op.id)
+    this.log.push(op)
+  }
+}
+
+const isId = (v: unknown): v is Id =>
+  typeof v === 'object' && v !== null && isValidAgent((v as Id).agent) && Number.isInteger((v as Id).seq) && (v as Id).seq >= 0
+
+/** Reject ops that could corrupt state. Ops come from the network, so check the shape. */
+export function assertOpShape(op: unknown): asserts op is Op {
+  const o = op as Record<string, unknown> | null
+  const ok =
+    typeof o === 'object' &&
+    o !== null &&
+    isId(o.id) &&
+    Array.isArray(o.parents) &&
+    o.parents.every(isId) &&
+    Number.isInteger(o.lamport) &&
+    (o.lamport as number) > 0 &&
+    Number.isInteger(o.pos) &&
+    (o.kind === 'ins'
+      ? typeof o.content === 'string' &&
+        o.content.length > 0 &&
+        (o.originLeft === null || isId(o.originLeft)) &&
+        (o.originRight === null || isId(o.originRight))
+      : o.kind === 'del' && isId(o.target))
+  if (!ok) throw new TypeError('malformed op')
+}
+
+export const sameIds = (a: readonly Id[], b: readonly Id[]): boolean =>
+  a.length === b.length && a.every((id, i) => idEquals(id, b[i] ?? null))
