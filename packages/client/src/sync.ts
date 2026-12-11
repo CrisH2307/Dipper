@@ -143,6 +143,8 @@ export class SyncClient {
       this.flushQueued = true
       queueMicrotask(() => this.flush())
     })
+    // The document may already hold ops: restored from the offline queue, or typed before this call.
+    this.reportPending()
     if (this.online) this.connect()
   }
 

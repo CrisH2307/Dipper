@@ -14,6 +14,8 @@ Each entry says what was chosen and why, in a few lines. Evidence lives in `docs
 
 **Causal buffering inside the library.** The convergence proofs for RGA and Fugue assume causal delivery with no duplicates. A real network reorders and resends. So `Doc.apply` ignores ops it has seen, buffers ops whose agent seq or parents are missing, and applies the buffer as soon as it can. The network layer can then be dumb.
 
+**The buffer is indexed by what each op waits for.** A buffered op is filed under one op it is still missing: the op before it from the same agent, or its first missing parent. When an op is applied, only the ops filed under it are looked at. Each is applied if it is now ready, or filed again under the next thing it misses. So a buffered op is visited once per dependency, and draining costs O(ops + parents) in total. The first version scanned the whole buffer after every applied op, which is O(n²) when n ops arrive early: 80,000 ops received backwards took 44 s, and take 0.2 s now (`docs/BENCHMARKS.md`). Trade-off: a second map next to the buffer, and a rule to keep true, that every buffered op is filed under exactly one missing op. The one place where the version moves without ops being applied one by one is a snapshot load, so that path files the whole buffer again. Ops in causal order never touch either map.
+
 **`parents` is the frontier, not a full version vector.** The frontier is the set of ops nothing else depends on, usually one ID. It grows with concurrency, not with the number of agents who ever edited.
 
 **Equal Lamport: higher agent first.** Any fixed rule converges. This one matches the RGA specification paper and gives the `axb` result for the Fugue paper's Appendix A.1.8 case that M3 tests. Decided by Cris on 2026-12-11.
@@ -223,7 +225,7 @@ The client lives in `packages/client`. `binding.ts` links a CodeMirror state to 
 
 **Bad URL parameters are reported, not defaulted.** `?doc=`, `?algorithm=`, `?relay=` and `?editor=` are validated. Opening the wrong document or the wrong ordering silently is worse than an error message.
 
-**The pending count is read after the edit.** The page shows how many local ops the relay has not acked. It asks the sync client after each change instead of counting events itself, so the number cannot drift.
+**The pending count comes from two version vectors.** The page shows how many local ops the relay has not acked. The sync client computes it as what the document holds minus what the relay is known to hold, per agent, instead of counting events, so the number cannot drift. The page shows what the client reports. An earlier helper read the count a second time after every edit, because `Doc` once called its listeners before it had counted the op. `Doc` now calls them last, so the helper did the same work twice and was removed.
 
 **The compare and lab pages need no relay.** `compare.html` replays the scripted interleaving cases under RGA and FugueMax side by side. `lab.html` runs a fuzz seed in the browser and steps through it. Both use `replay` from core, which lives next to `check` so the browser and the fuzzer run the same code. Frames are computed up front, so stepping back is an array lookup. The lab does not run the FugueMax tree oracle: that stays in `npm run fuzz`.
 
@@ -328,3 +330,15 @@ Building the snapshot from a loaded `Doc` took 33 ms. The snapshot has 10,824 ru
 **TypeScript 5.9, pinned.** TypeScript 7 is the newest major, but 5.9 is the stable line every tool supports. Moving up later is one version bump.
 
 **fast-check for properties.** Approved by Cris on 2026-12-11. It shrinks failures and prints a replayable seed.
+
+**Playwright for the browser tests.** Approved by Cris on 2026-12-11. The unit and acceptance tests run in Node, which has no IndexedDB, no key handling and no layout, so the page wiring, the storage adapter and the drawn carets were untested. The options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| Fake DOM and fake IndexedDB in Node | Fast, no browser to install | Tests the fakes. The risk is in what the real browser does. |
+| vitest browser mode | Same runner as the unit tests | Runs one page per test file. Two tabs that share storage and a reload are the point here. |
+| Playwright (chosen) | Real Chromium, several tabs in one profile, reloads, starts `npm run dev` itself | A second runner, and CI downloads a browser (about a minute). |
+
+The tests live in `e2e/` as `*.e2e.ts` so vitest does not collect them. They run one at a time against one relay, each on a document name of its own. They use the full Chromium without a window, not the smaller headless shell, because the goal is to see what a person's browser does. Only Chromium: the code under test uses nothing engine specific, and each extra engine is another download on every CI run.
+
+**A recorded walkthrough next to the tests.** A passing test says nothing a person can look at. `npm run walkthrough` plays the same features slowly and records them. Playwright records one video per page, so two real tabs would give two videos to watch side by side by hand. The walkthrough instead opens one window with two frames, each holding the editor page: one video shows both. Frames of one origin share IndexedDB and each has a WebSocket of its own, so they behave like two tabs. What is lost: a window has one keyboard, so typing "at once" is alternating keystrokes, and closing a tab is not shown. The real two tab cases stay in the tests. CI keeps the video for 30 days with `actions/upload-artifact`, pinned by commit like the other actions.
