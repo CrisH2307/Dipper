@@ -1,5 +1,8 @@
 import { expect } from '@playwright/test'
-import type { BrowserContext, Locator, Page } from '@playwright/test'
+import type { BrowserContext, FrameLocator, Locator, Page } from '@playwright/test'
+
+/** A tab of the editor: a page, or the editor page inside a frame of the walkthrough. */
+export type Tab = Page | FrameLocator
 
 /** A document name no other test and no earlier run has used, so the relay starts it empty. */
 export const newDocName = (): string => `e2e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -27,17 +30,17 @@ export const newTab = async (context: BrowserContext): Promise<Page> => {
   return page
 }
 
-export const expectLive = (page: Page): Promise<void> => expect(page.locator('#status')).toHaveAttribute('data-status', 'live')
+export const expectLive = (page: Tab): Promise<void> => expect(page.locator('#status')).toHaveAttribute('data-status', 'live')
 
 /** The editable part of the CodeMirror editor. */
-export const content = (page: Page): Locator => page.locator('#editor .cm-content')
+export const content = (page: Tab): Locator => page.locator('#editor .cm-content')
 
 /**
  * The text in the CodeMirror editor, lines joined by a newline. Read from the
  * drawn lines without the things CodeMirror draws inside them that are not
  * text of the document: the carets of other tabs and the placeholder.
  */
-export const editorText = (page: Page): Promise<string> =>
+export const editorText = (page: Tab): Promise<string> =>
   content(page).evaluate((node) =>
     Array.from(node.querySelectorAll('.cm-line'), (line) => {
       const copy = line.cloneNode(true) as HTMLElement
@@ -47,7 +50,7 @@ export const editorText = (page: Page): Promise<string> =>
   )
 
 /** The text another tab has selected, as this tab draws it. */
-export const remoteSelectionText = (page: Page): Promise<string> =>
+export const remoteSelectionText = (page: Tab): Promise<string> =>
   content(page).evaluate((node) =>
     Array.from(node.querySelectorAll('.cm-remote-selection'), (mark) => {
       const copy = mark.cloneNode(true) as HTMLElement
@@ -57,7 +60,7 @@ export const remoteSelectionText = (page: Page): Promise<string> =>
   )
 
 /** The first six characters of the tab's replica ID: the name its caret carries in other tabs. */
-export const shortId = async (page: Page): Promise<string> => ((await page.locator('#fact-replica').textContent()) ?? '').slice(0, 6)
+export const shortId = async (page: Tab): Promise<string> => ((await page.locator('#fact-replica').textContent()) ?? '').slice(0, 6)
 
 /**
  * How many unconfirmed ops this origin holds in IndexedDB. Call it only on a
@@ -86,7 +89,7 @@ export const storedOps = (page: Page): Promise<number> =>
   )
 
 /** Wait until every tab shows the same text, and return it. */
-export const sameText = async (...pages: Page[]): Promise<string> => {
+export const sameText = async (...pages: Tab[]): Promise<string> => {
   let texts: string[] = []
   await expect
     .poll(
