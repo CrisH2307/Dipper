@@ -1,5 +1,5 @@
-import { PROTOCOL_VERSION, decode, encode, nextSeq } from '@dipper/core'
-import type { ClientMessage, Doc, Op, ServerMessage, Version } from '@dipper/core'
+import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, decode, encode, idEquals, nextSeq } from '@dipper/core'
+import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, Version } from '@dipper/core'
 
 /**
  * Where the connection stands.
@@ -39,6 +39,10 @@ export interface SyncOptions {
   readonly onPending?: (count: number) => void
   /** Called with what the relay says it holds: its whole version on a welcome, the agents of a batch on an ack. */
   readonly onAcked?: (version: Version) => void
+  /** Called when another client says where its caret is, or with null when it is gone. */
+  readonly onPresence?: (agent: string, state: PresenceState | null) => void
+  /** How often this client repeats its presence while live, in milliseconds. Default `PRESENCE_HEARTBEAT_MS`. */
+  readonly heartbeatMs?: number
   /** First retry delay and its cap, in milliseconds. Default 250 and 5000. */
   readonly retry?: { readonly baseMs: number; readonly maxMs: number }
   /** Timer functions, injected so tests control time. Default `setTimeout` and `clearTimeout`. */
@@ -101,6 +105,10 @@ export class SyncClient {
   /** What the relay is known to hold: from its welcome, its acks, and the ops it sent. */
   private acked: Version = {}
   private lastPending = 0
+  /** Where this replica's caret is, as last set. Null: not shown to others. */
+  private presence: PresenceState | null = null
+  private presenceQueued = false
+  private heartbeatHandle: unknown = null
 
   constructor(options: SyncOptions) {
     this.options = options
@@ -147,6 +155,23 @@ export class SyncClient {
   }
 
   /**
+   * Say where this replica's caret is, or null to hide it. Sent while live,
+   * once per tick, again after every handshake, and again every heartbeat so
+   * the others can tell a quiet client from one that is gone.
+   */
+  setPresence(state: PresenceState | null): void {
+    if (samePresence(this.presence, state)) return
+    this.presence = state
+    if (this.state !== 'live' || this.presenceQueued) return
+    this.presenceQueued = true
+    // After the ops of the same tick, so the others have the character a caret sits on.
+    queueMicrotask(() => {
+      this.presenceQueued = false
+      if (this.state === 'live') this.sendPresence()
+    })
+  }
+
+  /**
    * Switch the network off or on. While offline the document still takes
    * local edits. Switching back on reruns the handshake, which merges them.
    */
@@ -183,6 +208,7 @@ export class SyncClient {
 
   /** Close the socket and cancel any retry, without changing the status. */
   private drop(): void {
+    this.stopHeartbeat()
     if (this.retryHandle !== null) {
       ;(this.options.clearTimer ?? clearTimeout)(this.retryHandle as ReturnType<typeof setTimeout>)
       this.retryHandle = null
@@ -241,6 +267,7 @@ export class SyncClient {
         this.retryMs = this.options.retry?.baseMs ?? 250
         this.setStatus('live')
         this.reportPending()
+        if (this.presence !== null) this.sendPresence()
         break
       }
       case 'ops':
@@ -252,6 +279,9 @@ export class SyncClient {
         for (const [agent, seq] of Object.entries(message.version)) this.noteHeld(agent, seq)
         this.options.onAcked?.(message.version)
         this.reportPending()
+        break
+      case 'presence':
+        this.options.onPresence?.(message.agent, message.state)
         break
       case 'error':
         if (message.code === 'gap' || message.code === 'not-ready') {
@@ -265,6 +295,7 @@ export class SyncClient {
   }
 
   private onClose(): void {
+    this.stopHeartbeat()
     const socket = this.socket
     this.socket = null
     this.outbox = []
@@ -277,6 +308,22 @@ export class SyncClient {
       this.retryHandle = null
       this.connect()
     }, delay)
+  }
+
+  private sendPresence(): void {
+    this.send({ t: 'presence', agent: this.doc.agent, state: this.presence })
+    this.stopHeartbeat()
+    if (this.presence === null) return
+    this.heartbeatHandle = (this.options.setTimer ?? setTimeout)(() => {
+      this.heartbeatHandle = null
+      if (this.state === 'live') this.sendPresence()
+    }, this.options.heartbeatMs ?? PRESENCE_HEARTBEAT_MS)
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatHandle === null) return
+    ;(this.options.clearTimer ?? clearTimeout)(this.heartbeatHandle as ReturnType<typeof setTimeout>)
+    this.heartbeatHandle = null
   }
 
   /** The relay holds the ops of `agent` below `seq`. */
@@ -320,5 +367,10 @@ export class SyncClient {
     this.options.onPending?.(count)
   }
 }
+
+const sameEnd = (a: Id | null, b: Id | null): boolean => (a === null || b === null ? a === b : idEquals(a, b))
+
+const samePresence = (a: PresenceState | null, b: PresenceState | null): boolean =>
+  a === null || b === null ? a === b : sameEnd(a.head, b.head) && sameEnd(a.anchor, b.anchor)
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
