@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dipper: RGA and FugueMax</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="./">Dipper</a>
+      <nav aria-label="Pages">
+        <a href="./">Editor</a>
+        <a href="./compare.html" aria-current="page">RGA and FugueMax</a>
+        <a href="./lab.html">Fault lab</a>
+      </nav>
+    </header>
+    <main class="page stack">
+      <div>
+        <h1>RGA and FugueMax, side by side</h1>
+        <p class="lede">
+          The same edits, played under two ordering rules. An ordering rule decides where concurrent inserts at one spot
+          end up. Both rules make every replica agree. They differ in whether one person's text can land inside
+          another's.
+        </p>
+      </div>
+      <div class="row">
+        <label>Scenario <select id="scenario"></select></label>
+        <button id="first" type="button">Start</button>
+        <button id="back" type="button">Back</button>
+        <button id="next" type="button" class="primary">Next</button>
+        <button id="last" type="button">End</button>
+        <span id="position" class="muted" role="status"></span>
+      </div>
+      <p id="about"></p>
+      <ol id="steps" class="steps panel" start="0"></ol>
+      <div id="columns" class="columns"></div>
+      <p id="explain" class="panel"></p>
+      <p class="muted">
+        These scenarios are the ones the interleaving tests assert on, so the page cannot show a result the tests do not
+        check. A.1.8 is the case from Appendix A.1.8 of the Fugue paper (arXiv 2305.00583), as recorded in
+        <code>docs/research/differentiation.md</code>. Left and right arrow keys step too.
+      </p>
+    </main>
+    <script type="module" src="./src/pages/compare.ts"></script>
+  </body>
+</html>

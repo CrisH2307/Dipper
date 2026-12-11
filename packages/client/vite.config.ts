@@ -10,7 +10,7 @@ export default defineConfig({
   server: { port: 5173, strictPort: true },
   build: {
     rolldownOptions: {
-      input: { index: page('index.html') },
+      input: { index: page('index.html'), compare: page('compare.html') },
     },
   },
 })
