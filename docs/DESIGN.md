@@ -14,6 +14,8 @@ Each entry says what was chosen and why, in a few lines. Evidence lives in `docs
 
 **Causal buffering inside the library.** The convergence proofs for RGA and Fugue assume causal delivery with no duplicates. A real network reorders and resends. So `Doc.apply` ignores ops it has seen, buffers ops whose agent seq or parents are missing, and applies the buffer as soon as it can. The network layer can then be dumb.
 
+**The buffer is indexed by what each op waits for.** A buffered op is filed under one op it is still missing: the op before it from the same agent, or its first missing parent. When an op is applied, only the ops filed under it are looked at. Each is applied if it is now ready, or filed again under the next thing it misses. So a buffered op is visited once per dependency, and draining costs O(ops + parents) in total. The first version scanned the whole buffer after every applied op, which is O(n²) when n ops arrive early: 80,000 ops received backwards took 44 s, and take 0.2 s now (`docs/BENCHMARKS.md`). Trade-off: a second map next to the buffer, and a rule to keep true, that every buffered op is filed under exactly one missing op. The one place where the version moves without ops being applied one by one is a snapshot load, so that path files the whole buffer again. Ops in causal order never touch either map.
+
 **`parents` is the frontier, not a full version vector.** The frontier is the set of ops nothing else depends on, usually one ID. It grows with concurrency, not with the number of agents who ever edited.
 
 **Equal Lamport: higher agent first.** Any fixed rule converges. This one matches the RGA specification paper and gives the `axb` result for the Fugue paper's Appendix A.1.8 case that M3 tests. Decided by Cris on 2026-12-11.
