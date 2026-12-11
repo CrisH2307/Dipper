@@ -1,7 +1,8 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
+import { stores } from '../fuzz/config.ts'
 import { Doc, fugueMaxIntegrate, rgaIntegrate, sameIds } from '../src/index.ts'
-import type { Integrate, Op } from '../src/index.ts'
+import type { DocOptions, Op } from '../src/index.ts'
 
 const AGENTS = ['ann', 'bob', 'cat'] as const
 
@@ -15,8 +16,8 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
 })
 
 /** Each replica edits locally and sometimes syncs with another one. Returns every op made. */
-const run = (integrate: Integrate, edits: Edit[], syncs: boolean[]): { docs: Doc[]; ops: Op[] } => {
-  const docs = AGENTS.map((a) => new Doc(a, { integrate }))
+const run = (options: DocOptions, edits: Edit[], syncs: boolean[]): { docs: Doc[]; ops: Op[] } => {
+  const docs = AGENTS.map((a) => new Doc(a, options))
   const ops: Op[] = []
   edits.forEach((e, i) => {
     const d = docs[e.replica]!
@@ -29,16 +30,21 @@ const run = (integrate: Integrate, edits: Edit[], syncs: boolean[]): { docs: Doc
 
 const RUNS = 300
 
-// Every property must hold for every ordering.
-for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
-  describe(`properties (${integrate.algorithm})`, () => {
+// Every property must hold for every ordering, on the linear store and on a
+// small tree whose every answer is compared with the linear store.
+const CASES = [rgaIntegrate, fugueMaxIntegrate].flatMap((integrate) =>
+  (['linear', 'checked'] as const).map((store): [string, DocOptions] => [`${integrate.algorithm}, ${store} store`, { integrate, store: stores[store]! }]),
+)
+
+for (const [name, options] of CASES) {
+  describe(`properties (${name})`, () => {
     it('applying an op twice is a no-op', () => {
       fc.assert(
         fc.property(fc.array(editArb, { maxLength: 30 }), fc.array(fc.boolean(), { maxLength: 30 }), (edits, syncs) => {
-          const { ops } = run(integrate, edits, syncs)
-          const once = new Doc('zed', { integrate })
+          const { ops } = run(options, edits, syncs)
+          const once = new Doc('zed', options)
           once.applyAll(ops)
-          const twice = new Doc('zed', { integrate })
+          const twice = new Doc('zed', options)
           twice.applyAll(ops)
           twice.applyAll(ops)
           expect(twice.text()).toBe(once.text())
@@ -55,7 +61,7 @@ for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
           fc.array(fc.boolean(), { maxLength: 30 }),
           fc.infiniteStream(fc.nat()),
           (edits, syncs, stream) => {
-            const { docs, ops } = run(integrate, edits, syncs)
+            const { docs, ops } = run(options, edits, syncs)
             for (const d of docs) for (const other of docs) d.mergeFrom(other)
             // A fresh replica receives the same ops shuffled, buffering whatever is early.
             const shuffled = [...ops]
@@ -64,7 +70,7 @@ for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
               const j = it.next().value! % (i + 1)
               ;[shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!]
             }
-            const late = new Doc('zed', { integrate })
+            const late = new Doc('zed', options)
             late.applyAll(shuffled)
             expect(late.pendingCount).toBe(0)
             for (const d of docs) {
@@ -80,10 +86,10 @@ for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
     it('concurrent ops commute', () => {
       fc.assert(
         fc.property(fc.array(editArb, { maxLength: 20 }), fc.array(editArb, { maxLength: 20 }), (left, right) => {
-          const base = new Doc('ann', { integrate })
+          const base = new Doc('ann', options)
           base.insert(0, 'base')
-          const a = new Doc('bob', { integrate })
-          const b = new Doc('cat', { integrate })
+          const a = new Doc('bob', options)
+          const b = new Doc('cat', options)
           a.mergeFrom(base)
           b.mergeFrom(base)
           const apply = (d: Doc, es: Edit[]): Op[] =>
@@ -92,10 +98,10 @@ for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
             )
           const opsA = apply(a, left)
           const opsB = apply(b, right)
-          const ab = new Doc('zed', { integrate })
+          const ab = new Doc('zed', options)
           ab.mergeFrom(base)
           ab.applyAll([...opsA, ...opsB])
-          const ba = new Doc('zed', { integrate })
+          const ba = new Doc('zed', options)
           ba.mergeFrom(base)
           ba.applyAll([...opsB, ...opsA])
           expect(ab.text()).toBe(ba.text())
