@@ -1,0 +1,287 @@
+import { PROTOCOL_VERSION, decode, encode, nextSeq } from '@dipper/core'
+import type { ClientMessage, Doc, Op, ServerMessage, Version } from '@dipper/core'
+
+/**
+ * Where the connection stands.
+ *   idle        not started, or stopped
+ *   connecting  socket opening, or waiting to retry
+ *   syncing     hello sent, waiting for the relay's welcome
+ *   live        handshake done, edits flow both ways
+ *   offline     switched off with `setOnline(false)`
+ *   refused     the relay rejected this replica: retrying cannot help
+ */
+export type SyncStatus = 'idle' | 'connecting' | 'syncing' | 'live' | 'offline' | 'refused'
+
+export interface SocketHandlers {
+  open(): void
+  message(data: string): void
+  close(): void
+}
+
+export interface SocketLike {
+  send(data: string): void
+  close(): void
+}
+
+/** Opens a socket and wires the handlers. Injected so tests need no network. */
+export type SocketFactory = (url: string, handlers: SocketHandlers) => SocketLike
+
+export interface SyncOptions {
+  /** Relay address, for example `ws://localhost:8787`. */
+  readonly url: string
+  /** Document name on the relay. */
+  readonly docName: string
+  readonly doc: Doc
+  /** Default: the platform `WebSocket` (browsers and Node 22). */
+  readonly createSocket?: SocketFactory
+  readonly onStatus?: (status: SyncStatus, detail?: string) => void
+  /** Called when the number of local ops the relay has not acknowledged changes. */
+  readonly onPending?: (count: number) => void
+  /** First retry delay and its cap, in milliseconds. Default 250 and 5000. */
+  readonly retry?: { readonly baseMs: number; readonly maxMs: number }
+  /** Timer functions, injected so tests control time. Default `setTimeout` and `clearTimeout`. */
+  readonly setTimer?: (fn: () => void, ms: number) => unknown
+  readonly clearTimer?: (handle: unknown) => void
+}
+
+/**
+ * Most ops in one message. The relay refuses frames above 1 MiB, and an op is
+ * 170 to 270 bytes of JSON (measured, agent names of 3 to 36 characters), so
+ * a full batch is about an eighth of the limit. Without a cap, the backlog
+ * of a long offline session would be one frame that the relay refuses on
+ * every reconnect.
+ */
+const MAX_BATCH = 500
+
+/** The default socket: the platform `WebSocket` of a browser or of Node 22. */
+export const platformSocket: SocketFactory = (url, handlers) => {
+  const ws = new WebSocket(url)
+  let closed = false
+  const onClose = (): void => {
+    if (closed) return
+    closed = true
+    handlers.close()
+  }
+  ws.onopen = () => handlers.open()
+  ws.onmessage = (event) => handlers.message(String(event.data))
+  ws.onclose = onClose
+  // A browser follows every error with a close event. Node 22 sends only the
+  // error when the connection never opened, and the client would then wait
+  // forever instead of retrying.
+  ws.onerror = onClose
+  return { send: (data) => ws.send(data), close: () => ws.close() }
+}
+
+/**
+ * Keeps one `Doc` in step with the relay.
+ *
+ * The client never tracks which ops it has sent. Every connection starts with
+ * the same handshake: both sides exchange version vectors and send what the
+ * other lacks. So first load, reconnect after a drop and reconnect after
+ * offline edits are one code path, and an op sent twice is harmless because
+ * the relay and every `Doc` ignore duplicates.
+ */
+export class SyncClient {
+  private readonly options: SyncOptions
+  private readonly doc: Doc
+  private socket: SocketLike | null = null
+  private state: SyncStatus = 'idle'
+  private online = true
+  private retryHandle: unknown = null
+  private retryMs: number
+  private stopListening: (() => void) | null = null
+  /** Local ops made in the current tick, sent as one message. */
+  private outbox: Op[] = []
+  private flushQueued = false
+  /** What the relay is known to hold, from its welcome and acks. */
+  private acked: Version = {}
+  private lastPending = 0
+
+  constructor(options: SyncOptions) {
+    this.options = options
+    this.doc = options.doc
+    this.retryMs = options.retry?.baseMs ?? 250
+  }
+
+  get status(): SyncStatus {
+    return this.state
+  }
+
+  /** Ops made here that the relay has not acknowledged yet. */
+  get pending(): number {
+    return nextSeq(this.doc.version(), this.doc.agent) - nextSeq(this.acked, this.doc.agent)
+  }
+
+  /** Begin syncing. Safe to call once. */
+  start(): void {
+    if (this.stopListening !== null) return
+    this.stopListening = this.doc.onChange((change) => {
+      if (!change.local) return
+      this.reportPending()
+      if (this.state !== 'live') return
+      this.outbox.push(change.op)
+      if (this.flushQueued) return
+      this.flushQueued = true
+      queueMicrotask(() => this.flush())
+    })
+    if (this.online) this.connect()
+  }
+
+  /** Stop for good: closes the socket and stops watching the document. */
+  stop(): void {
+    this.stopListening?.()
+    this.stopListening = null
+    this.drop()
+    this.setStatus('idle')
+  }
+
+  /**
+   * Switch the network off or on. While offline the document still takes
+   * local edits. Switching back on reruns the handshake, which merges them.
+   */
+  setOnline(online: boolean): void {
+    if (this.online === online) return
+    this.online = online
+    if (this.stopListening === null) return
+    if (online) {
+      this.connect()
+    } else {
+      this.drop()
+      this.setStatus('offline')
+    }
+  }
+
+  private connect(): void {
+    this.drop()
+    this.setStatus('connecting')
+    const create = this.options.createSocket ?? platformSocket
+    // Handlers ignore events from a socket that has been replaced.
+    const socket: SocketLike = create(this.options.url, {
+      open: () => {
+        if (this.socket === socket) this.onOpen()
+      },
+      message: (data) => {
+        if (this.socket === socket) this.onMessage(data)
+      },
+      close: () => {
+        if (this.socket === socket) this.onClose()
+      },
+    })
+    this.socket = socket
+  }
+
+  /** Close the socket and cancel any retry, without changing the status. */
+  private drop(): void {
+    if (this.retryHandle !== null) {
+      ;(this.options.clearTimer ?? clearTimeout)(this.retryHandle as ReturnType<typeof setTimeout>)
+      this.retryHandle = null
+    }
+    const socket = this.socket
+    this.socket = null
+    this.outbox = []
+    socket?.close()
+  }
+
+  private onOpen(): void {
+    this.setStatus('syncing')
+    this.send({ t: 'hello', doc: this.options.docName, agent: this.doc.agent, version: this.doc.version() })
+  }
+
+  private onMessage(data: string): void {
+    let message: ServerMessage
+    try {
+      message = decode(data) as ServerMessage
+    } catch {
+      // A frame this client cannot read. Start over with a fresh handshake.
+      this.onClose()
+      return
+    }
+    // An error is read whatever its tag: the relay tags one with the document's
+    // algorithm, or with a placeholder when it could not read the frame at all.
+    if (message.t !== 'error' && message.algorithm !== this.doc.algorithm) {
+      this.refuse(`the relay orders with ${message.algorithm}, this document with ${this.doc.algorithm}`)
+      return
+    }
+    switch (message.t) {
+      case 'welcome': {
+        this.doc.applyAll(message.ops)
+        this.acked = { ...message.version }
+        this.sendOps(this.doc.opsSince(message.version))
+        this.retryMs = this.options.retry?.baseMs ?? 250
+        this.setStatus('live')
+        this.reportPending()
+        break
+      }
+      case 'ops':
+        this.doc.applyAll(message.ops)
+        break
+      case 'ack':
+        // Rebuilt by spreading, so an agent named `__proto__` stays an own key.
+        for (const [agent, seq] of Object.entries(message.version)) {
+          if (seq > nextSeq(this.acked, agent)) this.acked = { ...this.acked, [agent]: seq }
+        }
+        this.reportPending()
+        break
+      case 'error':
+        if (message.code === 'gap' || message.code === 'not-ready') {
+          // The relay missed something. A new handshake sends it again.
+          this.onClose()
+        } else {
+          this.refuse(`${message.code}: ${message.message}`)
+        }
+        break
+    }
+  }
+
+  private onClose(): void {
+    const socket = this.socket
+    this.socket = null
+    this.outbox = []
+    socket?.close()
+    if (!this.online || this.stopListening === null || this.state === 'refused') return
+    this.setStatus('connecting')
+    const delay = this.retryMs
+    this.retryMs = Math.min(this.retryMs * 2, this.options.retry?.maxMs ?? 5000)
+    this.retryHandle = (this.options.setTimer ?? setTimeout)(() => {
+      this.retryHandle = null
+      this.connect()
+    }, delay)
+  }
+
+  private refuse(detail: string): void {
+    this.drop()
+    this.setStatus('refused', detail)
+  }
+
+  private flush(): void {
+    this.flushQueued = false
+    if (this.outbox.length === 0 || this.state !== 'live') return
+    const ops = this.outbox
+    this.outbox = []
+    this.sendOps(ops)
+  }
+
+  /** Send ops in order, split into messages the relay will accept. */
+  private sendOps(ops: readonly Op[]): void {
+    for (let i = 0; i < ops.length; i += MAX_BATCH) this.send({ t: 'ops', ops: ops.slice(i, i + MAX_BATCH) })
+  }
+
+  private send(body: DistributiveOmit<ClientMessage, 'v' | 'algorithm'>): void {
+    this.socket?.send(encode({ v: PROTOCOL_VERSION, algorithm: this.doc.algorithm, ...body } as ClientMessage))
+  }
+
+  private setStatus(status: SyncStatus, detail?: string): void {
+    if (this.state === status) return
+    this.state = status
+    this.options.onStatus?.(status, detail)
+  }
+
+  private reportPending(): void {
+    const count = this.pending
+    if (count === this.lastPending) return
+    this.lastPending = count
+    this.options.onPending?.(count)
+  }
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never

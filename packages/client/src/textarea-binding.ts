@@ -1,0 +1,80 @@
+import type { Doc, Op } from '@dipper/core'
+import { codePointToUtf16, toWellFormed, unitsAt } from './text/codepoints.ts'
+import { diffText } from './text/diff.ts'
+
+/**
+ * The link between a textarea and a `Doc`, without the DOM: the textarea is
+ * reached through `TextareaHost`, so this file runs and is tested in Node.
+ * `editor-textarea.ts` plugs in the real element.
+ *
+ * A textarea reports no change ranges. On every input the new value is
+ * diffed against the value last seen, which gives one contiguous edit.
+ */
+export interface TextareaHost {
+  /** Current value and selection, in UTF-16 offsets. */
+  read(): { value: string; start: number; end: number }
+  /** Replace value and selection. */
+  write(value: string, start: number, end: number): void
+}
+
+export interface TextareaBinding {
+  /** Call on every `input` event. Returns the ops the edit made. */
+  input(): Op[]
+  /** Stop following the `Doc`. */
+  destroy(): void
+}
+
+/**
+ * Where a selection edge at `pos` ends up after a change at `at` that
+ * removed `removed` units and inserted `inserted`. At a tie, `stick` says
+ * which side of the inserted text the edge stays on: -1 before it, 1 after.
+ * A caret uses -1, so it keeps the character on its left.
+ */
+export const mapOffset = (pos: number, at: number, removed: number, inserted: number, stick: -1 | 1): number => {
+  if (pos < at || (pos === at && (removed > 0 || stick < 0))) return pos
+  if (pos < at + removed) return at
+  return pos - removed + inserted
+}
+
+/** Bind a textarea to a `Doc`. Writes the document text into the textarea first. */
+export const bindTextarea = (doc: Doc, host: TextareaHost): TextareaBinding => {
+  /** The value the textarea is known to show. Equal to `doc.text()` between events. */
+  let shown = doc.text()
+  host.write(shown, 0, 0)
+  // True while the textarea's own edit is being written into the `Doc`, so it is not replayed into the textarea.
+  let writing = false
+
+  const input = (): Op[] => {
+    const { value, start, end } = host.read()
+    // Same length, so the selection stays valid.
+    const clean = toWellFormed(value)
+    if (clean !== value) host.write(clean, start, end)
+    const edit = diffText(shown, clean, end)
+    shown = clean
+    if (edit === null) return []
+    const ops: Op[] = []
+    writing = true
+    try {
+      if (edit.deleteCount > 0) ops.push(...doc.delete(edit.pos, edit.deleteCount))
+      if (edit.insert !== '') ops.push(...doc.insert(edit.pos, edit.insert))
+    } finally {
+      writing = false
+    }
+    return ops
+  }
+
+  const stop = doc.onChange((change) => {
+    if (writing) return
+    // Built from `shown`, not from the textarea: whatever happens, the textarea ends up showing the document.
+    const { start, end } = host.read()
+    const at = codePointToUtf16(shown, change.pos)
+    const removed = change.kind === 'del' ? unitsAt(shown, at) : 0
+    const inserted = change.kind === 'ins' ? change.text : ''
+    shown = shown.slice(0, at) + inserted + shown.slice(at + removed)
+    // A selection does not grow by text inserted at its edges. A caret stays before it.
+    const startStick = start === end ? -1 : 1
+    host.write(shown, mapOffset(start, at, removed, inserted.length, startStick), mapOffset(end, at, removed, inserted.length, -1))
+  })
+
+  return { input, destroy: stop }
+}

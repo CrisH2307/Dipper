@@ -151,6 +151,92 @@ So the node width is a constructor option, and the fuzzer, the property tests an
 - No rebalancing. A document whose runs are split by many scattered deletes keeps its half-empty leaves.
 - Ops on the wire are still one per character.
 
+## M5: Relay and sync
+
+The server lives in `packages/server`: `relay.ts` holds the rules and never sees a socket, `server.ts` binds it to WebSockets, `store/` holds the op log. The client side is `packages/client/src/sync.ts`. The message shapes are in `packages/core/src/protocol.ts`.
+
+**Why a relay and not peer to peer.** A browser cannot accept connections, so peer to peer means WebRTC, which still needs a server to introduce the peers. It also leaves nobody holding the document when every tab is closed. A relay gives one address, one place to persist, and one hop between any two clients. The cost is a server in the path. The CRDT does not depend on it: two replicas still merge with `mergeFrom` and no server, so the choice can be revisited without touching the core.
+
+**Why the relay keeps no CRDT state.** The relay never builds the document. It checks each op, appends it to the log and sends it on. Convergence stays a property of the core library, which the M2 fuzzer checks, and a relay bug cannot reorder text because the relay has no say in order. Memory per open document is one boolean per logged op plus the log entries. The alternative, a `Doc` on the server, would allow snapshots and stricter validation, at the price of doing every integration twice and of a second place where the ordering code must be right. Snapshots are M6 and can be built by a worker that reads the log.
+
+**Why one handshake for first load and reconnect.** The client says `hello` with its version vector, the relay answers `welcome` with exactly the ops the client lacks, in log order, and with its own vector, and the client then sends what the relay lacks. A new client is the case where the vector is empty. A client that was offline for a week is the same case with a larger vector. One path means the reconnect code is exercised on every page load instead of only on bad days. The shape follows the Yjs sync steps as recorded in `docs/research/system-design.md` (source 9 there).
+
+**Why version vectors.** Each agent numbers its own ops 0, 1, 2 and so on, so "everything I have from ann" is one number. A vector has one entry per agent that ever edited, which is small next to the document. The alternatives are worse here: sending the full set of op IDs grows with the document, and a single server position ("I have log entries below 120") cannot describe ops the client made offline, which the relay has never seen. The vector works in both directions.
+
+**Why the algorithm tag.** RGA and FugueMax order the same ops differently, so two replicas on different orderings diverge silently. Every message carries `algorithm`, the log header stores it, and the relay refuses a `hello` or an `ops` message whose tag differs from the document's with `algorithm-mismatch`. The first batch logged for a document fixes its algorithm. An empty document pins nothing: its log file is only created with the first batch, so opening a document to look at it leaves no trace.
+
+**Why the causal check on append.** An op is logged only if it is the next seq of its agent and every op it names (parents, origins, delete target) is already in the log. The log is therefore always in causal order, front to back. Any prefix of it is a valid history, a `welcome` can be applied in order with nothing buffered, and one client cannot plant an op that waits forever for a parent in every other client's buffer. The relay also requires origins and delete targets to name inserts. A replica throws on an op that anchors to a delete, so one such op in the log would break every client that loads the document. That check costs the boolean per op mentioned above and is answered with `bad-message`.
+
+**What the relay does not check.** It cannot tell whether the origins of an insert are consistent with each other, because that needs the item order, which is CRDT state. It does not compare a duplicate against the logged op, so an agent that sends two different ops under one ID gets the first one kept and the second one acked. Both need a trusted client today. Both are listed under limits below.
+
+**Why at-least-once delivery plus idempotent apply.** Exactly-once delivery needs the sender and the receiver to agree on what arrived, and a connection can drop between the write and the ack. So the client resends anything not acked, and both sides make a repeat harmless: the relay recognises a logged ID, ignores the op and still acks it, and `Doc.apply` ignores an op it already has. The ack is the relay's next seq for each agent in the batch, so a lost ack is repaired by the next ack or the next `welcome`. The pair gives exactly-once effect with no delivery bookkeeping beyond the vector.
+
+**Gaps and errors.** If a batch skips ahead, the relay logs, acks and fans out the ops before the gap, drops the rest and answers `gap`. Every error is followed by a close, and the client reconnects and runs the handshake, which resends from the relay's vector. That gives one recovery path for every fault. The alternative, repairing in place with a resend request, is a second protocol that would run rarely and be tested less.
+
+**Why JSON on the wire and JSON Lines on disk.** JSON is readable in the browser's network tab and in `cat`, needs no schema tooling, and the same `decode` validates both directions. One op is 171 to 270 bytes of JSON for agent names of 3 to 36 characters (measured with `JSON.stringify` on real ops). A binary format that packs a typed run into one record would be smaller and is the first thing to change at scale. How much smaller was not measured. JSON Lines makes an append one write, makes the log a file that standard tools can read, and makes a torn write detectable: it is the bytes after the last newline.
+
+**The op log file.** One file per document, `<dataDir>/<doc>.jsonl`. The first line is a header with the format name, format version, document name and algorithm. Each further line is `{"seq":n,"op":{...}}`. On open, bytes after the last newline are cut off: that is a write that did not finish, and it was never acked. A complete line that does not parse, a seq out of step, or a header that does not match stops the open with an error and leaves the file as found, because that is damage, not a crash, and guessing would lose acked ops quietly. Document names are checked against the protocol's pattern again in the store, so no name can reach outside the data directory even if a caller forgets the check.
+
+**Durability: fsync before the ack.** Each batch is one write and one `fsync`, and the ack is sent after both. An acked op survives a power cut, which is the promise the client relies on when it drops the op from its pending count. The alternative is to ack after the write and sync on a timer, the way Figma writes its journal asynchronously (research notes, source 2): cheaper per batch, at the risk of losing the last moments of acked ops. Clients keep their ops and resend whatever the relay's vector lacks, so that loss would heal as long as the client still has its state. The strict choice is kept because it keeps the meaning of an ack simple: acked means on disk. Honest limit: no test can cut the power, so the tests prove the torn tail recovery and nothing about `fsync` itself. Removing the `fsync` call does not fail any test. Its cost per batch was not measured.
+
+**Why the store interface is synchronous.** `append` returns when the batch is durable, so the relay handles one message from start to finish with nothing interleaved: no queue per document, no ack that can overtake its write. The price is that a slow disk stalls every document on the process for the length of one `fsync`. With a real database the interface becomes async and the relay needs a queue per document. The interface (`append`, `readFrom`, `size`, `close`) is small so that the swap stays local, and the memory and file stores pass the same contract tests.
+
+**The server sequence number, and what it is not used for.** Every logged op gets the next number in its document, starting at 0. It names a position in the log: M6 snapshots will say "covers entries below n" and a load will be snapshot plus tail, as in Figma's journal (research notes, source 2). It is never sent to clients and never used to order text. Merge order comes only from the op IDs and origins, so two relays that logged the same ops in different orders would still serve documents that converge.
+
+**`agent-in-use`.** An agent name is a replica ID, and two live replicas with one ID would both issue seq 7 for different ops. That cannot be repaired afterwards, so the relay refuses a second connection for an agent that is connected to the same document. One nuance: if the first connection is already closing, the new one takes over. Without that, a client that went offline and online again was refused in 3 of 3 runs of a test, because its new `hello` arrived before the relay had processed the close of the old socket. The client treats `agent-in-use` as final and stops retrying, since retrying a real duplicate would never succeed.
+
+**Frame size and batches.** The server sets `maxPayload` to 1 MiB. The default of the `ws` package is 100 MiB, and with no authentication a single frame should not be able to hold that much memory. The client sends at most 500 ops per message, which is 85 to 135 KB at the measured op sizes, so a long offline backlog cannot hit the limit. The `welcome` is still one frame of any size, which is a limit for large documents.
+
+**Shutdown.** `close()` sends every client a close frame with code 1001, cuts off those that have not answered after one second, then closes the logs. A client treats 1001 like any drop and retries with backoff (250 ms doubling to 5 s). `main.ts` calls it on SIGINT and SIGTERM. Measured by hand: the process exited with code 0 in 6 to 10 ms after SIGTERM, with and without a connected client.
+
+**How it is tested.** The relay rules run against a fake connection, including two property tests that send shuffled, repeated and damaged batches and then check that a handshake completes the log. The sync client runs against a fake socket and injected timers. The integration tests use real WebSockets on an OS-assigned port and wait on conditions, never on fixed sleeps. A simulated network (`sync-fuzz.test.ts`) wires three real sync clients to the real relay in memory and lets a seeded generator choose every delivery, drop, offline spell, relay restart and lost log over 300 seeds, then requires all replicas and a replay of the relay's log to match. It assumes the relay hears of a closed socket before that client's next `hello`.
+
+**Out of scope, and what changes at scale.**
+
+- Authentication and authorisation. Anyone who can reach the port can read and write any document under any agent name. The default bind is 127.0.0.1 for that reason. There is also no `Origin` check, so a web page open on the same machine can connect. A real deployment authenticates the WebSocket upgrade, ties the agent name to the session and checks an allowlist of origins.
+- Dead connections. There is no heartbeat. A client that vanishes without a close frame keeps its agent name locked until TCP gives up, and that client is refused if it returns first. Ping and pong with a timeout fixes it, and M6 presence needs the same heartbeat.
+- Back pressure. A slow client's frames queue in memory without bound. At scale: watch the buffered amount per socket and drop a client that falls too far behind, since the handshake brings it back.
+- More than one server. A document must have one writer for its log. At scale: route by a hash of the document name so one process owns it, with a lease so two owners cannot both append (research notes, scaling row). Two processes on one data directory are not guarded against today.
+- Log truncation. The log only grows, and a first load replays all of it. M6 adds snapshots stamped with the server sequence number so a load is snapshot plus tail.
+- Protocol versions. A message with another `v` is refused. There is no negotiation.
+- Retry backoff resets at every `welcome`, so a fault that repeats after each handshake retries at the base delay.
+
+## M5: Editor and demo pages
+
+The client lives in `packages/client`. `binding.ts` links a CodeMirror state to a `Doc`, `sync.ts` talks to the relay, and three plain HTML pages (`index.html`, `compare.html`, `lab.html`) are served by one Vite project.
+
+**Why CodeMirror 6 with a textarea fallback.** CodeMirror gives exact change ranges for every local edit, so nothing has to be guessed. The textarea version (`?editor=textarea`) exists to show the CRDT does not depend on any editor library: it only sees the old text and the new text, and finds the edit by cutting the common prefix and suffix, using the caret position to pick between equal candidates.
+
+**Why the binding is pure functions over `@codemirror/state`.** The binding never touches the DOM. It needs a host with two methods, `state()` and `dispatch()`, so it runs and is tested in Node. Only the thin `editor-cm.ts` needs a browser, and that is the part that is not covered by tests.
+
+**Code points, not UTF-16 units.** The CRDT has one item per code point. JavaScript strings and CodeMirror offsets count UTF-16 units, where an emoji is two units. All conversion sits in `text/codepoints.ts`. An edit that would cut a surrogate pair in half is widened to cover the whole pair, and a lone surrogate is replaced with U+FFFD, as `String.prototype.toWellFormed` does. A lone surrogate must never become an item: two halves inserted by different replicas could end up side by side and read as one character, and then item counts and code point counts would disagree.
+
+**Local changes are applied from the last range to the first.** A transaction can hold several ranges. Applying them back to front means an earlier range's positions are still valid when its turn comes.
+
+**Echo suppression.** A remote op becomes a CodeMirror transaction tagged with the `fromDoc` annotation, and a local edit sets a `writing` flag while it calls into the `Doc`. Either mark stops the change from being sent back where it came from. Without this every edit would loop.
+
+**One transaction per remote op.** Simple, and the editor text equals `doc.text()` after every step, which is the invariant the tests assert. The cost is an O(document) scan per remote op to turn a code point index into a UTF-16 offset. Fine for a demo, a known limit for long documents.
+
+**Where the caret goes.** The selection is left to CodeMirror, which maps it through each change. A caret keeps the character on its left, so a remote insert exactly at the caret lands after it.
+
+**A fresh replica ID on every page load.** 48 random bits. Two tabs sharing one ID would both number their ops from 0, and one ID would then name two different ops, which breaks every guarantee the CRDT gives. A stored ID cannot be trusted to be unique per tab, so none is stored. The cost: the version vector gains one entry per page load.
+
+**Bad URL parameters are reported, not defaulted.** `?doc=`, `?algorithm=`, `?relay=` and `?editor=` are validated. Opening the wrong document or the wrong ordering silently is worse than an error message.
+
+**The pending count is read after the edit.** The page shows how many local ops the relay has not acked. It asks the sync client after each change instead of counting events itself, so the number cannot drift.
+
+**The compare and lab pages need no relay.** `compare.html` replays the scripted interleaving cases under RGA and FugueMax side by side. `lab.html` runs a fuzz seed in the browser and steps through it. Both use `replay` from core, which lives next to `check` so the browser and the fuzzer run the same code. Frames are computed up front, so stepping back is an array lookup. The lab does not run the FugueMax tree oracle: that stays in `npm run fuzz`.
+
+**Why plain HTML pages and no framework.** Three small pages with a few buttons. A framework would add a dependency to defend and nothing to show. A test checks that every element ID a page script asks for exists in its HTML file.
+
+**`npm run dev`.** `scripts/dev.mjs` starts the relay and Vite as plain node child processes, prefixes their output, and stops both when either exits (SIGTERM, then SIGKILL after 3 s). No extra dependency for process management.
+
+Known limits:
+
+- The DOM glue and the CSS are not covered by tests. Everything below them is.
+- No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own.
+- Remote cursors arrive in M6.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

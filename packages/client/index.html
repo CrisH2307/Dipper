@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dipper: editor</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="./">Dipper</a>
+      <nav aria-label="Pages">
+        <a href="./" aria-current="page">Editor</a>
+        <a href="./compare.html">RGA and FugueMax</a>
+        <a href="./lab.html">Fault lab</a>
+      </nav>
+    </header>
+    <main class="page stack">
+      <div>
+        <h1>Editor</h1>
+        <p class="lede">
+          A shared document on a text CRDT written from scratch. Every tab is a replica: it applies your edits at once
+          and merges everyone else's as they arrive. The relay only stores and forwards.
+        </p>
+      </div>
+      <div id="problems" class="notice" role="alert" hidden></div>
+      <div id="app" class="stack" hidden>
+        <div class="row" aria-label="Connection">
+          <span id="status" class="pill" role="status" data-status="idle">Not connected</span>
+          <span id="pending" class="muted" role="status"></span>
+          <span class="spacer"></span>
+          <button id="offline" type="button" aria-pressed="false">Go offline</button>
+        </div>
+        <p id="notice" class="notice" role="alert" hidden></p>
+        <div id="editor" class="editor"></div>
+        <dl class="facts panel">
+          <dt>Document</dt>
+          <dd id="fact-doc"></dd>
+          <dt>Ordering</dt>
+          <dd id="fact-ordering"></dd>
+          <dt>Replica ID</dt>
+          <dd id="fact-replica"></dd>
+          <dt>Relay</dt>
+          <dd id="fact-relay"></dd>
+          <dt>Editor</dt>
+          <dd id="fact-editor"></dd>
+        </dl>
+        <p class="muted">
+          <a id="second-tab" href="./" target="_blank" rel="noopener">Open this document in a second tab</a> and type in
+          both. Press "Go offline" in one, edit in both, then go back online: both end with the same text.
+          <a id="other-editor" href="./"></a>
+        </p>
+      </div>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

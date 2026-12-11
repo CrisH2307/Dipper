@@ -1,0 +1,128 @@
+import { assertOpShape } from './doc.ts'
+import { isValidAgent } from './id.ts'
+import type { Op, Version } from './types.ts'
+
+/**
+ * Wire protocol between a client and the relay. Messages are JSON text
+ * frames. Every message carries the protocol version and the ordering
+ * algorithm, because replicas that order differently would diverge silently.
+ *
+ * Handshake, the same for first load and reconnect:
+ *   1. client -> hello    its version vector
+ *   2. relay  -> welcome  the ops the client lacks, and the relay's vector
+ *   3. client -> ops      the ops the relay lacks
+ * After that both sides send `ops` as edits happen. The relay answers a
+ * client's `ops` with `ack` once they are in its log.
+ */
+export const PROTOCOL_VERSION = 1
+
+export type ErrorCode =
+  | 'bad-message' // not JSON, or the wrong shape
+  | 'unsupported-version' // protocol version differs
+  | 'algorithm-mismatch' // the document uses another ordering
+  | 'agent-in-use' // another connection already edits as this agent
+  | 'not-ready' // ops sent before the handshake finished
+  | 'gap' // ops whose earlier ops or parents the relay never received
+
+interface Envelope {
+  readonly v: number
+  readonly algorithm: string
+}
+
+export interface HelloMessage extends Envelope {
+  readonly t: 'hello'
+  readonly doc: string
+  readonly agent: string
+  /** What the client already has. */
+  readonly version: Version
+}
+
+export interface WelcomeMessage extends Envelope {
+  readonly t: 'welcome'
+  readonly doc: string
+  /** What the relay has, so the client can send the rest. */
+  readonly version: Version
+  /** Everything the client lacks, in a causal order. */
+  readonly ops: readonly Op[]
+}
+
+export interface OpsMessage extends Envelope {
+  readonly t: 'ops'
+  readonly ops: readonly Op[]
+}
+
+export interface AckMessage extends Envelope {
+  readonly t: 'ack'
+  /** For each agent in the acknowledged batch: every seq below this is in the log. */
+  readonly version: Version
+}
+
+export interface ErrorMessage extends Envelope {
+  readonly t: 'error'
+  readonly code: ErrorCode
+  readonly message: string
+}
+
+export type ClientMessage = HelloMessage | OpsMessage
+export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage
+export type Message = ClientMessage | ServerMessage
+
+/** Thrown by `decode`. `code` is what the relay reports back before closing. */
+export class ProtocolError extends Error {
+  readonly code: ErrorCode
+  constructor(code: ErrorCode, message: string) {
+    super(message)
+    this.name = 'ProtocolError'
+    this.code = code
+  }
+}
+
+export const isValidDocName = (name: unknown): name is string => typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)
+
+const isVersion = (v: unknown): v is Version =>
+  typeof v === 'object' &&
+  v !== null &&
+  !Array.isArray(v) &&
+  Object.entries(v).every(([agent, seq]) => isValidAgent(agent) && Number.isInteger(seq) && (seq as number) >= 0)
+
+const isOps = (v: unknown): v is Op[] => {
+  if (!Array.isArray(v)) return false
+  try {
+    for (const op of v) assertOpShape(op)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const encode = (message: Message): string => JSON.stringify(message)
+
+/**
+ * Parse and check one frame. Nothing from the network is trusted: a message
+ * that passes here is safe to hand to the rest of the code.
+ */
+export const decode = (raw: string): Message => {
+  let m: Record<string, unknown>
+  try {
+    m = JSON.parse(raw) as Record<string, unknown>
+  } catch {
+    throw new ProtocolError('bad-message', 'not JSON')
+  }
+  if (typeof m !== 'object' || m === null || Array.isArray(m)) throw new ProtocolError('bad-message', 'not an object')
+  if (m.v !== PROTOCOL_VERSION) throw new ProtocolError('unsupported-version', `expected protocol version ${PROTOCOL_VERSION}`)
+  if (typeof m.algorithm !== 'string' || m.algorithm === '') throw new ProtocolError('bad-message', 'missing algorithm')
+  const ok =
+    m.t === 'hello'
+      ? isValidDocName(m.doc) && isValidAgent(m.agent) && isVersion(m.version)
+      : m.t === 'welcome'
+        ? isValidDocName(m.doc) && isVersion(m.version) && isOps(m.ops)
+        : m.t === 'ops'
+          ? isOps(m.ops)
+          : m.t === 'ack'
+            ? isVersion(m.version)
+            : m.t === 'error'
+              ? typeof m.code === 'string' && typeof m.message === 'string'
+              : false
+  if (!ok) throw new ProtocolError('bad-message', `malformed ${typeof m.t === 'string' ? m.t : 'message'}`)
+  return m as unknown as Message
+}

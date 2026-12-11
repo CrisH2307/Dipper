@@ -1,0 +1,192 @@
+import { appendFileSync, closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { assertOpShape, isValidDocName } from '@dipper/core'
+import type { Op } from '@dipper/core'
+import type { LogEntry, OpLogStore, OpLogStores } from './types.ts'
+
+const FORMAT = 'dipper-oplog'
+const FORMAT_VERSION = 1
+const NEWLINE = 0x0a
+
+/**
+ * One JSON Lines file per document: `<dataDir>/<docName>.jsonl`.
+ *
+ *   line 1      {"format":"dipper-oplog","version":1,"doc":"notes","algorithm":"fuguemax"}
+ *   line 2...   {"seq":0,"op":{...}}
+ *
+ * A batch is one write followed by fsync, so `append` returns only when the
+ * ops are on disk. A crash in the middle of a write leaves a prefix of the
+ * batch: whole lines, then at most one cut line with no newline after it.
+ * Opening the file drops that cut line. Any prefix of a batch is a valid log,
+ * and none of it was acknowledged, so nothing is lost that was promised.
+ */
+export class FileStores implements OpLogStores {
+  readonly dir: string
+  private readonly opened = new Set<string>()
+
+  constructor(dataDir: string) {
+    this.dir = resolve(dataDir)
+    mkdirSync(this.dir, { recursive: true })
+  }
+
+  open(docName: string, algorithm: string): OpLogStore {
+    const path = this.pathOf(docName)
+    if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
+    const store = new FileStore(path, docName, algorithm, () => this.opened.delete(docName))
+    this.opened.add(docName)
+    return store
+  }
+
+  private pathOf(docName: string): string {
+    // Names reach here already checked by the protocol. Checked again because a
+    // file path is the wrong place to trust a caller.
+    if (!isValidDocName(docName)) throw new Error(`invalid document name ${JSON.stringify(docName)}`)
+    const path = join(this.dir, `${docName}.jsonl`)
+    if (dirname(path) !== this.dir) throw new Error(`document name ${JSON.stringify(docName)} leaves the data directory`)
+    return path
+  }
+}
+
+class FileStore implements OpLogStore {
+  readonly docName: string
+  readonly algorithm: string
+  private readonly path: string
+  private readonly entries: LogEntry[] = []
+  private readonly onClose: () => void
+  /** False until the header line is on disk. It is written with the first batch. */
+  private hasHeader = false
+  private fd: number | null = null
+  private closed = false
+
+  constructor(path: string, docName: string, algorithm: string, onClose: () => void) {
+    this.path = path
+    this.docName = docName
+    this.onClose = onClose
+    this.algorithm = this.load() ?? algorithm
+  }
+
+  get size(): number {
+    return this.entries.length
+  }
+
+  append(ops: readonly Op[]): number[] {
+    this.assertOpen()
+    if (ops.length === 0) return []
+    const first = this.entries.length
+    let data = this.hasHeader ? '' : `${JSON.stringify({ format: FORMAT, version: FORMAT_VERSION, doc: this.docName, algorithm: this.algorithm })}\n`
+    for (const [i, op] of ops.entries()) data += `${JSON.stringify({ seq: first + i, op })}\n`
+    try {
+      this.fd ??= openSync(this.path, 'a')
+      appendFileSync(this.fd, data)
+      fsyncSync(this.fd)
+      if (!this.hasHeader) syncDir(dirname(this.path))
+    } catch (e) {
+      // The file may now hold part of the batch. Memory no longer matches it,
+      // so this store is finished: reopening reads the file again.
+      this.close()
+      throw e
+    }
+    this.hasHeader = true
+    ops.forEach((op, i) => this.entries.push({ seq: first + i, op }))
+    return ops.map((_, i) => first + i)
+  }
+
+  readFrom(seq: number): readonly LogEntry[] {
+    this.assertOpen()
+    if (!Number.isInteger(seq) || seq < 0) throw new RangeError(`invalid sequence number ${seq}`)
+    return this.entries.slice(seq)
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    if (this.fd !== null) closeSync(this.fd)
+    this.fd = null
+    this.onClose()
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new Error(`log ${this.docName} is closed`)
+  }
+
+  /** Read the file into memory. Returns the algorithm in its header, or null for a new log. */
+  private load(): string | null {
+    let bytes: Buffer
+    try {
+      bytes = readFileSync(this.path)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw e
+    }
+    const end = bytes.lastIndexOf(NEWLINE) + 1
+    // No complete line: the first write never finished, so nothing was logged.
+    if (end === 0) {
+      if (bytes.length > 0) truncate(this.path, 0)
+      return null
+    }
+
+    const fail = (line: number, why: string): never => {
+      throw new Error(`corrupt log ${this.path}: line ${line}: ${why}`)
+    }
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, end))
+    } catch {
+      throw new Error(`corrupt log ${this.path}: not UTF-8`)
+    }
+    const lines = text.slice(0, -1).split('\n')
+
+    const header = parseObject(lines[0] ?? '')
+    if (header === null) return fail(1, 'the header is not a JSON object')
+    if (header.format !== FORMAT || header.version !== FORMAT_VERSION) return fail(1, `expected format ${FORMAT} version ${FORMAT_VERSION}`)
+    // Also catches two names that differ only by case on a file system that folds case.
+    if (header.doc !== this.docName) return fail(1, `this is the log of ${JSON.stringify(header.doc)}, not of ${JSON.stringify(this.docName)}`)
+    if (typeof header.algorithm !== 'string' || header.algorithm === '') return fail(1, 'the header names no algorithm')
+
+    for (let i = 1; i < lines.length; i++) {
+      const entry = parseObject(lines[i] ?? '')
+      if (entry === null) return fail(i + 1, 'not a JSON object')
+      if (entry.seq !== i - 1) return fail(i + 1, `expected sequence number ${i - 1}`)
+      try {
+        assertOpShape(entry.op)
+      } catch {
+        return fail(i + 1, 'malformed op')
+      }
+      this.entries.push({ seq: i - 1, op: entry.op })
+    }
+    // Cut the torn tail only now: a file that failed a check above is left as found.
+    if (end < bytes.length) truncate(this.path, end)
+    this.hasHeader = true
+    return header.algorithm
+  }
+}
+
+const parseObject = (line: string): Record<string, unknown> | null => {
+  try {
+    const value: unknown = JSON.parse(line)
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+const truncate = (path: string, length: number): void => {
+  const fd = openSync(path, 'r+')
+  try {
+    ftruncateSync(fd, length)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Make a new file's directory entry durable. Windows cannot open a directory for this. */
+const syncDir = (dir: string): void => {
+  if (process.platform === 'win32') return
+  const fd = openSync(dir, 'r')
+  try {
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}

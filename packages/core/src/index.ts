@@ -1,7 +1,7 @@
 export type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
-export { idEquals, idKey } from './id.ts'
+export { idEquals, idKey, isValidAgent, nextSeq } from './id.ts'
 export { Doc, assertOpShape, sameIds } from './doc.ts'
-export type { DocOptions } from './doc.ts'
+export type { ChangeListener, DocOptions, TextChange } from './doc.ts'
 export type { ItemStore } from './store/types.ts'
 export { LinearStore } from './store/linear.ts'
 export { TreeStore } from './store/tree.ts'
@@ -14,5 +14,19 @@ export { SimNetwork } from './sim/network.ts'
 export type { SimEvent, SimOptions } from './sim/network.ts'
 export { check, generate, shrink } from './sim/fuzz.ts'
 export type { CheckOptions, FuzzConfig, FuzzRun, Verdict } from './sim/fuzz.ts'
+export { replay } from './sim/replay.ts'
+export type { Replay, ReplayFrame } from './sim/replay.ts'
 export { playScenario, scenarioText, scenarios } from './scenarios.ts'
 export type { Scenario, ScenarioEdit } from './scenarios.ts'
+export { PROTOCOL_VERSION, ProtocolError, decode, encode, isValidDocName } from './protocol.ts'
+export type {
+  AckMessage,
+  ClientMessage,
+  ErrorCode,
+  ErrorMessage,
+  HelloMessage,
+  Message,
+  OpsMessage,
+  ServerMessage,
+  WelcomeMessage,
+} from './protocol.ts'

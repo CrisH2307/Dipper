@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest'
+import { Doc, isValidAgent } from '@dipper/core'
+import { newReplicaId, readConfig } from '../src/config.ts'
+
+const page = { protocol: 'http:', hostname: 'localhost' }
+
+describe('page config', () => {
+  it('defaults to the demo document, FugueMax, CodeMirror and the relay on the page host', () => {
+    const result = readConfig('', page)
+    expect(result).toMatchObject({
+      ok: true,
+      config: { docName: 'demo', relayUrl: 'ws://localhost:8787', editor: 'codemirror', ordering: { id: 'fuguemax' } },
+    })
+    // The default must be the library default, or the page and a bare `new Doc` would disagree.
+    expect(result.ok && result.config.ordering.id).toBe(new Doc('ann').algorithm)
+  })
+
+  it('reads every parameter', () => {
+    expect(readConfig('?doc=notes_1&algorithm=rga&relay=wss://relay.example:9000/x&editor=textarea', page)).toMatchObject({
+      ok: true,
+      config: { docName: 'notes_1', relayUrl: 'wss://relay.example:9000/x', editor: 'textarea', ordering: { id: 'rga', label: 'RGA' } },
+    })
+  })
+
+  it('builds the default relay address from the page', () => {
+    expect(readConfig('', { protocol: 'http:', hostname: '192.168.1.20' })).toMatchObject({ config: { relayUrl: 'ws://192.168.1.20:8787' } })
+    expect(readConfig('', { protocol: 'https:', hostname: 'dipper.example' })).toMatchObject({ config: { relayUrl: 'wss://dipper.example:8787' } })
+    expect(readConfig('', { protocol: 'http:', hostname: '[::1]' })).toMatchObject({ config: { relayUrl: 'ws://[::1]:8787' } })
+    expect(readConfig('', { protocol: 'file:', hostname: '' })).toMatchObject({ config: { relayUrl: 'ws://localhost:8787' } })
+  })
+
+  it('reports a bad value instead of falling back to the default', () => {
+    const bad = (search: string): readonly string[] => {
+      const result = readConfig(search, page)
+      return result.ok ? [] : result.problems
+    }
+    expect(bad('?doc=has space')).toHaveLength(1)
+    expect(bad('?doc=')).toHaveLength(1)
+    expect(bad(`?doc=${'x'.repeat(65)}`)).toHaveLength(1)
+    expect(bad('?algorithm=yata')[0]).toContain('"fuguemax" or "rga"')
+    expect(bad('?algorithm=RGA')).toHaveLength(1)
+    expect(bad('?editor=monaco')).toHaveLength(1)
+    expect(bad('?relay=http://localhost:8787')).toHaveLength(1)
+    expect(bad('?relay=localhost')).toHaveLength(1)
+    expect(bad('?doc=a/b&algorithm=x&editor=y&relay=z')).toHaveLength(4)
+  })
+})
+
+describe('replica ID', () => {
+  it('is 12 hex digits and a valid agent', () => {
+    const id = newReplicaId()
+    expect(id).toMatch(/^[0-9a-f]{12}$/)
+    expect(isValidAgent(id)).toBe(true)
+    expect(() => new Doc(id)).not.toThrow()
+  })
+
+  it('is built from the random bytes it is given', () => {
+    expect(newReplicaId((bytes) => bytes.set([0, 1, 0xab, 0xff, 16, 9]))).toBe('0001abff1009')
+  })
+
+  it('differs on every call', () => {
+    expect(new Set(Array.from({ length: 1000 }, () => newReplicaId())).size).toBe(1000)
+  })
+})

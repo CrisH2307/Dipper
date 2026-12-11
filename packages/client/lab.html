@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dipper: fault lab</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="./">Dipper</a>
+      <nav aria-label="Pages">
+        <a href="./">Editor</a>
+        <a href="./compare.html">RGA and FugueMax</a>
+        <a href="./lab.html" aria-current="page">Fault lab</a>
+      </nav>
+    </header>
+    <main class="page stack">
+      <div>
+        <h1>Fault lab</h1>
+        <p class="lede">
+          One run of the convergence fuzzer, replayed step by step. A seed fixes everything: how many replicas, who
+          types what, which message arrives when, which copies arrive twice, which links are cut and healed. This page
+          builds the run with the generator the fuzzer uses, in your browser, with no server.
+        </p>
+      </div>
+      <form id="load" class="row">
+        <label>Seed <input id="seed" type="text" inputmode="numeric" autocomplete="off" value="42" /></label>
+        <label>Ordering <select id="ordering"></select></label>
+        <button type="submit" class="primary">Load run</button>
+        <span id="summary" class="muted" role="status"></span>
+      </form>
+      <p id="seed-problem" class="notice" role="alert" hidden></p>
+      <div class="row">
+        <button id="first" type="button">Start</button>
+        <button id="back" type="button">Back</button>
+        <button id="play" type="button">Play</button>
+        <button id="next" type="button">Next</button>
+        <button id="last" type="button">End</button>
+        <input id="slider" type="range" min="0" value="0" step="1" aria-label="Step" />
+        <span id="position" class="muted"></span>
+      </div>
+      <div class="panel" aria-live="polite">
+        <p id="event" class="event"></p>
+        <p id="outcome"></p>
+        <p id="verdict" class="verdict" hidden></p>
+      </div>
+      <section>
+        <h2>Replicas</h2>
+        <div id="replicas" class="cards"></div>
+      </section>
+      <section>
+        <h2>Links</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Link</th>
+                <th scope="col">State</th>
+                <th scope="col">Queued, first to second</th>
+                <th scope="col">Queued, second to first</th>
+              </tr>
+            </thead>
+            <tbody id="links"></tbody>
+          </table>
+        </div>
+        <p class="muted">
+          A queued message reads <code>ann:3 +"a"</code> (op 3 of ann inserts a) or <code>bob:2 del ann:3</code> (op 2
+          of bob deletes that character). The outlined one is what the next step delivers.
+        </p>
+      </section>
+      <p class="muted">
+        The same run in a terminal: <code id="command"></code>. Left and right arrow keys step, space plays and pauses.
+        The page checks what the fuzzer checks for any ordering: equal text, equal item order, empty buffers. The
+        comparison of FugueMax against its tree form runs only in the terminal fuzzer.
+      </p>
+    </main>
+    <script type="module" src="./src/pages/lab.ts"></script>
+  </body>
+</html>

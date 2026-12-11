@@ -77,3 +77,30 @@ Not proven, not done:
 - The benchmark is one machine and one Node version. Neither trace has concurrent inserts at one position, so the cost of the ordering under heavy concurrency is not measured. The published timings of other libraries in `docs/BENCHMARKS.md` are their authors' numbers on other machines.
 
 Next: M5, relay server and browser editor.
+
+## M5: Relay and editor
+
+Done:
+
+- Wire protocol in core (`protocol.ts`): `hello`, `welcome`, `ops`, `ack`, `error`, each validated by `decode`. Every message carries the protocol version and the ordering name.
+- Relay in `packages/server`: one room per document, causal check on append, fan out to the other connections, op log as JSON Lines with an fsync before each ack. The rules (`relay.ts`) never see a socket and are tested without one.
+- Sync client in `packages/client/src/sync.ts`: the same handshake for first load and for reconnect, batching per microtask, retry with backoff, an offline switch.
+- Editor page with CodeMirror 6 and a textarea fallback, a status line, a pending count and an offline switch. Compare page (RGA next to FugueMax on the scripted cases) and lab page (step through a fuzz seed).
+- `Doc.onChange` reports each applied op as a text change, which is what the editor binding consumes.
+- `npm run dev` starts the relay on port 8787 and the pages on port 5173.
+- New dependencies, waiting for a yes: `ws` (the relay's WebSocket server) and `vite` (dev server and bundler). CodeMirror 6 was approved before.
+- Fixes found while building this, each with a test: change listeners now run after the op is counted in the version, version vectors accept any agent name (including names like `constructor`), and an insert op must carry exactly one code point.
+
+Checked:
+
+- 392 tests pass, including the relay against real WebSocket connections, a sync fuzz test on a simulated network, and the editor binding in Node.
+- `npm run fuzz`: 10,000 seeds per ordering still pass.
+- By hand from Node against a running `npm run dev`: two sync clients converged, one went offline, both edited, both converged after reconnect, and a third client that joined later loaded the same text. The three pages were served.
+
+Not proven, not done:
+
+- Nothing was opened in a real browser. The CodeMirror view glue, the CSS and the two tab demo are untested by a person or a browser.
+- No auth, no Origin check, no heartbeat (a dead connection keeps its agent name until the socket closes), no back pressure, and the `welcome` is one frame.
+- The op log only grows. Snapshots arrive in M6.
+
+Next: M6, offline queue, snapshots and presence.

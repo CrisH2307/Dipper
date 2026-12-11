@@ -1,0 +1,287 @@
+import { PROTOCOL_VERSION, ProtocolError, decode, encode, nextSeq } from '@dipper/core'
+import type { ErrorCode, HelloMessage, Id, Message, Op, OpsMessage, ServerMessage, Version } from '@dipper/core'
+import type { OpLogStore, OpLogStores } from './store/types.ts'
+
+/** One client as the relay sees it. The socket code implements this, tests fake it. */
+export interface Connection {
+  send(data: string): void
+  /** Start closing. The relay sends nothing afterwards. */
+  close(): void
+  /** False as soon as the peer has started to close, even while the socket still exists. */
+  isOpen(): boolean
+}
+
+/** Tag on an error for a frame that could not be read, before any document is known. */
+export const NO_ALGORITHM = 'unknown'
+
+interface Session {
+  readonly conn: Connection
+  /** Set once the handshake is done. */
+  room: Room | null
+  agent: string
+  /** The relay or the peer closed it. Frames that still arrive are dropped. */
+  ended: boolean
+}
+
+/** What the relay holds for one open document. All of it can be rebuilt from the log. */
+interface Room {
+  readonly name: string
+  readonly log: OpLogStore
+  /**
+   * Per agent, one flag per logged op: true for an insert. The length is the
+   * agent's next seq, so this is the version vector plus one bit per op.
+   */
+  readonly logged: Map<string, boolean[]>
+  /** Live connections by agent. At most one per agent. */
+  readonly sessions: Map<string, Session>
+}
+
+type Verdict =
+  | 'new' // next op of its agent, and everything it names is logged
+  | 'duplicate' // already logged
+  | 'gap' // names an op the log does not have yet, or skips a seq
+  | 'invalid' // names an op that can never be what it has to be
+
+/**
+ * The relay: checks messages, appends ops to the log, fans them out.
+ *
+ * It holds no document state and never decides an order. The log stays in a
+ * causal order because an op is appended only after everything it refers to,
+ * so any replica can apply the log front to back. No socket code lives here:
+ * the caller hands in frames with `receive` and reports closed sockets with
+ * `disconnect`.
+ */
+export class Relay {
+  private readonly stores: OpLogStores
+  private readonly sessions = new Map<Connection, Session>()
+  private readonly rooms = new Map<string, Room>()
+
+  constructor(stores: OpLogStores) {
+    this.stores = stores
+  }
+
+  /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
+  receive(conn: Connection, raw: string): void {
+    let session = this.sessions.get(conn)
+    if (session === undefined) {
+      session = { conn, room: null, agent: '', ended: false }
+      this.sessions.set(conn, session)
+    }
+    if (session.ended) return
+
+    let message: Message
+    try {
+      message = decode(raw)
+    } catch (e) {
+      if (!(e instanceof ProtocolError)) throw e
+      this.fail(session, e.code, e.message, session.room?.log.algorithm ?? NO_ALGORITHM)
+      return
+    }
+    const room = session.room
+    if (message.t === 'hello') {
+      if (room !== null) this.fail(session, 'bad-message', 'hello sent twice', room.log.algorithm)
+      else this.onHello(session, message)
+    } else if (message.t !== 'ops') {
+      this.fail(session, 'bad-message', `a client cannot send ${message.t}`, room?.log.algorithm ?? message.algorithm)
+    } else if (room === null) {
+      this.fail(session, 'not-ready', 'the first message must be hello', message.algorithm)
+    } else if (message.algorithm !== room.log.algorithm) {
+      this.fail(session, 'algorithm-mismatch', `document ${room.name} uses ${room.log.algorithm}, not ${message.algorithm}`, room.log.algorithm)
+    } else {
+      this.onOps(session, room, message)
+    }
+  }
+
+  /** The socket of `conn` is gone. Safe to call more than once. */
+  disconnect(conn: Connection): void {
+    const session = this.sessions.get(conn)
+    if (session === undefined) return
+    this.sessions.delete(conn)
+    if (session.ended) return
+    session.ended = true
+    this.leave(session)
+  }
+
+  /** Close every connection and every log. */
+  close(): void {
+    for (const session of this.sessions.values()) {
+      if (session.ended) continue
+      session.ended = true
+      session.conn.close()
+    }
+    this.sessions.clear()
+    for (const room of this.rooms.values()) room.log.close()
+    this.rooms.clear()
+  }
+
+  private onHello(session: Session, hello: HelloMessage): void {
+    const room = this.rooms.get(hello.doc) ?? this.load(hello.doc, hello.algorithm)
+    const algorithm = room.log.algorithm
+    if (algorithm !== hello.algorithm) {
+      this.unloadIfEmpty(room)
+      this.fail(session, 'algorithm-mismatch', `document ${room.name} uses ${algorithm}, not ${hello.algorithm}`, algorithm)
+      return
+    }
+    const holder = room.sessions.get(hello.agent)
+    if (holder !== undefined) {
+      if (holder.conn.isOpen()) {
+        this.fail(session, 'agent-in-use', `agent ${hello.agent} is already connected to ${room.name}`, algorithm)
+        return
+      }
+      // The holder is already closing, so this is its own reconnect. Do not
+      // make a client wait for its old socket to finish dying.
+      holder.ended = true
+      room.sessions.delete(hello.agent)
+    }
+    session.room = room
+    session.agent = hello.agent
+    room.sessions.set(hello.agent, session)
+    const ops = room.log
+      .readFrom(0)
+      .filter((entry) => entry.op.id.seq >= nextSeq(hello.version, entry.op.id.agent))
+      .map((entry) => entry.op)
+    this.send(session, { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops }, algorithm)
+  }
+
+  private onOps(session: Session, room: Room, message: OpsMessage): void {
+    const fresh: Op[] = []
+    const covered = new Set<string>()
+    let stopped: { code: ErrorCode; why: string } | null = null
+    for (const op of message.ops) {
+      const verdict = judge(room.logged, op)
+      if (verdict === 'gap') {
+        stopped = { code: 'gap', why: `op ${op.id.agent}:${op.id.seq} is ahead of the log` }
+        break
+      }
+      if (verdict === 'invalid') {
+        stopped = { code: 'bad-message', why: `op ${op.id.agent}:${op.id.seq} refers to an op that is not an insert` }
+        break
+      }
+      covered.add(op.id.agent)
+      if (verdict === 'duplicate') continue
+      // Counted at once, so later ops in the batch may refer to this one.
+      record(room.logged, op)
+      fresh.push(op)
+    }
+
+    if (fresh.length > 0) {
+      try {
+        room.log.append(fresh)
+      } catch (e) {
+        // `logged` now runs ahead of the log. Drop the room: the next hello
+        // rebuilds it from what the store really holds.
+        this.abandon(room)
+        throw e
+      }
+    }
+    if (covered.size > 0) {
+      const version: Version = Object.fromEntries([...covered].map((agent) => [agent, room.logged.get(agent)?.length ?? 0]))
+      this.send(session, { t: 'ack', version }, room.log.algorithm)
+    }
+    if (fresh.length > 0) {
+      const frame = envelope({ t: 'ops', ops: fresh }, room.log.algorithm)
+      for (const other of [...room.sessions.values()]) {
+        if (other !== session) this.sendFrame(other, frame)
+      }
+    }
+    if (stopped !== null) this.fail(session, stopped.code, stopped.why, room.log.algorithm)
+  }
+
+  /** Open the log of a document and rebuild the room from it. */
+  private load(name: string, algorithm: string): Room {
+    const log = this.stores.open(name, algorithm)
+    const logged = new Map<string, boolean[]>()
+    for (const { seq, op } of log.readFrom(0)) {
+      if (judge(logged, op) !== 'new') {
+        log.close()
+        throw new Error(`log of ${name} is not in causal order at sequence number ${seq}`)
+      }
+      record(logged, op)
+    }
+    const room: Room = { name, log, logged, sessions: new Map() }
+    this.rooms.set(name, room)
+    return room
+  }
+
+  private leave(session: Session): void {
+    const room = session.room
+    if (room === null) return
+    session.room = null
+    if (room.sessions.get(session.agent) === session) room.sessions.delete(session.agent)
+    this.unloadIfEmpty(room)
+  }
+
+  private unloadIfEmpty(room: Room): void {
+    if (room.sessions.size > 0 || this.rooms.get(room.name) !== room) return
+    this.rooms.delete(room.name)
+    room.log.close()
+  }
+
+  private abandon(room: Room): void {
+    this.rooms.delete(room.name)
+    for (const session of [...room.sessions.values()]) {
+      session.room = null
+      this.end(session)
+    }
+    room.sessions.clear()
+    room.log.close()
+  }
+
+  /** Report an error, then close: after any error the only way on is a new handshake. */
+  private fail(session: Session, code: ErrorCode, message: string, algorithm: string): void {
+    this.send(session, { t: 'error', code, message }, algorithm)
+    this.end(session)
+  }
+
+  private end(session: Session): void {
+    if (session.ended) return
+    session.ended = true
+    this.leave(session)
+    session.conn.close()
+  }
+
+  private send(session: Session, body: Body, algorithm: string): void {
+    this.sendFrame(session, envelope(body, algorithm))
+  }
+
+  private sendFrame(session: Session, frame: string): void {
+    if (session.ended) return
+    try {
+      session.conn.send(frame)
+    } catch {
+      // One broken socket must not stop the others from getting their ops.
+      this.end(session)
+    }
+  }
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+type Body = DistributiveOmit<ServerMessage, 'v' | 'algorithm'>
+
+const envelope = (body: Body, algorithm: string): string => encode({ v: PROTOCOL_VERSION, algorithm, ...body } as ServerMessage)
+
+const versionOf = (logged: ReadonlyMap<string, boolean[]>): Version =>
+  Object.fromEntries(Array.from(logged, ([agent, flags]) => [agent, flags.length]))
+
+const record = (logged: Map<string, boolean[]>, op: Op): void => {
+  const flags = logged.get(op.id.agent)
+  if (flags === undefined) logged.set(op.id.agent, [op.kind === 'ins'])
+  else flags.push(op.kind === 'ins')
+}
+
+/** May `op` be appended to a log that holds exactly the ops in `logged`? */
+const judge = (logged: ReadonlyMap<string, boolean[]>, op: Op): Verdict => {
+  const next = logged.get(op.id.agent)?.length ?? 0
+  if (op.id.seq < next) return 'duplicate'
+  if (op.id.seq > next) return 'gap'
+  const has = (id: Id): boolean => id.seq < (logged.get(id.agent)?.length ?? 0)
+  if (!op.parents.every(has)) return 'gap'
+  // Origins and delete targets are characters, so they must name inserts. A
+  // replica throws on anything else, and one such op would break every client.
+  for (const ref of op.kind === 'ins' ? [op.originLeft, op.originRight] : [op.target]) {
+    if (ref === null) continue
+    if (!has(ref)) return 'gap'
+    if (logged.get(ref.agent)?.[ref.seq] !== true) return 'invalid'
+  }
+  return 'new'
+}
