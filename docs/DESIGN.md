@@ -201,6 +201,42 @@ The server lives in `packages/server`: `relay.ts` holds the rules and never sees
 - Protocol versions. A message with another `v` is refused. There is no negotiation.
 - Retry backoff resets at every `welcome`, so a fault that repeats after each handshake retries at the base delay.
 
+## M5: Editor and demo pages
+
+The client lives in `packages/client`. `binding.ts` links a CodeMirror state to a `Doc`, `sync.ts` talks to the relay, and three plain HTML pages (`index.html`, `compare.html`, `lab.html`) are served by one Vite project.
+
+**Why CodeMirror 6 with a textarea fallback.** CodeMirror gives exact change ranges for every local edit, so nothing has to be guessed. The textarea version (`?editor=textarea`) exists to show the CRDT does not depend on any editor library: it only sees the old text and the new text, and finds the edit by cutting the common prefix and suffix, using the caret position to pick between equal candidates.
+
+**Why the binding is pure functions over `@codemirror/state`.** The binding never touches the DOM. It needs a host with two methods, `state()` and `dispatch()`, so it runs and is tested in Node. Only the thin `editor-cm.ts` needs a browser, and that is the part that is not covered by tests.
+
+**Code points, not UTF-16 units.** The CRDT has one item per code point. JavaScript strings and CodeMirror offsets count UTF-16 units, where an emoji is two units. All conversion sits in `text/codepoints.ts`. An edit that would cut a surrogate pair in half is widened to cover the whole pair, and a lone surrogate is replaced with U+FFFD, as `String.prototype.toWellFormed` does. A lone surrogate must never become an item: two halves inserted by different replicas could end up side by side and read as one character, and then item counts and code point counts would disagree.
+
+**Local changes are applied from the last range to the first.** A transaction can hold several ranges. Applying them back to front means an earlier range's positions are still valid when its turn comes.
+
+**Echo suppression.** A remote op becomes a CodeMirror transaction tagged with the `fromDoc` annotation, and a local edit sets a `writing` flag while it calls into the `Doc`. Either mark stops the change from being sent back where it came from. Without this every edit would loop.
+
+**One transaction per remote op.** Simple, and the editor text equals `doc.text()` after every step, which is the invariant the tests assert. The cost is an O(document) scan per remote op to turn a code point index into a UTF-16 offset. Fine for a demo, a known limit for long documents.
+
+**Where the caret goes.** The selection is left to CodeMirror, which maps it through each change. A caret keeps the character on its left, so a remote insert exactly at the caret lands after it.
+
+**A fresh replica ID on every page load.** 48 random bits. Two tabs sharing one ID would both number their ops from 0, and one ID would then name two different ops, which breaks every guarantee the CRDT gives. A stored ID cannot be trusted to be unique per tab, so none is stored. The cost: the version vector gains one entry per page load.
+
+**Bad URL parameters are reported, not defaulted.** `?doc=`, `?algorithm=`, `?relay=` and `?editor=` are validated. Opening the wrong document or the wrong ordering silently is worse than an error message.
+
+**The pending count is read after the edit.** The page shows how many local ops the relay has not acked. It asks the sync client after each change instead of counting events itself, so the number cannot drift.
+
+**The compare and lab pages need no relay.** `compare.html` replays the scripted interleaving cases under RGA and FugueMax side by side. `lab.html` runs a fuzz seed in the browser and steps through it. Both use `replay` from core, which lives next to `check` so the browser and the fuzzer run the same code. Frames are computed up front, so stepping back is an array lookup. The lab does not run the FugueMax tree oracle: that stays in `npm run fuzz`.
+
+**Why plain HTML pages and no framework.** Three small pages with a few buttons. A framework would add a dependency to defend and nothing to show. A test checks that every element ID a page script asks for exists in its HTML file.
+
+**`npm run dev`.** `scripts/dev.mjs` starts the relay and Vite as plain node child processes, prefixes their output, and stops both when either exits (SIGTERM, then SIGKILL after 3 s). No extra dependency for process management.
+
+Known limits:
+
+- The DOM glue and the CSS are not covered by tests. Everything below them is.
+- No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own.
+- Remote cursors arrive in M6.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
