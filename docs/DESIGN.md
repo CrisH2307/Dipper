@@ -70,6 +70,87 @@ Each entry says what was chosen and why, in a few lines. Evidence lives in `docs
 
 **Measured cost.** 10,000 seeds take about 6.5 s for RGA and about 13 s for FugueMax on a 4 core Intel Xeon at 2.30 GHz with Node 22.23. About half of the FugueMax time is the oracle, which rebuilds a tree for every replica of every seed: the same run without it takes 7 s.
 
+## M4: Tree store
+
+**Why replace the linear store.** `LinearStore` keeps one object per character in an array. Inserting shifts the tail, and turning a cursor position into an array index walks the array past every tombstone. Both are O(n) per character typed. On the automerge-paper trace (259,778 single-character edits) that is about 78 s for one replay (median of 3 runs), and the time per edit keeps growing with the document. `TreeStore` does every one of these steps in O(log n) and replays the same trace in about 0.36 s. `docs/BENCHMARKS.md` has the tables.
+
+**Why a B-tree.** The store needs three things from a tree: find the item at a position, find the position of an item, and insert in the middle, all with counts kept per subtree. Four shapes can do that:
+
+- A binary order statistic tree (red-black or AVL) keeps one node per entry with two child pointers, so the tree for 13,684 runs is about 14 levels deep and every level is a pointer hop to another object. Every rotation has to repair the counts of the nodes it moves, and there are several rotation cases to get wrong.
+- A treap is shorter to write, but its shape depends on random priorities. A failing fuzz seed must replay exactly, so the priorities would need their own seeded generator inside the store, and the height is only logarithmic on average.
+- A splay tree moves nodes on every read. A lookup would then be a write, one single operation can cost O(n), and `get` could no longer be called freely while checking the tree against the oracle.
+- A B-tree keeps up to 32 entries per node in arrays. The trace above ends at height 3. A node only ever changes in two ways, a leaf split and an inner split, and both are the same few lines: cut the arrays in half, sum the counts of the right half, link it after the left half. All leaves stay at the same depth without any rotation.
+
+The B-tree was chosen because it has the fewest cases to prove and test, it is deterministic, and reads never change it. The cost is a linear scan inside each node (up to 32 counts), which is cheap because the counts sit next to each other in one array.
+
+**Why runs in the leaves.** A person types in bursts, and a burst is regular: same agent, sequence numbers going up by one, each character inserted right after the one before. Keeping one object for the whole burst instead of one per character is where most of the saving comes from. The Fugue paper measured 64.8 to 71.9 MB with one object per character on a 260k-op trace against 2.4 MB with runs (docs/research/algorithms.md, citing Table 3 of arXiv 2305.00583). Measured here on automerge-paper: 182,315 items end up in 13,684 runs, and the store alone takes 5.6 MB of heap against 47.8 MB for the linear store.
+
+**The run rule is exactly what can be rebuilt.** A run stores `agent`, the first `seq`, the first `lamport`, the first item's `originLeft`, one `originRight`, one `deleted` flag and the characters. Item k of a run is rebuilt as: ID `(agent, seq + k)`, Lamport `lamport + k`, left origin `(agent, seq + k - 1)`, the shared right origin, the shared flag, and the k-th code point. So item `b` may join the end of run `a` only when every one of those equations already holds for it (`canJoin` in `store/tree.ts`): same agent, next seq, next Lamport, left origin is the last item of `a`, same right origin, same deleted flag. That is what `Doc.insert` produces for typed text, because each typed character goes after the previous one and in front of the same next item. Anything else starts a new run. Nothing is approximated: `get`, `byId` and `items()` return the same fields as the linear store, and the checked store compares them field by field on every call.
+
+**Why every condition of the rule is needed.** Typed characters normally have consecutive Lamport values, but a remote op applied between two keystrokes makes the next value jump. RGA orders by Lamport, so a run that assumed `lamport + k` would hand RGA a wrong value. The right origin can change between two keystrokes as well, when a remote insert lands just after the cursor. `broken-tree-join` in `fuzz/broken-store.ts` drops that one condition, and the fuzzer rejects it on seed 0 for RGA and seed 6 for FugueMax.
+
+**Content is cut by code point.** `Doc` makes one item per code point, so a run's content holds one code point per item and an emoji takes two UTF-16 units. A run whose content length equals its item count has no pairs and is indexed directly. Otherwise the offset is found by walking the run. An item whose content is not exactly one code point (possible only for hand-made or malformed remote ops) could not be cut back out of a longer string, so it is flagged and stays a run of one.
+
+**Runs are capped at 64 items.** Runs could be left to grow without limit. The cap is deliberate: it bounds the work of cutting a run or walking its code points, and it is what makes the ID lookup below a constant number of steps. The cost is a few more runs for long bursts: with a cap of 256 the same trace takes 12,569 runs instead of 13,684, and apply time does not change measurably. The cap is the constructor option `maxRunLength`.
+
+**Runs split, and tombstones may join again.** Inserting into the middle of a run cuts it in two around the new item. Deleting one item cuts it out as a run of its own, because the deleted flag is per run. A cut is exact for the same reason a join is: the right part starts at item k and its fields are the equations above. After a delete, the new tombstone is joined with a neighbouring tombstone run in the same leaf if `canJoin` holds for the pair, which is the same rule and therefore rebuilds the same items. This matters for backspacing over a word, which would otherwise leave one run per character. Joins never cross a leaf boundary, so a leaf never becomes empty and no node ever has to be removed.
+
+**Why split only.** Tombstones are never collected (see below), so the number of items never goes down and the number of runs goes down only through the join above, inside one leaf. No node can underflow in a way that would break the tree, so the usual B-tree delete path (borrow from a sibling, merge two nodes, shrink the root) is not needed and is not written. Code that does not exist cannot be wrong. The price is that nodes can be less than half full: the trace ends with 13,684 runs in 687 leaves, about 20 per leaf of 32. A second benefit is that the first leaf is never replaced, so `items()` walks the leaf chain from a fixed start.
+
+**Why two counts per child.** The orderings work on raw positions, which include tombstones, because origins may point at deleted items. The user works on visible positions. Each inner node keeps both counts for every child, so one walk down converts either way: `rawIndexOfVisible` follows the visible counts while adding up the raw counts it skips, and `visibleIndexOfRaw` does the reverse. With one count, the other conversion would be a scan. The eg-walker design uses the same shape, an order statistic tree with two counts per node (docs/research/algorithms.md, recommended path, point 7), so this tree can be reused if that milestone is built.
+
+**How an item is found by ID.** Three steps: ID to run, run to leaf, leaf to position.
+
+- ID to run: per agent there is a table indexed by `floor(seq / 64)`. Each slot lists the runs whose first item falls in that block of 64 sequence numbers, sorted by seq. A run is at most 64 items long, so the run holding a given seq starts in that seq's block or the one before it. A lookup reads one short list with a binary search and at most the last entry of the previous list.
+- Run to leaf: every run has a pointer to its leaf, updated when a leaf splits.
+- Leaf to position: walk up through the parent pointers and add the raw counts of the children to the left of the path at each level.
+
+Alternatives considered. A map with one entry per item ID is the simplest, but it costs one map entry and one key string per character, which gives back most of what runs save. A sorted array of runs per agent with binary search has cheap lookups, but a run split inserts into the middle of an array as long as the agent's history. A second B-tree keyed by ID, as eg-walker does (same research note), has the right complexity but is a second tree to write and test. The block table gives short lists of bounded length in about 40 lines of code.
+
+**Complexity.** With R runs, node width W (32) and run cap L (64), the height is h = O(log R) with base about W/2.
+
+| Operation | Cost | Why |
+| --- | --- | --- |
+| `get(raw)` | O(W h + L) | one walk down, a scan of one leaf, an offset inside one run |
+| `byId(id)` | O(log L + L) | block table lookup, offset inside one run |
+| `indexOfId(id)` | O(W h) | block table lookup, then one walk up |
+| `rawIndexOfVisible`, `visibleIndexOfRaw` | O(W h) | one walk down |
+| `insertAt` | O(W h + L) | one walk down, one array insert in a leaf, counts updated up the path. A split is O(W) and a node splits at most once per W/2 entries added to it |
+| `markDeleted` | O(W h + L) | block table lookup, up to two cuts and two joins in one leaf, counts updated up the path |
+| `items()` | O(n) | follows the leaf chain |
+| `size`, `visibleLength` | O(1) | kept as totals |
+
+W and L are constants, so every operation except `items()` is O(log R), and R is at most the number of items. The orderings are unchanged: FugueMax still scans the concurrent items at the insert gap, and now pays O(log R) for each one it looks at instead of O(1). Typing, where the gap holds no concurrent items, looks at none.
+
+**Where an insert lands.** An insert at raw position p walks down to the leaf that holds item p - 1, not the leaf that holds item p. The two differ only at a leaf boundary, and there only the left one holds the run that typing would extend. A test pins this, because the other choice is still correct and only costs extra runs.
+
+**Items are copies.** The linear store returns the object it stores. The tree has no such object, so it builds an item on request. `ItemStore` now says that returned items are for reading and that `markDeleted` is the only way to change one. Nothing in `Doc` or the orderings wrote to a returned item.
+
+**The linear store stays, as the oracle.** It is about 60 lines and its correctness is visible by reading it. `CheckedStore` (`fuzz/checked-store.ts`) forwards every call to a tree and to a linear store and throws on the first call whose result or error differs. `items()` compares the two full sequences, and every fuzz run ends by reading the item IDs of every replica, so a passing seed means tree and linear store held equal items at the end of that run. The linear store got stricter for this: it now rejects a raw index out of range in `visibleIndexOfRaw` and a repeated ID in `insertAt`, where before it returned a wrong answer or silently broke its index. Both stores must agree on errors too.
+
+**Why the fuzzer uses a tree of width 4 with runs of 4.** A fuzz run inserts 46 to 144 characters (seeds 0 to 299, median 86). With the default width of 32 that is a handful of leaves under one root, so an inner node never splits and no count sits more than one level above a leaf. A bug in those paths cannot be seen. Measured with two planted bugs (a delete that updates the visible count one level up only, and an inner split that enters a wrong visible count) over seeds 0 to 299, for RGA and FugueMax:
+
+| Node width | Seeds that catch the planted bugs, of 300 |
+| --- | --- |
+| 4 | 258 to 298 |
+| 8 | 14 to 31 |
+| 16 | 0 |
+| 32 (default) | 0 |
+
+So the node width is a constructor option, and the fuzzer, the property tests and the regression tests use width 4 and run cap 4. The planted bugs live in `fuzz/broken-store.ts`, outside the library, as subclasses that override one step each. A test keeps them failing, and another test asserts that the default width misses two of them, so the reason for the small width stays executable.
+
+**What checks the tree.** In order of strength: unit tests for each run and split case, a fast-check model test that drives sessions of up to 1,500 commands against the linear store on three tree shapes, `checkInvariants()` (counts, parent links, leaf chain, index) inside that test, the fuzzer with the checked store on 10,000 seeds per ordering, and the replay of a real trace on both stores. Mutating the tree by hand (15 single-line changes) was caught by the tests in 14 cases after one test was added. The 15th change made the tree loop forever, which a test run shows as a timeout.
+
+**One fix outside the store.** With the tree in place a profile showed `Doc` building an ID string for every op to key its frontier map. An agent has at most one head, so the map is now keyed by agent, which cut remote apply time on automerge-paper by about a fifth. A property test compares `heads()` with the frontier computed from its definition. Measured effect in `docs/BENCHMARKS.md`.
+
+**Not done.**
+
+- No tombstone collection. Deleted items stay in the tree forever. Removing them safely needs to know that every replica has seen the delete, which is a protocol question for later, and it would bring back the B-tree delete path.
+- The op log is still one object per character, and it dominates memory: a loaded automerge-paper document takes 79.3 MB of heap, of which the store is at most 5.6 MB. Storing the log as runs is the next memory win and is future work.
+- Run contents are built with string appends and cuts. About 2.1 of the 5.6 MB of store heap on automerge-paper is the JavaScript engine's bookkeeping for such strings, not characters. Copying each content into a fresh string recovered it in a trial (3.5 MB) but made remote apply 10 to 25 percent slower, depending on where the copy was made. It was left out, because the op log is more than ten times the size of the store and comes first.
+- No rebalancing. A document whose runs are split by many scattered deletes keeps its half-empty leaves.
+- Ops on the wire are still one per character.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

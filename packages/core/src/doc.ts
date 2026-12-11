@@ -1,14 +1,14 @@
 import { idEquals, idKey, isValidAgent } from './id.ts'
 import { fugueMaxIntegrate } from './integrate/fuguemax.ts'
 import type { Integrate } from './integrate/types.ts'
-import { LinearStore } from './store/linear.ts'
+import { TreeStore } from './store/tree.ts'
 import type { ItemStore } from './store/types.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 
 export interface DocOptions {
   /** Ordering rule. Default FugueMax. */
   readonly integrate?: Integrate
-  /** Storage factory. Default the linear array. */
+  /** Storage factory. Default the tree store. */
   readonly store?: () => ItemStore
 }
 
@@ -28,7 +28,10 @@ export class Doc {
   private readonly store: ItemStore
   private readonly next = new Map<string, number>()
   private readonly pending = new Map<string, Op>()
-  private frontier = new Map<string, Id>()
+  // Keyed by agent: an op follows every earlier op of its own agent, so an
+  // agent has at most one head. Keying this map by an ID string built per op
+  // cost about a fifth of remote apply time (docs/BENCHMARKS.md).
+  private readonly frontier = new Map<string, Id>()
   private readonly log: Op[] = []
   private maxLamport = 0
 
@@ -37,7 +40,7 @@ export class Doc {
     this.agent = agent
     this.integrate = options.integrate ?? fugueMaxIntegrate
     this.algorithm = this.integrate.algorithm
-    this.store = (options.store ?? (() => new LinearStore()))()
+    this.store = (options.store ?? (() => new TreeStore()))()
   }
 
   // ----- reading -----
@@ -97,7 +100,8 @@ export class Doc {
   insert(pos: number, text: string): InsertOp[] {
     if (!Number.isInteger(pos) || pos < 0 || pos > this.length) throw new RangeError(`insert position ${pos} out of range`)
     const ops: InsertOp[] = []
-    // One op per code point keeps every op the same shape. Runs come in M4.
+    // One op per code point keeps every op the same shape. The tree store
+    // joins the items of a typing burst back into one run.
     for (const ch of text) {
       const raw = pos === 0 ? 0 : this.store.rawIndexOfVisible(pos - 1) + 1
       const originLeft = raw === 0 ? null : this.store.get(raw - 1).id
@@ -149,7 +153,7 @@ export class Doc {
    */
   apply(op: Op): number {
     assertOpShape(op)
-    if (this.hasSeen(op.id) || this.pending.has(idKey(op.id))) return 0
+    if (this.hasSeen(op.id) || (this.pending.size > 0 && this.pending.has(idKey(op.id)))) return 0
     if (!this.isReady(op)) {
       this.pending.set(idKey(op.id), op)
       return 0
@@ -211,8 +215,8 @@ export class Doc {
     }
     this.next.set(op.id.agent, op.id.seq + 1)
     this.maxLamport = Math.max(this.maxLamport, op.lamport)
-    for (const p of op.parents) this.frontier.delete(idKey(p))
-    this.frontier.set(idKey(op.id), op.id)
+    for (const p of op.parents) if (this.frontier.get(p.agent)?.seq === p.seq) this.frontier.delete(p.agent)
+    this.frontier.set(op.id.agent, op.id)
     this.log.push(op)
   }
 }

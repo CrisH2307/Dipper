@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { stores } from '../fuzz/config.ts'
 import { check, fugueMaxIntegrate, rgaIntegrate } from '../src/index.ts'
 import type { SimEvent } from '../src/index.ts'
 
 // Recorded runs that once exposed a bug, or that break a known wrong ordering.
 // A failing fuzz seed gets its shrunk run added here before the fix (AGENTS.md).
 // Each entry replays the steps, settles the network and expects every replica to agree,
-// under every ordering. `rgaText` pins the result where RGA's tie-break decides it.
+// under every ordering and store. `rgaText` pins the result where RGA's tie-break decides it.
 const RUNS: Array<{ name: string; replicas: number; events: SimEvent[]; rgaText?: string }> = [
   {
     // Shrunk from seed 0 against an ordering that ignores concurrent siblings.
@@ -43,11 +44,13 @@ const RUNS: Array<{ name: string; replicas: number; events: SimEvent[]; rgaText?
 describe('regression runs', () => {
   for (const run of RUNS) {
     for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
-      it(`${run.name} (${integrate.algorithm})`, () => {
-        const verdict = check(run.replicas, run.events, { integrate })
-        expect(verdict, verdict.reason).toMatchObject({ ok: true })
-        if (integrate === rgaIntegrate && run.rgaText !== undefined) expect(verdict.texts[0]).toBe(run.rgaText)
-      })
+      for (const store of ['linear', 'checked']) {
+        it(`${run.name} (${integrate.algorithm}, ${store} store)`, () => {
+          const verdict = check(run.replicas, run.events, { integrate, store: stores[store]! })
+          expect(verdict, verdict.reason).toMatchObject({ ok: true })
+          if (integrate === rgaIntegrate && run.rgaText !== undefined) expect(verdict.texts[0]).toBe(run.rgaText)
+        })
+      }
     }
   }
 })
