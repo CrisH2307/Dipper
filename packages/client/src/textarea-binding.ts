@@ -67,6 +67,12 @@ export const bindTextarea = (doc: Doc, host: TextareaHost): TextareaBinding => {
     if (writing) return
     // Built from `shown`, not from the textarea: whatever happens, the textarea ends up showing the document.
     const { start, end } = host.read()
+    if (change.kind === 'load') {
+      // A snapshot replaces the whole text. The selection is kept where it still fits.
+      shown = change.text
+      host.write(shown, Math.min(start, shown.length), Math.min(end, shown.length))
+      return
+    }
     const at = codePointToUtf16(shown, change.pos)
     const removed = change.kind === 'del' ? unitsAt(shown, at) : 0
     const inserted = change.kind === 'ins' ? change.text : ''

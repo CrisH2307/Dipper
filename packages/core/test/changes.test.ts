@@ -9,7 +9,8 @@ const mirror = (doc: Doc): { text: () => string; changes: TextChange[] } => {
   doc.onChange((c) => {
     changes.push(c)
     if (c.kind === 'ins') chars.splice(c.pos, 0, c.text)
-    else chars.splice(c.pos, 1)
+    else if (c.kind === 'del') chars.splice(c.pos, 1)
+    else chars.splice(0, chars.length, ...c.text)
   })
   return { text: () => chars.join(''), changes }
 }
@@ -23,7 +24,7 @@ describe('change listener', () => {
     b.insert(3, '!')
     b.applyAll(a.delete(1, 1))
     expect(seen.text()).toBe('hy!')
-    expect(seen.changes.map((c) => [c.kind, c.pos, c.local])).toEqual([
+    expect(seen.changes.map((c) => [c.kind, c.kind === 'load' ? -1 : c.pos, c.local])).toEqual([
       ['ins', 0, false],
       ['ins', 1, false],
       ['ins', 2, false],
@@ -57,7 +58,7 @@ describe('change listener', () => {
   it('calls listeners after the op is counted in the version, the heads and the log', () => {
     const d = new Doc('ann')
     const seen: unknown[] = []
-    d.onChange((c) => seen.push([c.op.id.seq, d.version(), d.heads(), d.allOps().length, d.text()]))
+    d.onChange((c) => seen.push([c.kind === 'load' ? -1 : c.op.id.seq, d.version(), d.heads(), d.allOps().length, d.text()]))
     d.insert(0, 'ab')
     d.delete(0, 1)
     expect(seen).toEqual([

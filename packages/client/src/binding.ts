@@ -91,11 +91,14 @@ export const localEdits = (tr: Transaction): TextEdit[] => {
  * so a remote insert exactly at the caret lands after it.
  */
 export const remoteSpec = (change: TextChange, text: Text): TransactionSpec => {
+  const annotations = [fromDoc.of(true), Transaction.remote.of(true), Transaction.addToHistory.of(false)]
+  // A snapshot replaces whatever the editor shows with the whole document text.
+  if (change.kind === 'load') return { changes: { from: 0, to: text.length, insert: toText(change.text) }, annotations, filter: false }
   const from = offsetOfCodePoint(text, change.pos)
   if (change.kind === 'del' && from >= text.length) throw new RangeError(`code point ${change.pos} is past the end of the editor text`)
   return {
     changes: change.kind === 'ins' ? { from, insert: toText(change.text) } : { from, to: from + unitsAt(text.sliceString(from, Math.min(from + 2, text.length)), 0) },
-    annotations: [fromDoc.of(true), Transaction.remote.of(true), Transaction.addToHistory.of(false)],
+    annotations,
     // No filter may drop or rewrite a change the `Doc` has already applied.
     filter: false,
   }
