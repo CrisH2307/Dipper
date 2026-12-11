@@ -63,6 +63,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
   const timers: Timer[] = []
   const statuses: [SyncStatus, string?][] = []
   const pendings: number[] = []
+  const ackeds: Version[] = []
   const client = new SyncClient({
     url: 'ws://relay.test',
     docName: 'notes',
@@ -74,6 +75,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     },
     onStatus: (status, detail) => statuses.push(detail === undefined ? [status] : [status, detail]),
     onPending: (count) => pendings.push(count),
+    onAcked: (version) => ackeds.push(version),
     setTimer: (fn, ms) => {
       const timer: Timer = { fn, ms, cancelled: false }
       timers.push(timer)
@@ -104,7 +106,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     s.take()
     return s
   }
-  return { doc, client, sockets, timers, statuses, pendings, socket, due, fire, goLive }
+  return { doc, client, sockets, timers, statuses, pendings, ackeds, socket, due, fire, goLive }
 }
 
 /** Local edits are sent in a microtask. */
@@ -588,5 +590,48 @@ describe('snapshot in the welcome', () => {
     expect(socket().closed).toBe(true)
     expect(due()).toEqual([])
     expect(doc.text()).toBe('ello!')
+  })
+})
+
+describe('what the relay holds', () => {
+  it('reports the version of every welcome and every ack', async () => {
+    const { doc, ackeds, goLive } = harness()
+    const s = goLive([], { bob: 3 })
+    expect(ackeds).toEqual([{ bob: 3 }])
+    doc.insert(0, 'ab')
+    await tick()
+    s.receive({ t: 'ack', version: { ann: 2 } })
+    expect(ackeds).toEqual([{ bob: 3 }, { ann: 2 }])
+  })
+
+  it('counts ops restored under an earlier replica ID as pending until the relay holds them', () => {
+    const { doc, client, pendings, socket } = harness()
+    // What an offline queue puts back after a reload: edits of the page that was closed.
+    const earlier = new Doc('ann-before-reload').insert(0, 'abc')
+    doc.applyAll(earlier)
+    doc.insert(3, 'd')
+    expect(client.pending).toBe(4)
+
+    client.start()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: doc.allOps() }])
+    expect(client.pending).toBe(4)
+    socket().receive({ t: 'ack', version: { 'ann-before-reload': 3, ann: 1 } })
+    expect(client.pending).toBe(0)
+    expect(pendings.at(-1)).toBe(0)
+  })
+
+  it('does not count ops as pending when the relay itself sent them, whoever made them', () => {
+    const { doc, client, goLive } = harness()
+    const s = goLive()
+    const remote = new Doc('bob').insert(0, 'xyz')
+    s.receive({ t: 'ops', ops: remote })
+    expect(doc.text()).toBe('xyz')
+    expect(client.pending).toBe(0)
+    // Still none after a drop: the relay is known to hold them.
+    s.drop()
+    expect(client.pending).toBe(0)
   })
 })

@@ -35,8 +35,10 @@ export interface SyncOptions {
   /** Default: the platform `WebSocket` (browsers and Node 22). */
   readonly createSocket?: SocketFactory
   readonly onStatus?: (status: SyncStatus, detail?: string) => void
-  /** Called when the number of local ops the relay has not acknowledged changes. */
+  /** Called when the number of ops here that the relay is not known to hold changes. */
   readonly onPending?: (count: number) => void
+  /** Called with what the relay says it holds: its whole version on a welcome, the agents of a batch on an ack. */
+  readonly onAcked?: (version: Version) => void
   /** First retry delay and its cap, in milliseconds. Default 250 and 5000. */
   readonly retry?: { readonly baseMs: number; readonly maxMs: number }
   /** Timer functions, injected so tests control time. Default `setTimeout` and `clearTimeout`. */
@@ -96,7 +98,7 @@ export class SyncClient {
   /** Local ops made in the current tick, sent as one message. */
   private outbox: Op[] = []
   private flushQueued = false
-  /** What the relay is known to hold, from its welcome and acks. */
+  /** What the relay is known to hold: from its welcome, its acks, and the ops it sent. */
   private acked: Version = {}
   private lastPending = 0
 
@@ -110,9 +112,15 @@ export class SyncClient {
     return this.state
   }
 
-  /** Ops made here that the relay has not acknowledged yet. */
+  /**
+   * Ops in this document that the relay is not known to hold. These are the
+   * edits made here and not acknowledged yet, and edits of an earlier page
+   * load that were restored from the offline queue under their old replica ID.
+   */
   get pending(): number {
-    return nextSeq(this.doc.version(), this.doc.agent) - nextSeq(this.acked, this.doc.agent)
+    let count = 0
+    for (const [agent, seq] of Object.entries(this.doc.version())) count += Math.max(0, seq - nextSeq(this.acked, agent))
+    return count
   }
 
   /** Begin syncing. Safe to call once. */
@@ -228,6 +236,7 @@ export class SyncClient {
           return
         }
         this.acked = { ...message.version }
+        this.options.onAcked?.(message.version)
         this.sendOps(missing)
         this.retryMs = this.options.retry?.baseMs ?? 250
         this.setStatus('live')
@@ -235,13 +244,13 @@ export class SyncClient {
         break
       }
       case 'ops':
+        // The relay sends only what it has logged. Noted first, so these ops never count as pending.
+        for (const op of message.ops) this.noteHeld(op.id.agent, op.id.seq + 1)
         this.doc.applyAll(message.ops)
         break
       case 'ack':
-        // Rebuilt by spreading, so an agent named `__proto__` stays an own key.
-        for (const [agent, seq] of Object.entries(message.version)) {
-          if (seq > nextSeq(this.acked, agent)) this.acked = { ...this.acked, [agent]: seq }
-        }
+        for (const [agent, seq] of Object.entries(message.version)) this.noteHeld(agent, seq)
+        this.options.onAcked?.(message.version)
         this.reportPending()
         break
       case 'error':
@@ -268,6 +277,12 @@ export class SyncClient {
       this.retryHandle = null
       this.connect()
     }, delay)
+  }
+
+  /** The relay holds the ops of `agent` below `seq`. */
+  private noteHeld(agent: string, seq: number): void {
+    // Rebuilt by spreading, so an agent named `__proto__` stays an own key.
+    if (seq > nextSeq(this.acked, agent)) this.acked = { ...this.acked, [agent]: seq }
   }
 
   private refuse(detail: string): void {
