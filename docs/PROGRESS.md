@@ -149,6 +149,8 @@ Checked, in CI (Chrome for Testing 160, Ubuntu 24.04), first run, 7 passed in 5.
 
 No fault was found in the pages. This closes the "nothing was opened in a real browser" gap of M6 for Chromium.
 
+A recorded walkthrough (`npm run walkthrough`, also run by the `e2e` job) plays typing, the remote caret, a selection, typing in turns, offline edits and a reload in two frames side by side, about 30 s. CI keeps its video and six pictures for 30 days as the artifact `walkthrough` of the run. It passed in CI, with checks that the editor, the caret, the selection, the offline status and the restore notice are on screen when they are shown.
+
 Not proven, not done:
 
 - The tests were not run on the machine that wrote them, only in CI. They were not checked by breaking a feature to see the test fail.
@@ -157,3 +159,5 @@ Not proven, not done:
 - "Offline" is the page's own button. A real network loss, a sleeping laptop and a killed tab are not tested in a browser.
 - Undo and redo, the arrow keys beyond one caret move, and a paste from the real clipboard are not tested.
 - Nobody has tried the pages by hand yet.
+- The walkthrough video was not watched by its author: the machine that wrote it cannot download CI artifacts. Its checks passed, but nobody has confirmed that it reads well.
+- The walkthrough shows two frames in one window, not two real tabs, and plays "typing at once" as alternating keys.
