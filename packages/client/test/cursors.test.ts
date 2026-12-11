@@ -49,6 +49,7 @@ describe('Cursors', () => {
     atBob.receive('ann', new Cursors(ann).local(3, 3))
     expect(atBob.carets()).toEqual([])
     expect(atBob.size).toBe(1)
+    expect(atBob.agents()).toEqual(['ann'])
     bob.applyAll(ops)
     expect(atBob.carets()[0]).toMatchObject({ head: 3 })
   })

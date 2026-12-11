@@ -70,6 +70,11 @@ export class Cursors {
     return this.table.size
   }
 
+  /** The other clients that are known, ordered by agent. */
+  agents(): string[] {
+    return this.table.all().map(([agent]) => agent).sort()
+  }
+
   /**
    * Every caret that can be placed, ordered by agent. A caret whose character
    * has not arrived at this replica yet is left out until it does.
