@@ -1,11 +1,14 @@
-import { appendFileSync, closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { assertOpShape, isValidDocName } from '@dipper/core'
+import { assertOpShape, assertSnapshotShape, isValidDocName } from '@dipper/core'
 import type { Op } from '@dipper/core'
-import type { LogEntry, OpLogStore, OpLogStores } from './types.ts'
+import type { LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
+import { assertFits } from './types.ts'
 
 const FORMAT = 'dipper-oplog'
 const FORMAT_VERSION = 1
+const SNAPSHOT_FORMAT = 'dipper-snapshot'
+const SNAPSHOT_FORMAT_VERSION = 1
 const NEWLINE = 0x0a
 
 /**
@@ -19,6 +22,15 @@ const NEWLINE = 0x0a
  * batch: whole lines, then at most one cut line with no newline after it.
  * Opening the file drops that cut line. Any prefix of a batch is a valid log,
  * and none of it was acknowledged, so nothing is lost that was promised.
+ *
+ * A snapshot is a second file, `<dataDir>/<docName>.snapshot.json`:
+ *
+ *   {"format":"dipper-snapshot","version":1,"doc":"notes","seq":1000,"snapshot":{...}}
+ *
+ * It is written to a temporary file, synced, then renamed over the old one, so
+ * a crash leaves either the old snapshot or the new one, never half of one. A
+ * snapshot file that cannot be read, or that does not fit the log beside it,
+ * is treated as absent: the log is the truth and the snapshot can be rebuilt.
  */
 export class FileStores implements OpLogStores {
   readonly dir: string
@@ -32,7 +44,8 @@ export class FileStores implements OpLogStores {
   open(docName: string, algorithm: string): OpLogStore {
     const path = this.pathOf(docName)
     if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
-    const store = new FileStore(path, docName, algorithm, () => this.opened.delete(docName))
+    const snapshotPath = join(this.dir, `${docName}.snapshot.json`)
+    const store = new FileStore(path, snapshotPath, docName, algorithm, () => this.opened.delete(docName))
     this.opened.add(docName)
     return store
   }
@@ -51,6 +64,7 @@ class FileStore implements OpLogStore {
   readonly docName: string
   readonly algorithm: string
   private readonly path: string
+  private readonly snapshotPath: string
   private readonly entries: LogEntry[] = []
   private readonly onClose: () => void
   /** False until the header line is on disk. It is written with the first batch. */
@@ -58,8 +72,9 @@ class FileStore implements OpLogStore {
   private fd: number | null = null
   private closed = false
 
-  constructor(path: string, docName: string, algorithm: string, onClose: () => void) {
+  constructor(path: string, snapshotPath: string, docName: string, algorithm: string, onClose: () => void) {
     this.path = path
+    this.snapshotPath = snapshotPath
     this.docName = docName
     this.onClose = onClose
     this.algorithm = this.load() ?? algorithm
@@ -95,6 +110,43 @@ class FileStore implements OpLogStore {
     this.assertOpen()
     if (!Number.isInteger(seq) || seq < 0) throw new RangeError(`invalid sequence number ${seq}`)
     return this.entries.slice(seq)
+  }
+
+  saveSnapshot(saved: SavedSnapshot): void {
+    this.assertOpen()
+    assertFits(saved, this.algorithm, this.entries.length)
+    const data = JSON.stringify({ format: SNAPSHOT_FORMAT, version: SNAPSHOT_FORMAT_VERSION, doc: this.docName, seq: saved.seq, snapshot: saved.snapshot })
+    const temp = `${this.snapshotPath}.tmp`
+    const fd = openSync(temp, 'w')
+    try {
+      writeSync(fd, data)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(temp, this.snapshotPath)
+    syncDir(dirname(this.snapshotPath))
+  }
+
+  loadSnapshot(): SavedSnapshot | null {
+    this.assertOpen()
+    let text: string
+    try {
+      text = readFileSync(this.snapshotPath, 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw e
+    }
+    const file = parseObject(text)
+    if (file === null || file.format !== SNAPSHOT_FORMAT || file.version !== SNAPSHOT_FORMAT_VERSION || file.doc !== this.docName) return null
+    try {
+      assertSnapshotShape(file.snapshot)
+      const saved: SavedSnapshot = { seq: file.seq as number, snapshot: file.snapshot }
+      assertFits(saved, this.algorithm, this.entries.length)
+      return saved
+    } catch {
+      return null
+    }
   }
 
   close(): void {

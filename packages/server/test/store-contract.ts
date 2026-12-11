@@ -73,5 +73,55 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
         stores.open('notes', 'rga').close()
       })
     })
+
+    it('keeps the newest snapshot across close and open', () => {
+      withStores((stores) => {
+        const doc = new Doc('ann')
+        const log = stores.open('notes', 'fuguemax')
+        expect(log.loadSnapshot()).toBeNull()
+        log.append(doc.insert(0, 'abc'))
+        log.saveSnapshot({ seq: 3, snapshot: doc.snapshot() })
+        log.append(doc.insert(3, 'de'))
+        log.append(doc.delete(0, 1))
+        const saved = { seq: 6, snapshot: doc.snapshot() }
+        log.saveSnapshot(saved)
+        expect(log.loadSnapshot()).toEqual(saved)
+        log.close()
+        const again = stores.open('notes', 'fuguemax')
+        expect(again.loadSnapshot()).toEqual(saved)
+        const copy = new Doc('bob')
+        copy.loadSnapshot(again.loadSnapshot()!.snapshot)
+        expect(copy.text()).toBe('bcde')
+        again.close()
+      })
+    })
+
+    it('refuses a snapshot that does not fit the log', () => {
+      withStores((stores) => {
+        const doc = new Doc('ann')
+        const log = stores.open('notes', 'fuguemax')
+        expect(() => log.saveSnapshot({ seq: 0, snapshot: doc.snapshot() })).toThrow(RangeError)
+        log.append(doc.insert(0, 'abc'))
+        expect(() => log.saveSnapshot({ seq: 4, snapshot: doc.snapshot() })).toThrow(RangeError)
+        expect(() => log.saveSnapshot({ seq: 3, snapshot: { ...doc.snapshot(), algorithm: 'rga' } })).toThrow(/does not fit/)
+        expect(log.loadSnapshot()).toBeNull()
+        log.close()
+        expect(() => log.saveSnapshot({ seq: 3, snapshot: doc.snapshot() })).toThrow(/closed/)
+        expect(() => log.loadSnapshot()).toThrow(/closed/)
+      })
+    })
+
+    it('keeps the snapshots of two documents apart', () => {
+      withStores((stores) => {
+        const doc = new Doc('ann')
+        const a = stores.open('a', 'fuguemax')
+        const b = stores.open('b', 'fuguemax')
+        a.append(doc.insert(0, 'x'))
+        a.saveSnapshot({ seq: 1, snapshot: doc.snapshot() })
+        expect(b.loadSnapshot()).toBeNull()
+        a.close()
+        b.close()
+      })
+    })
   })
 }

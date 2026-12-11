@@ -183,4 +183,56 @@ describe('file store', () => {
     expect(readdirSync(dir)).toEqual(['data'])
     expect(existsSync(join(dir, 'escape.jsonl'))).toBe(false)
   })
+
+  it('writes a snapshot to its own file and leaves no temporary file behind', () => {
+    const doc = new Doc('ann')
+    const log = new FileStores(dir).open('notes', 'fuguemax')
+    log.append(doc.insert(0, 'abc'))
+    log.saveSnapshot({ seq: 3, snapshot: doc.snapshot() })
+    log.append(doc.insert(3, 'd'))
+    log.saveSnapshot({ seq: 4, snapshot: doc.snapshot() })
+    log.close()
+    expect(readdirSync(dir).sort()).toEqual(['notes.jsonl', 'notes.snapshot.json'])
+    expect(JSON.parse(readFileSync(join(dir, 'notes.snapshot.json'), 'utf8'))).toEqual({
+      format: 'dipper-snapshot',
+      version: 1,
+      doc: 'notes',
+      seq: 4,
+      snapshot: doc.snapshot(),
+    })
+  })
+
+  it('treats a snapshot file that cannot be used as absent, and the log still opens', () => {
+    const doc = new Doc('ann')
+    const first = new FileStores(dir).open('notes', 'fuguemax')
+    first.append(doc.insert(0, 'abc'))
+    first.saveSnapshot({ seq: 3, snapshot: doc.snapshot() })
+    first.close()
+    const snapshotPath = join(dir, 'notes.snapshot.json')
+    const good = readFileSync(snapshotPath, 'utf8')
+    const file = JSON.parse(good) as Record<string, unknown>
+    const unusable = [
+      good.slice(0, good.length / 2),
+      'not json',
+      JSON.stringify({ ...file, format: 'something-else' }),
+      JSON.stringify({ ...file, version: 2 }),
+      JSON.stringify({ ...file, doc: 'other' }),
+      // Covers more ops than the log holds: the log was replaced or cut.
+      JSON.stringify({ ...file, seq: 4 }),
+      JSON.stringify({ ...file, seq: 0 }),
+      JSON.stringify({ ...file, snapshot: { ...(file.snapshot as object), algorithm: 'rga' } }),
+      JSON.stringify({ ...file, snapshot: { ...(file.snapshot as object), runs: 'none' } }),
+    ]
+    for (const text of unusable) {
+      writeFileSync(snapshotPath, text)
+      const log = new FileStores(dir).open('notes', 'fuguemax')
+      expect(log.loadSnapshot(), text.slice(0, 60)).toBeNull()
+      expect(log.size).toBe(3)
+      log.close()
+    }
+    writeFileSync(snapshotPath, good)
+    const log = new FileStores(dir).open('notes', 'fuguemax')
+    expect(log.loadSnapshot()).toEqual({ seq: 3, snapshot: doc.snapshot() })
+    log.close()
+  })
 })

@@ -1,9 +1,12 @@
 import type { Op } from '@dipper/core'
-import type { LogEntry, OpLogStore, OpLogStores } from './types.ts'
+import type { LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
+import { assertFits } from './types.ts'
 
 interface SavedLog {
   readonly algorithm: string
   readonly entries: LogEntry[]
+  /** Kept as JSON text, so a caller never shares objects with the store, as with a file. */
+  snapshot: string | null
 }
 
 /**
@@ -18,7 +21,7 @@ export class MemoryStores implements OpLogStores {
     if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
     this.opened.add(docName)
     const saved = this.logs.get(docName)
-    const log: SavedLog = saved ?? { algorithm, entries: [] }
+    const log: SavedLog = saved ?? { algorithm, entries: [], snapshot: null }
     let closed = false
     const check = (): void => {
       if (closed) throw new Error(`log ${docName} is closed`)
@@ -41,6 +44,15 @@ export class MemoryStores implements OpLogStores {
         check()
         if (!Number.isInteger(seq) || seq < 0) throw new RangeError(`invalid sequence number ${seq}`)
         return log.entries.slice(seq)
+      },
+      saveSnapshot: (saved: SavedSnapshot): void => {
+        check()
+        assertFits(saved, log.algorithm, log.entries.length)
+        log.snapshot = JSON.stringify(saved)
+      },
+      loadSnapshot: (): SavedSnapshot | null => {
+        check()
+        return log.snapshot === null ? null : (JSON.parse(log.snapshot) as SavedSnapshot)
       },
       close: (): void => {
         closed = true
