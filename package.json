@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "build": "tsc -b packages/core/tsconfig.build.json",
-    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit",
+    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit",
     "test": "vitest run",
     "fuzz": "node packages/core/fuzz/run.ts",
     "bench": "node --expose-gc packages/core/bench/replay.ts"

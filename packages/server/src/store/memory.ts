@@ -1,0 +1,51 @@
+import type { Op } from '@dipper/core'
+import type { LogEntry, OpLogStore, OpLogStores } from './types.ts'
+
+interface SavedLog {
+  readonly algorithm: string
+  readonly entries: LogEntry[]
+}
+
+/**
+ * Logs kept in memory, for tests. They outlive `close`, like files do, so a
+ * test can close a relay and start another on the same logs.
+ */
+export class MemoryStores implements OpLogStores {
+  private readonly logs = new Map<string, SavedLog>()
+  private readonly opened = new Set<string>()
+
+  open(docName: string, algorithm: string): OpLogStore {
+    if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
+    this.opened.add(docName)
+    const saved = this.logs.get(docName)
+    const log: SavedLog = saved ?? { algorithm, entries: [] }
+    let closed = false
+    const check = (): void => {
+      if (closed) throw new Error(`log ${docName} is closed`)
+    }
+    return {
+      docName,
+      algorithm: log.algorithm,
+      get size() {
+        return log.entries.length
+      },
+      append: (ops: readonly Op[]): number[] => {
+        check()
+        if (ops.length === 0) return []
+        const seqs = ops.map((_, i) => log.entries.length + i)
+        ops.forEach((op, i) => log.entries.push({ seq: seqs[i]!, op }))
+        this.logs.set(docName, log)
+        return seqs
+      },
+      readFrom: (seq: number): readonly LogEntry[] => {
+        check()
+        if (!Number.isInteger(seq) || seq < 0) throw new RangeError(`invalid sequence number ${seq}`)
+        return log.entries.slice(seq)
+      },
+      close: (): void => {
+        closed = true
+        this.opened.delete(docName)
+      },
+    }
+  }
+}
