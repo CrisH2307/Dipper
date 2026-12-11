@@ -1,0 +1,51 @@
+import { codePointCount, splitsPair } from './codepoints.ts'
+
+/** One edit in code points: delete `deleteCount` characters at `pos`, then insert `insert` there. */
+export interface TextEdit {
+  readonly pos: number
+  readonly deleteCount: number
+  readonly insert: string
+}
+
+/**
+ * The one contiguous edit that turns `before` into `after`, found by
+ * stripping the longest common prefix and then the longest common suffix. A
+ * textarea reports no change ranges, only its new value, so this is how the
+ * fallback editor recovers what the user did. Returns null when nothing
+ * changed.
+ *
+ * With repeated characters the answer is ambiguous: typing an `a` anywhere
+ * inside `aaa` gives the same new value. `caret` (the UTF-16 caret offset
+ * after the input) settles it. Typing and deleting both leave the caret at
+ * the end of the changed span, so the span is slid left until it ends at the
+ * caret, when that still explains the change. The edit stays minimal: the
+ * hint only picks among equally small answers.
+ *
+ * The edit never cuts a surrogate pair in half: a boundary that would is
+ * moved outward by one unit.
+ */
+export const diffText = (before: string, after: string, caret?: number): TextEdit | null => {
+  if (before === after) return null
+  const max = Math.min(before.length, after.length)
+  let prefix = 0
+  while (prefix < max && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++
+  let suffix = 0
+  while (suffix < max - prefix && before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)) suffix++
+
+  if (caret !== undefined) {
+    const wanted = after.length - caret
+    if (wanted > suffix && wanted <= prefix + suffix && before.endsWith(after.slice(caret))) {
+      prefix -= wanted - suffix
+      suffix = wanted
+    }
+  }
+
+  if (splitsPair(before, prefix) || splitsPair(after, prefix)) prefix--
+  if (splitsPair(before, before.length - suffix) || splitsPair(after, after.length - suffix)) suffix--
+
+  return {
+    pos: codePointCount(before.slice(0, prefix)),
+    deleteCount: codePointCount(before.slice(prefix, before.length - suffix)),
+    insert: after.slice(prefix, after.length - suffix),
+  }
+}
