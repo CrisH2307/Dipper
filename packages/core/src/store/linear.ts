@@ -45,6 +45,7 @@ export class LinearStore implements ItemStore {
   }
 
   visibleIndexOfRaw(rawIndex: number): number {
+    if (rawIndex < 0 || rawIndex > this.list.length) throw new RangeError(`raw index ${rawIndex} out of range`)
     let seen = 0
     for (let i = 0; i < rawIndex; i++) if (!this.list[i]!.deleted) seen++
     return seen
@@ -52,8 +53,10 @@ export class LinearStore implements ItemStore {
 
   insertAt(rawIndex: number, item: Item): void {
     if (rawIndex < 0 || rawIndex > this.list.length) throw new RangeError(`raw index ${rawIndex} out of range`)
+    const key = idKey(item.id)
+    if (this.index.has(key)) throw new Error(`duplicate item ${key}`)
     this.list.splice(rawIndex, 0, item)
-    this.index.set(idKey(item.id), item)
+    this.index.set(key, item)
     if (!item.deleted) this.visible++
   }
 
