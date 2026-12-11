@@ -2,12 +2,17 @@
   "name": "dipper",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.18" },
-  "workspaces": ["packages/*"],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "build": "tsc -b packages/core/tsconfig.build.json",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "fuzz": "node packages/core/fuzz/run.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.8",

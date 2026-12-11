@@ -1,0 +1,58 @@
+// Convergence fuzzer. Usage:
+//   node packages/core/fuzz/run.ts                 seeds 0 to 9999
+//   node packages/core/fuzz/run.ts --seeds 500 --start 1000
+//   node packages/core/fuzz/run.ts --seed 42       one seed, prints its steps and texts
+// On failure it prints the seed, shrinks the run, prints the shrunk steps and exits 1.
+import { parseArgs } from 'node:util'
+import { check, generate, shrink } from '../src/sim/fuzz.ts'
+import { configFor } from './config.ts'
+
+const { values } = parseArgs({
+  options: {
+    seeds: { type: 'string', default: '10000' },
+    start: { type: 'string', default: '0' },
+    seed: { type: 'string' },
+    replicas: { type: 'string' },
+    algorithm: { type: 'string', default: 'rga' },
+    store: { type: 'string', default: 'linear' },
+  },
+})
+
+const docOptions = configFor(values.algorithm, values.store)
+const fuzzConfig = { ...docOptions, ...(values.replicas === undefined ? {} : { replicas: Number(values.replicas) }) }
+
+const runOne = (seed: number, verbose: boolean): boolean => {
+  const run = generate(seed, fuzzConfig)
+  const verdict = check(run.replicas, run.events, docOptions)
+  if (verbose) {
+    console.log(JSON.stringify({ seed, replicas: run.replicas, steps: run.events.length }))
+    for (const e of run.events) console.log(JSON.stringify(e))
+    console.log(JSON.stringify({ ok: verdict.ok, texts: verdict.texts }))
+  }
+  if (verdict.ok) return true
+  console.error(`FAIL seed ${seed} (${values.algorithm}, ${values.store}, ${run.replicas} replicas): ${verdict.reason}`)
+  const small = shrink(run.replicas, run.events, docOptions)
+  console.error(`shrunk from ${run.events.length} to ${small.length} steps:`)
+  for (const e of small) console.error(JSON.stringify(e))
+  console.error(`replay with: node packages/core/fuzz/run.ts --seed ${seed} --algorithm ${values.algorithm} --store ${values.store}`)
+  return false
+}
+
+if (values.seed !== undefined) {
+  process.exit(runOne(Number(values.seed), true) ? 0 : 1)
+}
+
+const start = Number(values.start)
+const count = Number(values.seeds)
+const t0 = performance.now()
+let failed = 0
+for (let seed = start; seed < start + count; seed++) {
+  if (!runOne(seed, false)) failed++
+  if (failed >= 3) break
+}
+const seconds = ((performance.now() - t0) / 1000).toFixed(1)
+if (failed > 0) {
+  console.error(`fuzz: ${failed} failing seed(s), stopped after the first 3`)
+  process.exit(1)
+}
+console.log(`fuzz: ${count} seeds passed (${start} to ${start + count - 1}, ${values.algorithm}, ${values.store}) in ${seconds} s`)

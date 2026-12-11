@@ -30,7 +30,7 @@ const integrate = (store: ItemStore, item: Item): number => {
     const otherParent = parentIndex(store, other)
     if (otherParent < parent) break // left the parent's subtree
     if (otherParent === parent && rgaBefore(item, other)) break // sibling that goes after us
-    // otherwise: an older sibling or something inside its subtree, skip it
+    // otherwise: a sibling that goes before us, or something inside its subtree: skip it
   }
   return i
 }
