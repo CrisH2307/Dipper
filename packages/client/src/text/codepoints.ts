@@ -49,6 +49,14 @@ export const codePointToUtf16 = (text: string, index: number): number => {
   return offset
 }
 
+/** True when the unit at `offset` is half of a surrogate pair whose other half is missing. */
+export const isLoneSurrogate = (text: string, offset: number): boolean => {
+  const unit = text.charCodeAt(offset)
+  if (isHigh(unit)) return !(offset + 1 < text.length && isLow(text.charCodeAt(offset + 1)))
+  if (isLow(unit)) return !(offset > 0 && isHigh(text.charCodeAt(offset - 1)))
+  return false
+}
+
 /**
  * Replace every surrogate that has no partner with U+FFFD, as
  * `String.prototype.toWellFormed` does. A lone surrogate must never become a
@@ -59,14 +67,10 @@ export const codePointToUtf16 = (text: string, index: number): number => {
 export const toWellFormed = (text: string): string => {
   let out = ''
   let copied = 0
-  for (let i = 0; i < text.length; ) {
-    const units = unitsAt(text, i)
-    const unit = text.charCodeAt(i)
-    if (units === 1 && (isHigh(unit) || isLow(unit))) {
-      out += text.slice(copied, i) + '�'
-      copied = i + 1
-    }
-    i += units
+  for (let i = 0; i < text.length; i++) {
+    if (!isLoneSurrogate(text, i)) continue
+    out += text.slice(copied, i) + '\ufffd'
+    copied = i + 1
   }
   return copied === 0 ? text : out + text.slice(copied)
 }
