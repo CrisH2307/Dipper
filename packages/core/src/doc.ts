@@ -1,4 +1,4 @@
-import { idEquals, idKey, isValidAgent } from './id.ts'
+import { idEquals, idKey, isValidAgent, nextSeq } from './id.ts'
 import { fugueMaxIntegrate } from './integrate/fuguemax.ts'
 import type { Integrate } from './integrate/types.ts'
 import { TreeStore } from './store/tree.ts'
@@ -90,7 +90,7 @@ export class Doc {
 
   /** Ops applied here that a replica at `version` has not seen, in causal order. */
   opsSince(version: Version): Op[] {
-    return this.log.filter((op) => op.id.seq >= (version[op.id.agent] ?? 0))
+    return this.log.filter((op) => op.id.seq >= nextSeq(version, op.id.agent))
   }
 
   /** Every applied op, in the order applied here (a causal order). */

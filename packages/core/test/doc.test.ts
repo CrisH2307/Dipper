@@ -49,6 +49,19 @@ describe('local edits', () => {
 })
 
 describe('merge', () => {
+  it('merges ops from agents named like built in object members', () => {
+    for (const agent of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      const a = new Doc(agent)
+      a.insert(0, 'hi')
+      const b = new Doc('bob')
+      b.insert(0, '!')
+      sync(a, b)
+      expect(a.text(), agent).toBe(b.text())
+      expect(b.text(), agent).toHaveLength(3)
+      expect(a.opsSince(JSON.parse(JSON.stringify(b.version()))), agent).toEqual([])
+    }
+  })
+
   it('converges two replicas that exchange all ops', () => {
     const a = new Doc('ann')
     const b = new Doc('bob')
