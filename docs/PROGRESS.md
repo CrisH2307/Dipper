@@ -130,3 +130,34 @@ Not proven, not done:
 - The log is never truncated, and opening a document still reads all of it.
 - Still no auth, no Origin check and no back pressure on the relay.
 - The stretch goal (eg-walker) was not started.
+
+## Browser tests (2026-12-11)
+
+Done:
+
+- Playwright as a dev dependency (approved by Cris) and seven tests in `e2e/` that drive the real pages in headless Chromium against the relay that `npm run dev` starts.
+- CI job `e2e` runs them on every PR and on push to `qa`.
+
+Checked, in CI (Chrome for Testing 160, Ubuntu 24.04), first run, 7 passed in 5.7 s:
+
+- Two tabs converge after plain typing, Backspace, Enter, text inserted in one piece with an emoji, and both tabs typing at once. A third tab that joins late shows the same text.
+- A tab draws the caret, the label and the selection of the other tab, keeps the selection on its characters when text is typed before it, and removes caret and name when the other tab closes.
+- Four edits typed offline are in IndexedDB, survive a reload, reach the other tab, and leave IndexedDB once the relay confirms them. The page says how many it restored.
+- A textarea tab and a CodeMirror tab share a document in both directions, and the CodeMirror tab draws the caret of the textarea tab.
+- A wrong `?algorithm=` is reported and no editor starts. `compare.html` and `lab.html` load and step forward and back.
+- No page threw an uncaught error in any test.
+
+No fault was found in the pages. This closes the "nothing was opened in a real browser" gap of M6 for Chromium.
+
+A recorded walkthrough (`npm run walkthrough`, also run by the `e2e` job) plays typing, the remote caret, a selection, typing in turns, offline edits and a reload in two frames side by side, about 30 s. CI keeps its video and six pictures for 30 days as the artifact `walkthrough` of the run. It passed in CI, with checks that the editor, the caret, the selection, the offline status and the restore notice are on screen when they are shown.
+
+Not proven, not done:
+
+- The tests were not run on the machine that wrote them, only in CI. They were not checked by breaking a feature to see the test fail.
+- Only Chromium. Firefox and Safari are not tested.
+- How things look is not judged: colors, where the caret label sits, layout on a small screen.
+- "Offline" is the page's own button. A real network loss, a sleeping laptop and a killed tab are not tested in a browser.
+- Undo and redo, the arrow keys beyond one caret move, and a paste from the real clipboard are not tested.
+- Nobody has tried the pages by hand yet.
+- The walkthrough video was not watched by its author: the machine that wrote it cannot download CI artifacts. Its checks passed, but nobody has confirmed that it reads well.
+- The walkthrough shows two frames in one window, not two real tabs, and plays "typing at once" as alternating keys.
