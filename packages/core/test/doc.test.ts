@@ -1,0 +1,163 @@
+import { describe, expect, it } from 'vitest'
+import { Doc, sameIds } from '../src/index.ts'
+import type { Op } from '../src/index.ts'
+
+const sync = (a: Doc, b: Doc): void => {
+  a.mergeFrom(b)
+  b.mergeFrom(a)
+}
+
+describe('local edits', () => {
+  it('inserts and deletes text', () => {
+    const d = new Doc('ann')
+    d.insert(0, 'hello')
+    d.insert(5, ' world')
+    d.delete(0, 1)
+    d.insert(0, 'H')
+    expect(d.text()).toBe('Hello world')
+    expect(d.length).toBe(11)
+  })
+
+  it('gives each op a unique, contiguous (agent, seq) id', () => {
+    const d = new Doc('ann')
+    const ops = [...d.insert(0, 'ab'), ...d.delete(1, 1), ...d.insert(1, 'c')]
+    expect(ops.map((o) => o.id.seq)).toEqual([0, 1, 2, 3])
+    expect(new Set(ops.map((o) => o.id.agent))).toEqual(new Set(['ann']))
+  })
+
+  it('raises the Lamport clock past every op it has seen', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    b.applyAll(a.insert(0, 'xyz'))
+    const [op] = b.insert(0, 'q')
+    expect(op!.lamport).toBe(4)
+  })
+
+  it('rejects positions outside the text', () => {
+    const d = new Doc('ann')
+    expect(() => d.insert(1, 'x')).toThrow(RangeError)
+    expect(() => d.delete(0, 1)).toThrow(RangeError)
+  })
+
+  it('records originRight, parents and pos for later algorithms', () => {
+    const d = new Doc('ann')
+    d.insert(0, 'ac')
+    const [op] = d.insert(1, 'b')
+    expect(op).toMatchObject({ kind: 'ins', pos: 1, originLeft: { agent: 'ann', seq: 0 }, originRight: { agent: 'ann', seq: 1 } })
+    expect(op!.parents).toEqual([{ agent: 'ann', seq: 1 }])
+  })
+})
+
+describe('merge', () => {
+  it('converges two replicas that exchange all ops', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    a.insert(0, 'abc')
+    b.insert(0, 'xyz')
+    sync(a, b)
+    a.delete(1, 2)
+    b.insert(3, '!')
+    sync(a, b)
+    expect(a.text()).toBe(b.text())
+    expect(sameIds(a.itemIds(), b.itemIds())).toBe(true)
+  })
+
+  it('treats a duplicate op as a no-op', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    const ops = a.insert(0, 'hi')
+    expect(b.applyAll(ops)).toBe(2)
+    expect(b.applyAll(ops)).toBe(0)
+    expect(b.text()).toBe('hi')
+  })
+
+  it('buffers an op that arrives before its parents', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    const ops = a.insert(0, 'abc')
+    expect(b.apply(ops[2]!)).toBe(0)
+    expect(b.apply(ops[1]!)).toBe(0)
+    expect(b.pendingCount).toBe(2)
+    expect(b.apply(ops[0]!)).toBe(3)
+    expect(b.text()).toBe('abc')
+    expect(b.pendingCount).toBe(0)
+  })
+
+  it('waits for a parent from another agent', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    const c = new Doc('cat')
+    const fromA = a.insert(0, 'a')
+    b.applyAll(fromA)
+    const fromB = b.insert(1, 'b')
+    expect(c.applyAll(fromB)).toBe(0)
+    expect(c.applyAll(fromA)).toBe(2)
+    expect(c.text()).toBe('ab')
+  })
+
+  it('never applies an op whose seq skips a number', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    a.insert(0, 'a')
+    const [second] = a.insert(1, 'b')
+    // Strip parents so only the seq gap can hold it back.
+    const orphan: Op = { ...second!, parents: [] }
+    expect(b.apply(orphan)).toBe(0)
+    expect(b.text()).toBe('')
+  })
+
+  it('keeps one tombstone when two replicas delete the same character', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    b.applyAll(a.insert(0, 'abc'))
+    a.delete(1, 1)
+    b.delete(1, 1)
+    sync(a, b)
+    expect(a.text()).toBe('ac')
+    expect(b.text()).toBe('ac')
+    expect(a.itemIds()).toHaveLength(3)
+    expect(sameIds(a.itemIds(), b.itemIds())).toBe(true)
+  })
+
+  it('refuses to merge documents with different orderings', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob', { integrate: Object.assign(() => 0, { algorithm: 'other' }) })
+    expect(() => a.mergeFrom(b)).toThrow(/cannot merge/)
+  })
+
+  it('rejects malformed ops', () => {
+    const d = new Doc('ann')
+    expect(() => d.apply({ kind: 'ins' } as unknown as Op)).toThrow(TypeError)
+  })
+})
+
+describe('RGA ordering', () => {
+  it('puts the newer of two inserts at one spot first', () => {
+    const a = new Doc('ann')
+    a.insert(0, 'ac')
+    const b = new Doc('bob')
+    b.applyAll(a.allOps())
+    b.insert(1, 'b') // lamport 3
+    a.mergeFrom(b)
+    expect(a.text()).toBe('abc')
+  })
+
+  it('breaks equal timestamps with the higher agent first', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    a.insert(0, 'a')
+    b.insert(0, 'b')
+    sync(a, b)
+    expect(a.text()).toBe('ba')
+    expect(b.text()).toBe('ba')
+  })
+
+  it('does not interleave words typed forward at one spot', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    a.insert(0, 'abc')
+    b.insert(0, 'xyz')
+    sync(a, b)
+    expect(['abcxyz', 'xyzabc']).toContain(a.text())
+  })
+})
