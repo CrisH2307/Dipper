@@ -43,7 +43,7 @@ describe('A.1.8', () => {
 describe('scenarios', () => {
   for (const scenario of Object.values(scenarios)) {
     for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
-      it(`${scenario.name} converges under ${integrate.algorithm} in either merge direction`, () => {
+      it(`${scenario.name} converges under ${integrate.algorithm}`, () => {
         const docs = playScenario(scenario, integrate)
         const texts = new Set(docs.map((d) => d.text()))
         expect(texts.size).toBe(1)
