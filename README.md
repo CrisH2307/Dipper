@@ -1,0 +1,151 @@
+# Dipper
+
+A collaborative text editor built on a text CRDT written from scratch in TypeScript. No Yjs, no Automerge, no other CRDT or sync library. Two or more people type in the same document, offline or online, and every copy ends with the same text.
+
+The point of the project is to be able to explain every part: why the ordering rule is what it is, why the data structure is what it is, and what was measured. The reasoning is in [docs/DESIGN.md](docs/DESIGN.md), the sources in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## What is in it
+
+- **Core** (`packages/core`): the CRDT. One op per code point, IDs of the form `(agent, seq)`, two ordering rules behind one interface (RGA and FugueMax), a balanced tree store, a causal buffer, snapshots and a presence table.
+- **Server** (`packages/server`): a WebSocket relay. It checks each op, appends it to a log on disk and sends it to the other clients of the document. It also saves snapshots and passes carets on.
+- **Client** (`packages/client`): a browser page with a CodeMirror 6 editor (and a textarea fallback), a sync client with reconnect, an offline queue in IndexedDB and remote carets. Two more pages show RGA next to FugueMax, and step through a fuzz seed.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph TabA["Browser tab A"]
+    EA["Editor (CodeMirror 6 or textarea)"] <--> BA["Binding: edits to ops, ops to edits"]
+    BA <--> DA["Doc (core CRDT)"]
+    DA <--> SA["Sync client"]
+    DA --> QA["Offline queue (IndexedDB)"]
+    QA -. "restored on load" .-> DA
+  end
+  subgraph Relay["Relay (Node)"]
+    R["Rules: causal check, dedup, fan out"] --> L[("Op log, JSON Lines")]
+    R --> S[("Snapshot file")]
+  end
+  subgraph TabB["Browser tab B"]
+    SB["Sync client"] <--> DB["Doc (core CRDT)"]
+    DB <--> BB["Binding"] <--> EB["Editor"]
+  end
+  SA <-- "hello, welcome, ops, ack, presence (JSON over WebSocket)" --> R
+  R <-- "same protocol" --> SB
+```
+
+Inside `Doc`:
+
+```mermaid
+flowchart TB
+  A["insert / delete at an index"] --> B["Tree store: index to item in O(log n)"]
+  B --> C["Op: id, origins, parents"]
+  D["Remote op"] --> E["Causal buffer and dedup"]
+  E --> F["Integrate: RGA or FugueMax decides the place"]
+  C --> F
+  F --> G["Tree store: runs of characters in a B-tree, counts per child"]
+  G --> H["Change listeners: editor binding, sync client, offline queue"]
+```
+
+How the parts talk:
+
+1. A keystroke becomes one op per code point. The op names the characters it was typed between, by ID, not by index.
+2. The sync client sends the op to the relay. The relay appends it to the log only if everything it depends on is already there, then sends it to the other tabs.
+3. Each tab places the op with the same ordering rule, so all tabs reach the same order whatever order the ops arrive in.
+4. A tab that was away says which ops it has (a version vector) and gets exactly the ones it lacks. A tab with nothing gets a snapshot and the ops logged after it.
+
+## How to run
+
+Needs Node 22.18 or newer.
+
+```bash
+npm ci
+npm run dev
+```
+
+This starts the relay on port 8787 and the pages on port 5173. Open http://localhost:5173/?doc=demo in two tabs and type in both.
+
+| Page | What it shows |
+| --- | --- |
+| `http://localhost:5173/?doc=demo` | The editor. Add `&editor=textarea` for the fallback editor. |
+| `http://localhost:5173/compare.html` | The same concurrent edits under RGA and under FugueMax, side by side. |
+| `http://localhost:5173/lab.html` | One fuzz seed, step by step. |
+
+Things to try in the editor: type in both tabs at once, press "Go offline" in one tab and edit in both and go back online, reload a tab while it is offline, stop and restart `npm run dev`, move the caret in one tab and watch it in the other.
+
+Other commands:
+
+| Command | What it does |
+| --- | --- |
+| `npm test` | All unit, property and acceptance tests (vitest). |
+| `npm run fuzz` | The convergence fuzzer: 10,000 seeded runs for each ordering rule. |
+| `npm run bench` | Replays real editing traces and prints the timings. Takes about 13 minutes. |
+| `npm run typecheck` | Type checks core, client and server. |
+| `npm run build:client` | Builds the pages into `packages/client/dist`. |
+
+The relay reads `PORT` (default 8787) and `DATA_DIR` (default `data`).
+
+## Milestones
+
+| | What | How it is checked |
+| --- | --- | --- |
+| M1 | RGA core library | Unit tests for insert, delete, merge, out of order delivery. |
+| M2 | Convergence fuzzer | 10,000 seeded runs: random edits on several replicas, random delivery order, every replica must end identical. |
+| M3 | FugueMax ordering | Tests that show RGA interleaves two words typed backward at one spot and FugueMax does not. |
+| M4 | Balanced tree store | Every fuzz seed compares the tree with the simple linear store item by item. Benchmarks before and after. |
+| M5 | Relay and browser editor | The relay against real WebSocket connections, a sync fuzz test on a simulated network, the editor binding in Node. |
+| M6 | Offline edits, snapshots, presence | The real relay, sync client and offline queue together: offline edits, lost acks, reloads and restarts, with every op in the log exactly once. |
+
+The stretch goal, eg-walker, is not built. [docs/PROGRESS.md](docs/PROGRESS.md) has what was done and what was not for each milestone.
+
+## Benchmark results
+
+Measured on one machine (4 core Intel Xeon at 2.30 GHz, a virtual machine, Node 22.23), on the automerge-paper editing trace: 259,778 single character edits by one author, final length 104,852. Medians of 10 runs after 3 warmup runs unless noted. Full method, a second trace and the limits of these numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+| Metric | Linear store (before M4) | Tree store (after M4) | Ratio |
+| --- | --- | --- | --- |
+| Local apply | 77,961 ms (3 runs after 1 warmup) | 357 ms | 219x |
+| Remote apply | 13,238 ms | 175 ms | 76x |
+| Load (parse JSON op log, apply) | 13,830 ms | 479 ms | 29x |
+| Heap after GC, whole document | 102.3 MB | 79.3 MB | 1.3x |
+| Heap after GC, store alone | 47.8 MB | 5.6 MB | 8.5x |
+
+Snapshots (M6), one run on the same trace and machine:
+
+| | Op log | Snapshot |
+| --- | --- | --- |
+| JSON size | 53.2 MB | 1.92 MB |
+| gzip size | 4.27 MB | 0.25 MB |
+| Parse and load into an empty document | 545 ms | 255 ms |
+
+What these numbers do not show: the traces have one author at a time, so the cost of the ordering rule under heavy concurrency is not measured, and it is one machine and one Node version.
+
+## The main design choices, in one line each
+
+Each has a longer "why", with the options that were turned down, in [docs/DESIGN.md](docs/DESIGN.md). The first one is in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+- **A CRDT, not operational transformation**: most deployed OT systems rely on one server to fix a total order. A CRDT merges without that, at the cost of an ID per character and tombstones, which is what makes offline editing simple.
+- **FugueMax as the default ordering**: RGA mixes two words typed backward at the same spot. FugueMax is proven not to interleave in either direction. RGA stays in the code so the difference can be shown.
+- **IDs, not indexes**: an op names its neighbours by ID. Indexes go stale with every concurrent edit, IDs do not. Carets use the same idea.
+- **A B-tree of runs**: finding the item at an index is O(log n) instead of O(n), and a typed run of characters costs one object.
+- **A relay, not peer to peer**: browsers cannot accept connections. The relay orders nothing, it only checks, logs and forwards.
+- **Version vectors for catch up**: "everything I have from each agent" is one number per agent, and one handshake covers first load and reconnect.
+- **At least once delivery with idempotent apply**: a repeat is ignored by the relay and by `Doc.apply`, so a lost ack costs a resend and nothing else.
+- **The op log is the truth, a snapshot is a cache**: a snapshot can be deleted and rebuilt.
+
+## What is not proven and not done
+
+- The pages were not opened in a real browser where this was built. Everything below the DOM is tested in Node. The IndexedDB adapter, the caret drawing and the page wiring are the untested part.
+- The tree store and the FugueMax list form are tested against simpler versions (10,000 seeds per ordering, a real trace), not proven equal to them.
+- No auth, no Origin check, no back pressure and no rate limits on the relay. It is a demo relay for a trusted network.
+- The op log is never truncated and tombstones are never collected.
+- No undo.
+
+## Documents
+
+- [docs/RESEARCH.md](docs/RESEARCH.md): what was read and what was taken from it, with citations. Longer notes in `docs/research/`.
+- [docs/PLAN.md](docs/PLAN.md): the milestones and their acceptance tests.
+- [docs/DESIGN.md](docs/DESIGN.md): the why of each design decision.
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md): method and full results.
+- [docs/PROGRESS.md](docs/PROGRESS.md): done, checked, not done, per milestone.
+
+The editing traces in `packages/core/bench/traces/` come from josephg/editing-traces under CC BY 4.0. See `ATTRIBUTION.md` there.

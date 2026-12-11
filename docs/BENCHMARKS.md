@@ -25,7 +25,7 @@ Each number is taken 3 times as warmup and then 10 times, all in one process, an
 
 - **Local apply.** A new document replays every edit of the trace through `Doc.insert` and `Doc.delete`, the way an editor would call them. This covers finding the position, creating one op per character, placing the item and appending to the op log. Afterwards the text must equal the `endContent` recorded in the trace, or the benchmark stops.
 - **Remote apply.** A second document receives all ops of the first through `Doc.applyAll`, in the order they were made. This is a peer catching up from nothing. It covers the shape check of each op, the causal readiness check, placing the item and appending to the log.
-- **Load.** The time from a saved document to a usable one. Dipper has no snapshot format yet, so the saved form is the op log as one JSON string. Load is `JSON.parse` of that string plus `applyAll` into a new document. The string is already in memory: no disk read is timed.
+- **Load.** The time from a saved document to a usable one. When this was measured Dipper had no snapshot format, so the saved form is the op log as one JSON string. Snapshots came in M6 and are measured in the section "Snapshots" below. Load is `JSON.parse` of that string plus `applyAll` into a new document. The string is already in memory: no disk read is timed.
 - **heapUsed after GC, whole document.** `process.memoryUsage().heapUsed` after three forced collections with a loaded document alive, minus the same reading taken just before loading. It includes the op log, the store and the version bookkeeping.
 - **heapUsed after GC, store alone.** The same difference for a bare store with no document around it. The store is fed the exact `insertAt` and `markDeleted` calls that the document made, recorded once and parsed fresh from JSON for every run, so nothing else keeps the items alive.
 
@@ -112,6 +112,18 @@ Store contents: 23,720 items (21,362 visible) in 2,673 runs, 141 leaves, height 
 | Load | 4.5x |
 | heapUsed, whole document | 1.4x |
 | heapUsed, store alone | 7.3x |
+
+## Snapshots
+
+Added in M6. One run, not a median, on the same machine as above, with FugueMax on the automerge-paper trace. The script replays the trace into a document, writes the op log as JSON Lines and the snapshot as JSON, and loads each into an empty document.
+
+| | Op log | Snapshot |
+| --- | --- | --- |
+| JSON size | 53,180,817 bytes | 1,922,978 bytes (27.7x smaller) |
+| gzip size | 4,270,123 bytes | 249,846 bytes |
+| Parse and load into an empty document | 545 ms | 255 ms |
+
+Building the snapshot from the loaded document took 33 ms. It holds 182,315 items in 10,824 runs. Both loaded documents had the same text as the original. The op log here is one JSON object per op, which is what the relay stores and sends. The load time for the op log differs from the 479 ms median in the table above because this is a single run that also splits the log into lines.
 
 ## Reading the numbers
 
