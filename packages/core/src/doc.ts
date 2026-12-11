@@ -162,6 +162,28 @@ export class Doc {
    * Call `listener` for every change to the visible text, local or remote,
    * in the order applied. Returns a function that stops the calls.
    */
+  /**
+   * A caret at visible position `pos`, as the ID of the character to its
+   * left, or null for the start of the document. Stored this way a caret
+   * keeps its place while other replicas insert and delete around it.
+   */
+  anchorAt(pos: number): Id | null {
+    if (!Number.isInteger(pos) || pos < 0 || pos > this.length) throw new RangeError(`position ${pos} out of range`)
+    return pos === 0 ? null : this.store.get(this.store.rawIndexOfVisible(pos - 1)).id
+  }
+
+  /**
+   * The visible position of a caret made by `anchorAt`: just right of its
+   * character, or where that character was if it has been deleted since.
+   * Undefined when the character has not arrived at this replica yet.
+   */
+  posOfAnchor(anchor: Id | null): number | undefined {
+    if (anchor === null) return 0
+    const raw = this.store.indexOfId(anchor)
+    if (raw < 0) return undefined
+    return this.store.visibleIndexOfRaw(raw) + (this.store.get(raw).deleted ? 0 : 1)
+  }
+
   onChange(listener: ChangeListener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
