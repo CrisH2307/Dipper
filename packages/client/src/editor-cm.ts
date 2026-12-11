@@ -3,7 +3,7 @@ import { EditorView, keymap, placeholder } from '@codemirror/view'
 import { bindDoc, bindingExtension, countCodePoints, fromDoc, toText } from './binding.ts'
 import type { Binding } from './binding.ts'
 import { caretExtension, placeCarets, setCarets } from './carets-cm.ts'
-import { EDITOR_LABEL, PLACEHOLDER } from './editor.ts'
+import { EDITOR_LABEL, PLACEHOLDER, isHistoryInput } from './editor.ts'
 import type { CreateEditor } from './editor.ts'
 
 // Colors come from the page stylesheet, so the editor follows light and dark with the rest of the page.
@@ -48,6 +48,13 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
           if (update.selectionSet || ownEdit) reportSelection(update.state)
         }),
         keymap.of([{ key: 'Enter', run: insertNewline }]),
+        EditorView.domEventHandlers({
+          beforeinput: (event) => {
+            if (!isHistoryInput(event)) return false
+            event.preventDefault()
+            return true
+          },
+        }),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({ 'aria-label': EDITOR_LABEL }),
         placeholder(PLACEHOLDER),

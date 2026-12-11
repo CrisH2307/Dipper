@@ -140,7 +140,7 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 - The tree store and the FugueMax list form are tested against simpler versions (10,000 seeds per ordering, a real trace), not proven equal to them.
 - No auth, no Origin check, no back pressure and no rate limits on the relay. It is a demo relay for a trusted network.
 - The op log is never truncated and tombstones are never collected.
-- No undo.
+- No undo. The undo and redo keys do nothing: the browser's own undo is cancelled, because it knows nothing about edits from other tabs.
 
 ## Documents
 
