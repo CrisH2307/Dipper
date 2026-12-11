@@ -1,0 +1,14 @@
+{
+  "name": "@dipper/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
+    "@dipper/core": "*"
+  },
+  "devDependencies": {
+    "vite": "8.4.2"
+  }
+}
