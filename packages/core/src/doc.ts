@@ -13,6 +13,17 @@ export interface DocOptions {
 }
 
 /**
+ * What one applied op did to the visible text. An editor replays these to
+ * keep its own buffer in step. A delete of an already deleted character
+ * changes nothing and reports nothing.
+ */
+export type TextChange =
+  | { readonly kind: 'ins'; readonly pos: number; readonly text: string; readonly local: boolean; readonly op: Op }
+  | { readonly kind: 'del'; readonly pos: number; readonly local: boolean; readonly op: Op }
+
+export type ChangeListener = (change: TextChange) => void
+
+/**
  * One replica of a text document.
  *
  * Remote ops may arrive in any order and more than once. An op is applied
@@ -33,6 +44,7 @@ export class Doc {
   // cost about a fifth of remote apply time (docs/BENCHMARKS.md).
   private readonly frontier = new Map<string, Id>()
   private readonly log: Op[] = []
+  private readonly listeners = new Set<ChangeListener>()
   private maxLamport = 0
 
   constructor(agent: string, options: DocOptions = {}) {
@@ -94,6 +106,15 @@ export class Doc {
     return id.seq < (this.next.get(id.agent) ?? 0)
   }
 
+  /**
+   * Call `listener` for every change to the visible text, local or remote,
+   * in the order applied. Returns a function that stops the calls.
+   */
+  onChange(listener: ChangeListener): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
   // ----- local edits -----
 
   /** Insert `text` at visible position `pos`. Returns the ops to broadcast. */
@@ -113,7 +134,7 @@ export class Doc {
         originLeft,
         originRight,
       }
-      this.applyReady(op)
+      this.applyReady(op, true)
       ops.push(op)
       pos++
     }
@@ -129,7 +150,7 @@ export class Doc {
     for (let n = 0; n < count; n++) {
       const target = this.store.get(this.store.rawIndexOfVisible(pos)).id
       const op: DeleteOp = { kind: 'del', ...this.nextMeta(pos), target }
-      this.applyReady(op)
+      this.applyReady(op, true)
       ops.push(op)
     }
     return ops
@@ -195,7 +216,11 @@ export class Doc {
     return applied
   }
 
-  private applyReady(op: Op): void {
+  private emit(change: TextChange): void {
+    for (const listener of this.listeners) listener(change)
+  }
+
+  private applyReady(op: Op, local = false): void {
     if (op.kind === 'ins') {
       const item: Item = {
         id: op.id,
@@ -208,10 +233,14 @@ export class Doc {
       for (const ref of [op.originLeft, op.originRight]) {
         if (ref !== null && this.store.byId(ref) === undefined) throw new Error(`op ${idKey(op.id)} refers to unknown ${idKey(ref)}`)
       }
-      this.store.insertAt(this.integrate(this.store, item), item)
+      const raw = this.integrate(this.store, item)
+      this.store.insertAt(raw, item)
+      if (this.listeners.size > 0) this.emit({ kind: 'ins', pos: this.store.visibleIndexOfRaw(raw), text: op.content, local, op })
     } else {
       if (this.store.byId(op.target) === undefined) throw new Error(`op ${idKey(op.id)} deletes unknown ${idKey(op.target)}`)
-      this.store.markDeleted(op.target)
+      // The position must be read before the character is hidden.
+      const pos = this.listeners.size > 0 ? this.store.visibleIndexOfRaw(this.store.indexOfId(op.target)) : 0
+      if (this.store.markDeleted(op.target) && this.listeners.size > 0) this.emit({ kind: 'del', pos, local, op })
     }
     this.next.set(op.id.agent, op.id.seq + 1)
     this.maxLamport = Math.max(this.maxLamport, op.lamport)
