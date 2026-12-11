@@ -202,7 +202,7 @@ const simulate = async (seed: number, steps: number) => {
     actions[0]!()
   }
 
-  // The log as the relay serves it to an empty client.
+  // The whole log. The version is not empty, so the relay sends ops and never a snapshot.
   let log: readonly Op[] = []
   const reader: Connection = {
     send: (data) => {
@@ -212,7 +212,7 @@ const simulate = async (seed: number, steps: number) => {
     close: () => {},
     isOpen: () => true,
   }
-  relay.receive(reader, JSON.stringify({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'hello', doc: 'notes', agent: 'reader', version: {} }))
+  relay.receive(reader, JSON.stringify({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'hello', doc: 'notes', agent: 'reader', version: { reader: 0 } }))
   relay.disconnect(reader)
   return { peers, log, counts }
 }

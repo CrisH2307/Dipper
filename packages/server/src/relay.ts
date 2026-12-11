@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION, ProtocolError, decode, encode, nextSeq } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, Op, OpsMessage, ServerMessage, Version } from '@dipper/core'
-import type { OpLogStore, OpLogStores } from './store/types.ts'
+import { SNAPSHOT_EVERY, buildSnapshot } from './snapshot.ts'
+import type { OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
 /** One client as the relay sees it. The socket code implements this, tests fake it. */
 export interface Connection {
@@ -23,6 +24,13 @@ interface Session {
   ended: boolean
 }
 
+export interface RelayOptions {
+  /** Take a snapshot once this many ops were logged after the last one. */
+  readonly snapshotEvery?: number
+  /** Told when a snapshot could not be built or saved. The relay carries on without it. */
+  readonly onSnapshotError?: (docName: string, error: unknown) => void
+}
+
 /** What the relay holds for one open document. All of it can be rebuilt from the log. */
 interface Room {
   readonly name: string
@@ -34,6 +42,8 @@ interface Room {
   readonly logged: Map<string, boolean[]>
   /** Live connections by agent. At most one per agent. */
   readonly sessions: Map<string, Session>
+  /** Newest saved snapshot that fits the log, sent to clients that join with nothing. */
+  snapshot: SavedSnapshot | null
 }
 
 type Verdict =
@@ -45,9 +55,11 @@ type Verdict =
 /**
  * The relay: checks messages, appends ops to the log, fans them out.
  *
- * It holds no document state and never decides an order. The log stays in a
- * causal order because an op is appended only after everything it refers to,
- * so any replica can apply the log front to back. No socket code lives here:
+ * It never decides an order. The log stays in a causal order because an op is
+ * appended only after everything it refers to, so any replica can apply the
+ * log front to back. Between snapshots it holds no document: a snapshot is
+ * built from the log with the code every client runs, saved, and the document
+ * is dropped again (see `buildSnapshot`). No socket code lives here:
  * the caller hands in frames with `receive` and reports closed sockets with
  * `disconnect`.
  */
@@ -55,9 +67,14 @@ export class Relay {
   private readonly stores: OpLogStores
   private readonly sessions = new Map<Connection, Session>()
   private readonly rooms = new Map<string, Room>()
+  private readonly snapshotEvery: number
+  private readonly onSnapshotError: (docName: string, error: unknown) => void
 
-  constructor(stores: OpLogStores) {
+  constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
+    this.snapshotEvery = options.snapshotEvery ?? SNAPSHOT_EVERY
+    if (!Number.isInteger(this.snapshotEvery) || this.snapshotEvery < 1) throw new RangeError(`snapshotEvery must be a whole number above 0, got ${this.snapshotEvery}`)
+    this.onSnapshotError = options.onSnapshotError ?? (() => {})
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
@@ -136,11 +153,15 @@ export class Relay {
     session.room = room
     session.agent = hello.agent
     room.sessions.set(hello.agent, session)
+    // A client with nothing gets the snapshot and only the ops after it. Any
+    // other client gets ops: a snapshot cannot be merged into a document.
+    const saved = Object.keys(hello.version).length === 0 ? room.snapshot : null
     const ops = room.log
-      .readFrom(0)
+      .readFrom(saved?.seq ?? 0)
       .filter((entry) => entry.op.id.seq >= nextSeq(hello.version, entry.op.id.agent))
       .map((entry) => entry.op)
-    this.send(session, { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops }, algorithm)
+    const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops }
+    this.send(session, saved === null ? welcome : { ...welcome, snapshot: saved.snapshot }, algorithm)
   }
 
   private onOps(session: Session, room: Room, message: OpsMessage): void {
@@ -185,20 +206,42 @@ export class Relay {
       }
     }
     if (stopped !== null) this.fail(session, stopped.code, stopped.why, room.log.algorithm)
+    // Last, so nobody waits for a snapshot before seeing the ops that caused it.
+    if (this.rooms.get(room.name) === room && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
+  }
+
+  /** Build and save a snapshot of the whole log. A failure costs a longer join, nothing else. */
+  private takeSnapshot(room: Room): void {
+    try {
+      const saved = buildSnapshot(room.log, room.snapshot)
+      if (saved === null || saved === room.snapshot) return
+      room.log.saveSnapshot(saved)
+      room.snapshot = saved
+    } catch (e) {
+      this.onSnapshotError(room.name, e)
+    }
   }
 
   /** Open the log of a document and rebuild the room from it. */
   private load(name: string, algorithm: string): Room {
     const log = this.stores.open(name, algorithm)
     const logged = new Map<string, boolean[]>()
+    let snapshot = log.loadSnapshot()
+    // A snapshot file may be left over from another log of the same name. It
+    // is used only if it covers exactly the ops the log starts with.
+    const check = (seq: number): void => {
+      if (snapshot !== null && snapshot.seq === seq && !sameVersion(snapshot.snapshot.version, versionOf(logged))) snapshot = null
+    }
     for (const { seq, op } of log.readFrom(0)) {
+      check(seq)
       if (judge(logged, op) !== 'new') {
         log.close()
         throw new Error(`log of ${name} is not in causal order at sequence number ${seq}`)
       }
       record(logged, op)
     }
-    const room: Room = { name, log, logged, sessions: new Map() }
+    check(log.size)
+    const room: Room = { name, log, logged, sessions: new Map(), snapshot }
     this.rooms.set(name, room)
     return room
   }
@@ -213,6 +256,8 @@ export class Relay {
 
   private unloadIfEmpty(room: Room): void {
     if (room.sessions.size > 0 || this.rooms.get(room.name) !== room) return
+    // The last client left: save its work as a snapshot for whoever opens the document next.
+    if (room.log.size > (room.snapshot?.seq ?? 0)) this.takeSnapshot(room)
     this.rooms.delete(room.name)
     room.log.close()
   }
@@ -262,6 +307,11 @@ const envelope = (body: Body, algorithm: string): string => encode({ v: PROTOCOL
 
 const versionOf = (logged: ReadonlyMap<string, boolean[]>): Version =>
   Object.fromEntries(Array.from(logged, ([agent, flags]) => [agent, flags.length]))
+
+const sameVersion = (a: Version, b: Version): boolean => {
+  const agents = new Set([...Object.keys(a), ...Object.keys(b)])
+  return [...agents].every((agent) => nextSeq(a, agent) === nextSeq(b, agent))
+}
 
 const record = (logged: Map<string, boolean[]>, op: Op): void => {
   const flags = logged.get(op.id.agent)

@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest'
+import { Doc, rgaIntegrate } from '@dipper/core'
+import type { Integrate, Op, Version } from '@dipper/core'
+import { Relay } from '../src/relay.ts'
+import type { RelayOptions } from '../src/relay.ts'
+import { SNAPSHOT_EVERY, buildSnapshot } from '../src/snapshot.ts'
+import { MemoryStores } from '../src/store/memory.ts'
+import type { OpLogStore, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
+import { Conn, frame, history } from './helpers.ts'
+
+const setup = (stores: OpLogStores = new MemoryStores(), options: RelayOptions = {}, algorithm = 'fuguemax', integrate?: Integrate) => {
+  const relay = new Relay(stores, options)
+  /** Say hello with `version` and build the document from the welcome, the way a client does. */
+  const join = (agent: string, version: Version = {}) => {
+    const conn = new Conn()
+    relay.receive(conn, frame({ t: 'hello', doc: 'notes', agent, version }, algorithm))
+    const [welcome] = conn.take()
+    if (welcome?.t !== 'welcome') throw new Error(`expected a welcome, got ${JSON.stringify(welcome)}`)
+    const doc = new Doc(agent, integrate === undefined ? {} : { integrate })
+    if (welcome.snapshot !== undefined) doc.loadSnapshot(welcome.snapshot)
+    doc.applyAll(welcome.ops)
+    return { conn, doc, welcome }
+  }
+  /** Send `ops` in batches of `size`. */
+  const push = (conn: Conn, ops: readonly Op[], size = 20): void => {
+    for (let i = 0; i < ops.length; i += size) relay.receive(conn, frame({ t: 'ops', ops: ops.slice(i, i + size) }, algorithm))
+  }
+  /** What the store holds, read with the relay's hold on the log released. */
+  const saved = (): { size: number; snapshot: SavedSnapshot | null } => {
+    const log = stores.open('notes', algorithm)
+    try {
+      return { size: log.size, snapshot: log.loadSnapshot() }
+    } finally {
+      log.close()
+    }
+  }
+  return { relay, stores, join, push, saved }
+}
+
+/** `inner` with some calls of every log it opens replaced. */
+const wrap = (inner: OpLogStores, replace: (log: OpLogStore) => Partial<OpLogStore>): OpLogStores => ({
+  open: (name, algorithm) => {
+    const log = inner.open(name, algorithm)
+    const base: OpLogStore = {
+      docName: log.docName,
+      algorithm: log.algorithm,
+      get size() {
+        return log.size
+      },
+      append: (ops) => log.append(ops),
+      readFrom: (seq) => log.readFrom(seq),
+      saveSnapshot: (snapshot) => log.saveSnapshot(snapshot),
+      loadSnapshot: () => log.loadSnapshot(),
+      close: () => log.close(),
+    }
+    return Object.assign(base, replace(log))
+  },
+})
+
+describe('buildSnapshot', () => {
+  it('covers the whole log, built from nothing or from an earlier snapshot (40 seeds)', () => {
+    for (let seed = 0; seed < 40; seed++) {
+      const { ops, reference } = history(seed)
+      const log = new MemoryStores().open('notes', 'fuguemax')
+      const half = Math.floor(ops.length / 2)
+      log.append(ops.slice(0, half))
+      const early = buildSnapshot(log, null)
+      expect(early?.seq, `seed ${seed}`).toBe(half)
+      log.append(ops.slice(half))
+      const late = buildSnapshot(log, early)
+      expect(late, `seed ${seed}`).toEqual(buildSnapshot(log, null))
+      expect(late?.seq, `seed ${seed}`).toBe(ops.length)
+      expect(buildSnapshot(log, late), `seed ${seed}`).toBe(late)
+
+      const copy = new Doc('copy')
+      copy.loadSnapshot(late!.snapshot)
+      expect(copy.text(), `seed ${seed}`).toBe(reference.text())
+      expect(copy.itemIds(), `seed ${seed}`).toEqual(reference.itemIds())
+      expect(copy.version(), `seed ${seed}`).toEqual(reference.version())
+    }
+  })
+
+  it('starts again from the log when the earlier snapshot does not fit it', () => {
+    const { ops, reference } = history(1)
+    const other = new Doc('dan')
+    other.insert(0, 'not this document')
+    const log = new MemoryStores().open('notes', 'fuguemax')
+    log.append(ops)
+    const built = buildSnapshot(log, { seq: 5, snapshot: other.snapshot() })
+    expect(built).toEqual(buildSnapshot(log, null))
+    const copy = new Doc('copy')
+    copy.loadSnapshot(built!.snapshot)
+    expect(copy.text()).toBe(reference.text())
+  })
+
+  it('builds nothing for an empty log or an ordering rule it does not know', () => {
+    const stores = new MemoryStores()
+    expect(buildSnapshot(stores.open('empty', 'fuguemax'), null)).toBeNull()
+    const log = stores.open('notes', 'some-later-rule')
+    log.append(history(2).ops)
+    expect(buildSnapshot(log, null)).toBeNull()
+  })
+
+  it('uses the ordering rule of the log', () => {
+    const { ops, reference } = history(3, 120, rgaIntegrate)
+    const log = new MemoryStores().open('notes', 'rga')
+    log.append(ops)
+    const built = buildSnapshot(log, null)
+    expect(built?.snapshot.algorithm).toBe('rga')
+    const copy = new Doc('copy', { integrate: rgaIntegrate })
+    copy.loadSnapshot(built!.snapshot)
+    expect(copy.itemIds()).toEqual(reference.itemIds())
+  })
+})
+
+describe('relay snapshots', () => {
+  it('snapshots every 1,000 logged ops unless told otherwise', () => {
+    expect(SNAPSHOT_EVERY).toBe(1000)
+    expect(() => new Relay(new MemoryStores(), { snapshotEvery: 0 })).toThrow(RangeError)
+  })
+
+  it('saves a snapshot every N logged ops and sends it to a client that has nothing (20 seeds)', () => {
+    for (let seed = 0; seed < 20; seed++) {
+      const { ops, reference } = history(seed, 200)
+      const { join, push } = setup(new MemoryStores(), { snapshotEvery: 50 })
+      const writer = join('writer')
+      expect(writer.welcome.snapshot, `seed ${seed}`).toBeUndefined()
+      push(writer.conn, ops)
+
+      const fresh = join('fresh')
+      expect(fresh.welcome.snapshot, `seed ${seed}`).toBeDefined()
+      expect(fresh.welcome.ops.length, `seed ${seed}`).toBeLessThan(50)
+      expect(fresh.welcome.version, `seed ${seed}`).toEqual(reference.version())
+      expect(fresh.doc.text(), `seed ${seed}`).toBe(reference.text())
+      expect(fresh.doc.itemIds(), `seed ${seed}`).toEqual(reference.itemIds())
+
+      // A client that holds anything gets ops: a snapshot cannot be merged into a document.
+      const returning = join('returning', { ann: 1 })
+      expect(returning.welcome.snapshot, `seed ${seed}`).toBeUndefined()
+      expect(returning.welcome.ops.length, `seed ${seed}`).toBe(ops.length - 1)
+    }
+  })
+
+  it('serves the same document after a restart, from the snapshot and the ops logged after it (20 seeds)', () => {
+    let tails = 0
+    for (let seed = 0; seed < 20; seed++) {
+      const { ops, reference } = history(seed, 200)
+      const stores = new MemoryStores()
+      const before = setup(stores, { snapshotEvery: 40 })
+      before.push(before.join('writer').conn, ops, 7)
+      // Closed with the writer still connected, so the newest snapshot is older than the log.
+      before.relay.close()
+
+      const after = setup(stores)
+      const { size, snapshot } = after.saved()
+      expect(size, `seed ${seed}`).toBe(ops.length)
+      expect(snapshot!.seq, `seed ${seed}`).toBeGreaterThan(0)
+      expect(snapshot!.seq, `seed ${seed}`).toBeLessThanOrEqual(size)
+      tails += size - snapshot!.seq
+
+      const fresh = after.join('fresh')
+      expect(fresh.welcome.snapshot, `seed ${seed}`).toEqual(snapshot!.snapshot)
+      expect(fresh.welcome.ops, `seed ${seed}`).toEqual(ops.slice(snapshot!.seq))
+      expect(fresh.doc.text(), `seed ${seed}`).toBe(reference.text())
+      expect(fresh.doc.itemIds(), `seed ${seed}`).toEqual(reference.itemIds())
+
+      // A document loaded from the snapshot and one replayed op by op keep converging.
+      const replayed = after.join('replayed', { replayed: 0 })
+      expect(replayed.welcome.snapshot, `seed ${seed}`).toBeUndefined()
+      expect(replayed.doc.itemIds(), `seed ${seed}`).toEqual(reference.itemIds())
+      fresh.conn.take()
+      const mine = fresh.doc.insert(Math.floor(fresh.doc.length / 2), 'new')
+      const theirs = replayed.doc.insert(0, 'top')
+      after.push(fresh.conn, mine)
+      after.push(replayed.conn, theirs)
+      for (const [from, to] of [[fresh, replayed], [replayed, fresh]] as const) {
+        for (const message of from.conn.take()) if (message.t === 'ops') from.doc.applyAll(message.ops)
+        expect(to.conn.closed, `seed ${seed}`).toBe(false)
+      }
+      expect(fresh.doc.text(), `seed ${seed}`).toBe(replayed.doc.text())
+      expect(fresh.doc.itemIds(), `seed ${seed}`).toEqual(replayed.doc.itemIds())
+    }
+    // Guards against a run where every snapshot happened to cover its whole log.
+    expect(tails).toBeGreaterThan(100)
+  })
+
+  it('saves a snapshot of the whole log when the last client leaves', () => {
+    const { ops, reference } = history(4)
+    const { relay, join, push, saved } = setup()
+    const a = join('ann-2')
+    const b = join('bob-2')
+    push(a.conn, ops)
+    relay.disconnect(a.conn)
+    relay.disconnect(b.conn)
+    const { size, snapshot } = saved()
+    expect(snapshot?.seq).toBe(size)
+    const copy = new Doc('copy')
+    copy.loadSnapshot(snapshot!.snapshot)
+    expect(copy.text()).toBe(reference.text())
+  })
+
+  it('sends an rga snapshot for an rga document', () => {
+    const { ops, reference } = history(5, 120, rgaIntegrate)
+    const { join, push } = setup(new MemoryStores(), { snapshotEvery: 30 }, 'rga', rgaIntegrate)
+    push(join('writer').conn, ops)
+    const fresh = join('fresh')
+    expect(fresh.welcome.snapshot?.algorithm).toBe('rga')
+    expect(fresh.doc.itemIds()).toEqual(reference.itemIds())
+  })
+
+  it('ignores a saved snapshot that belongs to another log of the same name, then replaces it', () => {
+    const { ops, reference } = history(6)
+    const inner = new MemoryStores()
+    const seedLog = inner.open('notes', 'fuguemax')
+    seedLog.append(ops)
+    seedLog.close()
+    const other = new Doc('dan')
+    other.insert(0, 'not this document')
+    const stale: SavedSnapshot = { seq: 5, snapshot: other.snapshot() }
+    let serveStale = true
+    const { relay, join, saved } = setup(wrap(inner, (log) => ({ loadSnapshot: () => (serveStale ? stale : log.loadSnapshot()) })))
+
+    const fresh = join('fresh')
+    expect(fresh.welcome.snapshot).toBeUndefined()
+    expect(fresh.welcome.ops).toEqual(ops)
+    relay.disconnect(fresh.conn)
+    serveStale = false
+    const { size, snapshot } = saved()
+    expect(snapshot?.seq).toBe(size)
+    expect(snapshot?.snapshot.version).toEqual(reference.version())
+  })
+
+  it('carries on without a snapshot when one cannot be saved, and reports it', () => {
+    const { ops, reference } = history(7)
+    const errors: string[] = []
+    const stores = wrap(new MemoryStores(), () => ({
+      saveSnapshot: () => {
+        throw new Error('disk full')
+      },
+    }))
+    const { join, push } = setup(stores, { snapshotEvery: 30, onSnapshotError: (doc, e) => errors.push(`${doc}: ${(e as Error).message}`) })
+    const writer = join('writer')
+    push(writer.conn, ops)
+    expect(writer.conn.closed).toBe(false)
+    expect(writer.conn.take().every((m) => m.t === 'ack')).toBe(true)
+    expect(errors.length).toBeGreaterThan(0)
+    expect(errors[0]).toBe('notes: disk full')
+    const fresh = join('fresh')
+    expect(fresh.welcome.snapshot).toBeUndefined()
+    expect(fresh.doc.text()).toBe(reference.text())
+  })
+
+  it('takes no snapshot of a document whose ordering rule it does not know', () => {
+    const errors: unknown[] = []
+    const { relay, join, push, saved } = setup(new MemoryStores(), { snapshotEvery: 10, onSnapshotError: (_, e) => errors.push(e) }, 'some-later-rule')
+    const writer = join('writer')
+    push(writer.conn, history(8).ops)
+    relay.disconnect(writer.conn)
+    expect(saved().snapshot).toBeNull()
+    expect(errors).toEqual([])
+  })
+})

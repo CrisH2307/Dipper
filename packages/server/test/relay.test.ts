@@ -55,10 +55,13 @@ const setup = (stores: OpLogStores = new MemoryStores()) => {
     return conn
   }
   const send = (conn: FakeConn, batch: readonly Op[], algorithm?: string): void => relay.receive(conn, frame({ t: 'ops', ops: batch }, algorithm))
-  /** What a client with an empty document is sent: the whole log, in log order. */
+  /**
+   * The whole log, in log order. The version names an agent at 0: it covers
+   * nothing, but it is not empty, so the relay sends ops and never a snapshot.
+   */
   const logOf = (doc = 'notes', algorithm = FUGUE): Op[] => {
     const conn = new FakeConn()
-    hello(conn, 'log-reader', { doc, algorithm })
+    hello(conn, 'log-reader', { doc, algorithm, version: { 'log-reader': 0 } })
     const [welcome] = conn.take()
     relay.disconnect(conn)
     if (welcome?.t !== 'welcome') throw new Error(`expected a welcome, got ${JSON.stringify(welcome)}`)
@@ -475,8 +478,9 @@ describe('connections and documents', () => {
     relay.disconnect(b)
     stores.open('notes', FUGUE).close()
 
+    // A client that already holds something gets the ops it lacks.
     const c = new FakeConn()
-    hello(c, 'cat')
+    hello(c, 'cat', { version: { cat: 0 } })
     expect(c.take()).toEqual([expect.objectContaining({ t: 'welcome', ops: batch, version: { ann: 2 } })])
   })
 
@@ -558,6 +562,8 @@ describe('store failures', () => {
           return log.append(ops)
         },
         readFrom: (seq) => log.readFrom(seq),
+        saveSnapshot: (saved) => log.saveSnapshot(saved),
+        loadSnapshot: () => log.loadSnapshot(),
         close: () => log.close(),
       }
       return wrapped
