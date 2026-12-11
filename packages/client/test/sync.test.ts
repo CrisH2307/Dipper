@@ -241,6 +241,28 @@ describe('live edits', () => {
     expect(client.pending).toBe(3)
     expect(pendings).toEqual([1, 2, 3, 4, 0, 3])
   })
+
+  it('splits a large backlog into several ops messages, in order', () => {
+    const { doc, client, socket } = harness()
+    const ops = doc.insert(0, 'x'.repeat(1200))
+    client.start()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    const sent = socket().take()
+    expect(sent.map((m) => (m.t === 'ops' ? m.ops.length : m.t))).toEqual([500, 500, 200])
+    expect(sent.flatMap((m) => (m.t === 'ops' ? m.ops : []))).toEqual(ops)
+  })
+
+  it('splits a large edit made while live the same way', async () => {
+    const { doc, goLive } = harness()
+    const s = goLive()
+    const ops = doc.insert(0, 'x'.repeat(501))
+    await tick()
+    const sent = s.take()
+    expect(sent.map((m) => (m.t === 'ops' ? m.ops.length : m.t))).toEqual([500, 1])
+    expect(sent.flatMap((m) => (m.t === 'ops' ? m.ops : []))).toEqual(ops)
+  })
 })
 
 describe('offline', () => {

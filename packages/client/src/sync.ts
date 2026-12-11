@@ -44,6 +44,15 @@ export interface SyncOptions {
   readonly clearTimer?: (handle: unknown) => void
 }
 
+/**
+ * Most ops in one message. The relay refuses frames above 1 MiB, and an op is
+ * 170 to 270 bytes of JSON (measured, agent names of 3 to 36 characters), so
+ * a full batch is about an eighth of the limit. Without a cap, the backlog
+ * of a long offline session would be one frame that the relay refuses on
+ * every reconnect.
+ */
+const MAX_BATCH = 500
+
 const platformSocket: SocketFactory = (url, handlers) => {
   const ws = new WebSocket(url)
   ws.onopen = () => handlers.open()
@@ -186,8 +195,7 @@ export class SyncClient {
       case 'welcome': {
         this.doc.applyAll(message.ops)
         this.acked = { ...message.version }
-        const missing = this.doc.opsSince(message.version)
-        if (missing.length > 0) this.send({ t: 'ops', ops: missing })
+        this.sendOps(this.doc.opsSince(message.version))
         this.retryMs = this.options.retry?.baseMs ?? 250
         this.setStatus('live')
         this.reportPending()
@@ -239,7 +247,12 @@ export class SyncClient {
     if (this.outbox.length === 0 || this.state !== 'live') return
     const ops = this.outbox
     this.outbox = []
-    this.send({ t: 'ops', ops })
+    this.sendOps(ops)
+  }
+
+  /** Send ops in order, split into messages the relay will accept. */
+  private sendOps(ops: readonly Op[]): void {
+    for (let i = 0; i < ops.length; i += MAX_BATCH) this.send({ t: 'ops', ops: ops.slice(i, i + MAX_BATCH) })
   }
 
   private send(body: DistributiveOmit<ClientMessage, 'v' | 'algorithm'>): void {
