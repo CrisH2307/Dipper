@@ -350,3 +350,17 @@ describe('two editors', () => {
     })
   }
 })
+
+describe('loading a snapshot', () => {
+  it('replaces the editor text with the snapshot text and sends nothing back', () => {
+    const source = new Doc('ann')
+    source.insert(0, 'hi 😀\nthere')
+    source.delete(0, 1)
+    const p = new Peer('bob')
+    p.doc.loadSnapshot(source.snapshot())
+    expect(p.text).toBe('i 😀\nthere')
+    expect(p.doc.allOps()).toEqual([])
+    p.edit({ changes: { from: 0, insert: 'H' } })
+    expect(p.doc.text()).toBe('Hi 😀\nthere')
+  })
+})
