@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, decode, encode } from '@dipper/core'
+import { PROTOCOL_VERSION, decode, encode, nextSeq } from '@dipper/core'
 import type { ClientMessage, Doc, Op, ServerMessage, Version } from '@dipper/core'
 
 /**
@@ -89,7 +89,7 @@ export class SyncClient {
 
   /** Ops made here that the relay has not acknowledged yet. */
   get pending(): number {
-    return (this.doc.version()[this.doc.agent] ?? 0) - (this.acked[this.doc.agent] ?? 0)
+    return nextSeq(this.doc.version(), this.doc.agent) - nextSeq(this.acked, this.doc.agent)
   }
 
   /** Begin syncing. Safe to call once. */
@@ -197,8 +197,9 @@ export class SyncClient {
         this.doc.applyAll(message.ops)
         break
       case 'ack':
+        // Rebuilt by spreading, so an agent named `__proto__` stays an own key.
         for (const [agent, seq] of Object.entries(message.version)) {
-          if (seq > (this.acked[agent] ?? 0)) this.acked[agent] = seq
+          if (seq > nextSeq(this.acked, agent)) this.acked = { ...this.acked, [agent]: seq }
         }
         this.reportPending()
         break

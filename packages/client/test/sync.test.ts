@@ -207,6 +207,18 @@ describe('live edits', () => {
     expect(pendings).toEqual([1, 2, 3, 1, 0])
   })
 
+  it('counts pending ops for an agent named like a built in object member', () => {
+    for (const agent of ['constructor', '__proto__', 'toString']) {
+      const { doc, client, pendings, goLive } = harness(agent)
+      const s = goLive()
+      doc.insert(0, 'ab')
+      s.receive({ t: 'ack', version: JSON.parse(`{"${agent}":1}`) as Version })
+      expect(client.pending, agent).toBe(1)
+      s.receive({ t: 'ack', version: JSON.parse(`{"${agent}":2}`) as Version })
+      expect(pendings, agent).toEqual([1, 2, 1, 0])
+    }
+  })
+
   it('does not count remote ops as pending', () => {
     const { client, pendings, goLive } = harness()
     const s = goLive()
