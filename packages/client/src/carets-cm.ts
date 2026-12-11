@@ -17,12 +17,13 @@ export interface PlacedCaret {
 /**
  * Carets from code point positions to editor offsets. A position past the end
  * of the editor text is put at the end: carets are drawn a moment after the
- * text they belong to, and must never stop the editor.
+ * text they belong to, and must never stop the editor. `points` is the code
+ * point count of `text`, when the caller knows it.
  */
-export const placeCarets = (carets: readonly Caret[], text: Text): PlacedCaret[] => {
+export const placeCarets = (carets: readonly Caret[], text: Text, points?: number): PlacedCaret[] => {
   const offset = (index: number): number => {
     try {
-      return offsetOfCodePoint(text, index)
+      return offsetOfCodePoint(text, index, points)
     } catch {
       return text.length
     }

@@ -29,10 +29,10 @@ const insertNewline = (view: EditorView): boolean => {
  */
 export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) => {
   let binding: Binding | null = null
-  // Counts from the start of the text: O(document) for each move of the caret.
+  // Editor and document hold the same text here, so the document's length is the code point count of the editor text.
   const reportSelection = (state: EditorState): void => {
     const { head, anchor } = state.selection.main
-    hooks.onSelection?.(countCodePoints(state.doc, 0, head), countCodePoints(state.doc, 0, anchor))
+    hooks.onSelection?.(countCodePoints(state.doc, 0, head, doc.length), countCodePoints(state.doc, 0, anchor, doc.length))
   }
   const view = new EditorView({
     parent,
@@ -61,7 +61,7 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
   return {
     kind: 'codemirror',
     focus: () => view.focus(),
-    showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc)) }),
+    showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc, doc.length)) }),
     destroy: () => {
       bound.destroy()
       view.destroy()

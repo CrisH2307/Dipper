@@ -2,6 +2,7 @@ import { Annotation, EditorState, Text, Transaction } from '@codemirror/state'
 import type { Extension, TransactionSpec } from '@codemirror/state'
 import type { Doc, Op, TextChange } from '@dipper/core'
 import { codePointCount, codePointToUtf16, isLoneSurrogate, splitsPair, unitsAt } from './text/codepoints.ts'
+import { applyEdit } from './text/diff.ts'
 import type { TextEdit } from './text/diff.ts'
 
 /**
@@ -26,7 +27,18 @@ export const fromDoc = Annotation.define<boolean>()
  */
 export const toText = (text: string): Text => Text.of(text.split('\n'))
 
-export const countCodePoints = (text: Text, from: number, to: number): number => {
+/**
+ * True when no character of `text` takes two UTF-16 units, so a code point
+ * index and an offset are the same number. `points` is the number of code
+ * points in the whole text, which the caller knows from the `Doc` without
+ * reading the text. Each surrogate pair adds one unit and no code point, so
+ * the two counts are equal exactly when there is no pair.
+ */
+const hasNoPairs = (text: Text, points: number | undefined): boolean => points === text.length
+
+/** Code points between two offsets. With `points`, the code point count of the whole text, no text is read when it holds no pair. */
+export const countCodePoints = (text: Text, from: number, to: number, points?: number): number => {
+  if (hasNoPairs(text, points)) return to - from
   let count = 0
   // Chunks are whole lines or line breaks, so a pair is never cut by a chunk edge unless `from` or `to` cut it.
   for (const cursor = text.iterRange(from, to); !cursor.next().done; ) count += codePointCount(cursor.value)
@@ -36,8 +48,16 @@ export const countCodePoints = (text: Text, from: number, to: number): number =>
 const splitsPairAt = (text: Text, offset: number): boolean =>
   offset > 0 && offset < text.length && splitsPair(text.sliceString(offset - 1, offset + 1), 1)
 
-/** UTF-16 offset of the code point with this index. Scans from the start: O(document). */
-export const offsetOfCodePoint = (text: Text, index: number): number => {
+/**
+ * UTF-16 offset of the code point with this index. With `points`, the code
+ * point count of the whole text, the answer is the index itself when the text
+ * holds no pair. Otherwise it scans from the start: O(document).
+ */
+export const offsetOfCodePoint = (text: Text, index: number, points?: number): number => {
+  if (hasNoPairs(text, points)) {
+    if (index > text.length) throw new RangeError(`code point ${index} is past the end of the editor text`)
+    return index
+  }
   let offset = 0
   let left = index
   for (const cursor = text.iter(); left > 0 && !cursor.next().done; ) {
@@ -58,8 +78,10 @@ export const offsetOfCodePoint = (text: Text, index: number): number => {
  * A change that starts or ends inside a surrogate pair is widened to take the
  * whole pair, on either side of the change, so an edit never deletes or
  * inserts half a character.
+ *
+ * `points` is the code point count of the document before the transaction.
  */
-export const localEdits = (tr: Transaction): TextEdit[] => {
+export const localEdits = (tr: Transaction, points?: number): TextEdit[] => {
   const before = tr.startState.doc
   const after = tr.newDoc
   const edits: TextEdit[] = []
@@ -75,8 +97,8 @@ export const localEdits = (tr: Transaction): TextEdit[] => {
       toA++
       toB++
     }
-    index += countCodePoints(before, offset, fromA)
-    const deleteCount = countCodePoints(before, fromA, toA)
+    index += countCodePoints(before, offset, fromA, points)
+    const deleteCount = countCodePoints(before, fromA, toA, points)
     edits.push({ pos: index, deleteCount, insert: after.sliceString(fromB, toB) })
     index += deleteCount
     offset = toA
@@ -88,13 +110,14 @@ export const localEdits = (tr: Transaction): TextEdit[] => {
  * The CodeMirror transaction for one change reported by the `Doc`. `text` is
  * the editor document before the change. The selection is left to CodeMirror,
  * which maps it through the change: a caret keeps the character on its left,
- * so a remote insert exactly at the caret lands after it.
+ * so a remote insert exactly at the caret lands after it. `points` is the
+ * code point count of `text`.
  */
-export const remoteSpec = (change: TextChange, text: Text): TransactionSpec => {
+export const remoteSpec = (change: TextChange, text: Text, points?: number): TransactionSpec => {
   const annotations = [fromDoc.of(true), Transaction.remote.of(true), Transaction.addToHistory.of(false)]
   // A snapshot replaces whatever the editor shows with the whole document text.
   if (change.kind === 'load') return { changes: { from: 0, to: text.length, insert: toText(change.text) }, annotations, filter: false }
-  const from = offsetOfCodePoint(text, change.pos)
+  const from = offsetOfCodePoint(text, change.pos, points)
   if (change.kind === 'del' && from >= text.length) throw new RangeError(`code point ${change.pos} is past the end of the editor text`)
   return {
     changes: change.kind === 'ins' ? { from, insert: toText(change.text) } : { from, to: from + unitsAt(text.sliceString(from, Math.min(from + 2, text.length)), 0) },
@@ -159,25 +182,25 @@ export const bindDoc = (doc: Doc, host: BindingHost): Binding => {
   let writing = false
 
   const stop = doc.onChange((change) => {
-    if (!writing) host.dispatch(remoteSpec(change, host.state().doc))
+    if (writing) return
+    // The `Doc` already holds this change and the editor does not: one character more or less.
+    const points = change.kind === 'ins' ? doc.length - 1 : change.kind === 'del' ? doc.length + 1 : undefined
+    host.dispatch(remoteSpec(change, host.state().doc, points))
   })
 
   return {
     handle(tr) {
       if (!tr.docChanged || tr.annotation(fromDoc) === true) return []
-      const edits = localEdits(tr)
-      const ops: Op[] = []
+      // The `Doc` has not taken this transaction yet, so its length counts the text before it.
+      const edits = localEdits(tr, doc.length)
+      const made: Op[][] = []
       writing = true
       try {
-        for (let i = edits.length - 1; i >= 0; i--) {
-          const edit = edits[i]!
-          if (edit.deleteCount > 0) ops.push(...doc.delete(edit.pos, edit.deleteCount))
-          if (edit.insert !== '') ops.push(...doc.insert(edit.pos, edit.insert))
-        }
+        for (let i = edits.length - 1; i >= 0; i--) made.push(applyEdit(doc, edits[i]!))
       } finally {
         writing = false
       }
-      return ops
+      return made.flat()
     },
     destroy: stop,
   }
