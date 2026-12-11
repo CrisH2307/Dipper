@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION, ProtocolError, decode, encode, nextSeq } from '@dipper/core'
-import type { ErrorCode, HelloMessage, Id, Message, Op, OpsMessage, ServerMessage, Version } from '@dipper/core'
+import type { ErrorCode, HelloMessage, Id, Message, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
 import { SNAPSHOT_EVERY, buildSnapshot } from './snapshot.ts'
 import type { OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
@@ -22,6 +22,8 @@ interface Session {
   agent: string
   /** The relay or the peer closed it. Frames that still arrive are dropped. */
   ended: boolean
+  /** Where this client last said its caret is. Kept only to tell clients that join later. */
+  presence: PresenceState | null
 }
 
 export interface RelayOptions {
@@ -81,7 +83,7 @@ export class Relay {
   receive(conn: Connection, raw: string): void {
     let session = this.sessions.get(conn)
     if (session === undefined) {
-      session = { conn, room: null, agent: '', ended: false }
+      session = { conn, room: null, agent: '', ended: false, presence: null }
       this.sessions.set(conn, session)
     }
     if (session.ended) return
@@ -98,14 +100,16 @@ export class Relay {
     if (message.t === 'hello') {
       if (room !== null) this.fail(session, 'bad-message', 'hello sent twice', room.log.algorithm)
       else this.onHello(session, message)
-    } else if (message.t !== 'ops') {
+    } else if (message.t !== 'ops' && message.t !== 'presence') {
       this.fail(session, 'bad-message', `a client cannot send ${message.t}`, room?.log.algorithm ?? message.algorithm)
     } else if (room === null) {
       this.fail(session, 'not-ready', 'the first message must be hello', message.algorithm)
     } else if (message.algorithm !== room.log.algorithm) {
       this.fail(session, 'algorithm-mismatch', `document ${room.name} uses ${room.log.algorithm}, not ${message.algorithm}`, room.log.algorithm)
-    } else {
+    } else if (message.t === 'ops') {
       this.onOps(session, room, message)
+    } else {
+      this.onPresence(session, room, message)
     }
   }
 
@@ -162,6 +166,9 @@ export class Relay {
       .map((entry) => entry.op)
     const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops }
     this.send(session, saved === null ? welcome : { ...welcome, snapshot: saved.snapshot }, algorithm)
+    for (const other of [...room.sessions.values()]) {
+      if (other !== session && other.presence !== null) this.send(session, { t: 'presence', agent: other.agent, state: other.presence }, algorithm)
+    }
   }
 
   private onOps(session: Session, room: Room, message: OpsMessage): void {
@@ -210,6 +217,23 @@ export class Relay {
     if (this.rooms.get(room.name) === room && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
   }
 
+  /** Presence is passed on and never logged: it describes a connection, not the document. */
+  private onPresence(session: Session, room: Room, message: PresenceMessage): void {
+    if (message.agent !== session.agent) {
+      this.fail(session, 'bad-message', `agent ${session.agent} cannot report the presence of ${message.agent}`, room.log.algorithm)
+      return
+    }
+    session.presence = message.state
+    this.tellOthers(room, session, message.state)
+  }
+
+  private tellOthers(room: Room, session: Session, state: PresenceState | null): void {
+    const frame = envelope({ t: 'presence', agent: session.agent, state }, room.log.algorithm)
+    for (const other of [...room.sessions.values()]) {
+      if (other !== session) this.sendFrame(other, frame)
+    }
+  }
+
   /** Build and save a snapshot of the whole log. A failure costs a longer join, nothing else. */
   private takeSnapshot(room: Room): void {
     try {
@@ -250,7 +274,11 @@ export class Relay {
     const room = session.room
     if (room === null) return
     session.room = null
-    if (room.sessions.get(session.agent) === session) room.sessions.delete(session.agent)
+    if (room.sessions.get(session.agent) === session) {
+      room.sessions.delete(session.agent)
+      if (session.presence !== null) this.tellOthers(room, session, null)
+    }
+    session.presence = null
     this.unloadIfEmpty(room)
   }
 
