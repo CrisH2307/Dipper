@@ -14,7 +14,9 @@
     "test": "vitest run",
     "fuzz": "node packages/core/fuzz/run.ts",
     "bench": "node --expose-gc packages/core/bench/replay.ts",
-    "dev:server": "node packages/server/src/main.ts"
+    "dev:server": "node packages/server/src/main.ts",
+    "dev:client": "vite packages/client",
+    "build:client": "vite build packages/client"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
