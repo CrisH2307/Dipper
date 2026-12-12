@@ -165,6 +165,36 @@ The in-order path did not get slower. Remote apply of automerge-paper (tree stor
 
 What this does not show: real networks rarely deliver a whole document backwards. The relay sends ops in causal order, so a client of this relay buffers only in special cases, such as offline edits restored before the handshake. The numbers bound the worst case. They do not describe a typical session.
 
+## The editor binding on large documents
+
+Added with the no-pair fast path (2026-12-11). Run with `npm run bench:editor`. A CodeMirror state with no view is bound to a `Doc`, as in the binding tests. The text is lines of 80 characters. Then 2,000 single characters arrive from another replica at the end of the text, one transaction each, and 2,000 are typed at the end. "One emoji" puts one character outside the basic plane at the start of the text. Median of 3 runs, in ms, same machine and session as the section above.
+
+Before, every position was found by a scan from the start of the text:
+
+| Characters | Text | 2,000 remote inserts | 2,000 typed |
+| --- | --- | --- | --- |
+| 20,000 | no emoji | 208 | 218 |
+| 20,000 | one emoji | 209 | 252 |
+| 100,000 | no emoji | 833 | 934 |
+| 100,000 | one emoji | 852 | 1,065 |
+| 400,000 | no emoji | 2,993 | 3,502 |
+| 400,000 | one emoji | 3,272 | 3,964 |
+
+After, no text is read when the editor's length in UTF-16 units equals the document's length in code points:
+
+| Characters | Text | 2,000 remote inserts | 2,000 typed |
+| --- | --- | --- | --- |
+| 20,000 | no emoji | 13 | 18 |
+| 20,000 | one emoji | 278 | 287 |
+| 100,000 | no emoji | 11 | 16 |
+| 100,000 | one emoji | 1,096 | 983 |
+| 400,000 | no emoji | 13 | 17 |
+| 400,000 | one emoji | 4,224 | 3,825 |
+
+Without an emoji the cost no longer grows with the document: about 7 microseconds per remote op at every size. With an emoji nothing changed: the scan is still there. The "one emoji" rows after look slower than before for remote inserts. That comes from the order of the runs, not from the code: timed alone at 400,000 characters, the emoji case took 3,018 and 3,042 ms after and 3,585 ms before.
+
+What this does not show: no view, so no DOM, no layout and no painting. In a browser those may cost more than the binding does. Edits are at the end of the text only. A text of one very long line was tried first and gave other numbers, because CodeMirror stores a line as one string, so the text here has lines.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):

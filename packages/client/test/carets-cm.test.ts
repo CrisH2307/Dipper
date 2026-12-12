@@ -18,6 +18,8 @@ describe('placeCarets', () => {
 
   it('puts a position past the end at the end', () => {
     expect(placeCarets([caret('ann', 99, 0)], toText('abc'))[0]).toMatchObject({ head: 3, anchor: 0 })
+    // The same when the caller passes the code point count and no text is scanned.
+    expect(placeCarets([caret('ann', 99, 0), caret('bob', 2, 1)], toText('abc'), 3)).toMatchObject([{ head: 3, anchor: 0 }, { head: 2, anchor: 1 }])
   })
 })
 

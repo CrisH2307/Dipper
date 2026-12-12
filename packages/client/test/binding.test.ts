@@ -1,9 +1,9 @@
-import { EditorSelection, EditorState } from '@codemirror/state'
+import { EditorSelection, EditorState, Text } from '@codemirror/state'
 import type { TransactionSpec } from '@codemirror/state'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Doc, fugueMaxIntegrate, mulberry32, pick, randInt, rgaIntegrate } from '@dipper/core'
 import type { Integrate, Op } from '@dipper/core'
-import { bindDoc, bindingExtension, fromDoc, localEdits, toText } from '../src/binding.ts'
+import { bindDoc, bindingExtension, countCodePoints, fromDoc, localEdits, offsetOfCodePoint, toText } from '../src/binding.ts'
 import type { Binding } from '../src/binding.ts'
 import { exchange } from './exchange.ts'
 import { codePointCount, toWellFormed } from '../src/text/codepoints.ts'
@@ -285,11 +285,86 @@ describe('selection under remote changes', () => {
   })
 })
 
+describe('positions when the code point count is known', () => {
+  const each = (text: string, check: (index: number, offset: number) => void): void => {
+    let index = 0
+    for (let offset = 0; offset <= text.length; index++) {
+      check(index, offset)
+      offset += text.codePointAt(offset)! > 0xffff ? 2 : 1
+    }
+  }
+
+  for (const raw of ['', 'héllo\nwörld\n', '中文 and \r text', 'a😀b\n😃', '😀', 'plain then 𝒳']) {
+    it(`gives the same answers as a scan for ${JSON.stringify(raw)}`, () => {
+      const text = toText(raw)
+      const points = codePointCount(raw)
+      each(raw, (index, offset) => {
+        expect(offsetOfCodePoint(text, index, points)).toBe(offset)
+        expect(offsetOfCodePoint(text, index)).toBe(offset)
+        expect(countCodePoints(text, 0, offset, points)).toBe(index)
+        expect(countCodePoints(text, offset, raw.length, points)).toBe(points - index)
+      })
+    })
+  }
+
+  it('refuses an index past the end, with and without a pair in the text', () => {
+    expect(() => offsetOfCodePoint(toText('abc'), 4, 3)).toThrow(RangeError)
+    expect(() => offsetOfCodePoint(toText('a😀'), 3, 2)).toThrow(RangeError)
+    expect(offsetOfCodePoint(toText('abc'), 3, 3)).toBe(3)
+  })
+
+  it('reads no text when the counts are equal', () => {
+    const text = toText('x'.repeat(1000))
+    const reads = { iter: 0 }
+    const spy = new Proxy(text, {
+      get(target, key) {
+        if (key === 'iter' || key === 'iterRange' || key === 'sliceString') reads.iter++
+        const value = Reflect.get(target, key, target) as unknown
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+      },
+    })
+    expect(offsetOfCodePoint(spy, 700, 1000)).toBe(700)
+    expect(countCodePoints(spy, 100, 900, 1000)).toBe(800)
+    expect(reads.iter).toBe(0)
+    expect(offsetOfCodePoint(spy, 700)).toBe(700)
+    expect(reads.iter).toBe(1)
+  })
+})
+
+describe('a bound editor whose text has no two-unit character', () => {
+  it('places remote and local changes without scanning the text', () => {
+    const p = new Peer('ann', fugueMaxIntegrate, 'hello world')
+    const other = new Doc('bob')
+    other.applyAll(p.doc.allOps())
+    // Every scan for a position goes through one of these two.
+    const iter = vi.spyOn(Text.prototype, 'iter')
+    const iterRange = vi.spyOn(Text.prototype, 'iterRange')
+    try {
+      p.doc.applyAll(other.insert(5, ','))
+      p.doc.applyAll(other.delete(0, 1))
+      p.edit({ changes: { from: 3, to: 5, insert: 'xy' } })
+      expect(iter).not.toHaveBeenCalled()
+      expect(iterRange).not.toHaveBeenCalled()
+      // With an emoji in the text the scan is back.
+      p.edit({ changes: { from: 0, insert: '😀' } })
+      p.doc.applyAll(other.insert(0, '!'))
+      expect(iter.mock.calls.length + iterRange.mock.calls.length).toBeGreaterThan(0)
+    } finally {
+      iter.mockRestore()
+      iterRange.mockRestore()
+    }
+    expect(p.text).toBe('😀!ellxy world')
+    p.expectInStep('after the spied edits')
+  })
+})
+
 describe('two editors', () => {
   const ALPHABET = ['a', 'b', 'c', ' ', '\n', 'é', '😀', '😃', '𝒳', 'hello', 'a😀b', '\r\n', '\ud83d', '\ude00']
+  // Nothing that takes two UTF-16 units, and no half that could meet another half.
+  const ONE_UNIT = ['a', 'b', 'c', ' ', '\n', 'é', '中', 'hello', '\r\n']
 
   // 1 to 3 changes at arbitrary UTF-16 offsets, which may cut an emoji in half.
-  const randomChanges = (rand: () => number, length: number): Array<{ from: number; to: number; insert: string }> => {
+  const randomChanges = (rand: () => number, length: number, alphabet: readonly string[] = ALPHABET): Array<{ from: number; to: number; insert: string }> => {
     const cuts = Array.from({ length: 2 * (1 + randInt(rand, 3)) }, () => randInt(rand, length + 1)).sort((x, y) => x - y)
     const changes: Array<{ from: number; to: number; insert: string }> = []
     for (let i = 0; i + 1 < cuts.length; i += 2) {
@@ -297,7 +372,7 @@ describe('two editors', () => {
       // Mostly short deletes, so the text grows.
       const to = rand() < 0.5 ? from : Math.min(cuts[i + 1]!, from + 1 + randInt(rand, 3))
       let insert = ''
-      if (from === to || rand() < 0.6) for (let n = 1 + randInt(rand, 2); n > 0; n--) insert += pick(rand, ALPHABET)
+      if (from === to || rand() < 0.6) for (let n = 1 + randInt(rand, 2); n > 0; n--) insert += pick(rand, alphabet)
       const last = changes[changes.length - 1]
       // Changes in one transaction must not overlap.
       if (last !== undefined && from <= last.to) continue
@@ -335,6 +410,28 @@ describe('two editors', () => {
       // The run must have exercised what it claims to.
       expect(multiRange).toBeGreaterThan(200)
       expect(astral).toBeGreaterThan(200)
+    })
+
+    // Every position here takes the path that reads no text.
+    it(`stay equal when no character takes two units (${integrate.algorithm})`, () => {
+      for (let seed = 0; seed < 20; seed++) {
+        const rand = mulberry32(1000 + seed)
+        const a = new Peer('ann', integrate)
+        const b = new Peer('bob', integrate)
+        for (let round = 0; round < 25; round++) {
+          const note = `seed ${seed} round ${round}`
+          for (const peer of [a, b]) {
+            for (let n = randInt(rand, 3); n > 0; n--) {
+              peer.edit({ changes: randomChanges(rand, peer.state.doc.length, ONE_UNIT) })
+              peer.expectInStep(note)
+            }
+          }
+          exchange(rand, a, b, note)
+          exchange(rand, b, a, note)
+          expect(a.text, note).toBe(b.text)
+          expect(a.text.length, note).toBe(a.doc.length)
+        }
+      }
     })
   }
 })
