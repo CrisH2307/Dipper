@@ -1,3 +1,4 @@
+import type { Doc, Op } from '@dipper/core'
 import { codePointCount, splitsPair } from './codepoints.ts'
 
 /** One edit in code points: delete `deleteCount` characters at `pos`, then insert `insert` there. */
@@ -48,4 +49,17 @@ export const diffText = (before: string, after: string, caret?: number): TextEdi
     deleteCount: codePointCount(before.slice(prefix, before.length - suffix)),
     insert: after.slice(prefix, after.length - suffix),
   }
+}
+
+/**
+ * Write one edit into `doc`: the delete first, then the insert at the same
+ * place. Both editor bindings go through here, so they cannot disagree on
+ * the order. Returns the ops that made.
+ */
+export const applyEdit = (doc: Doc, edit: TextEdit): Op[] => {
+  const deleted: Op[] = edit.deleteCount > 0 ? doc.delete(edit.pos, edit.deleteCount) : []
+  if (edit.insert === '') return deleted
+  // Joined with `concat`, not `push(...ops)`: a paste is one op per character, and spreading
+  // more than about 120,000 arguments overflows the call stack.
+  return deleted.concat(doc.insert(edit.pos, edit.insert))
 }

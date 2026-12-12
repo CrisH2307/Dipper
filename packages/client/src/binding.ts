@@ -2,6 +2,7 @@ import { Annotation, EditorState, Text, Transaction } from '@codemirror/state'
 import type { Extension, TransactionSpec } from '@codemirror/state'
 import type { Doc, Op, TextChange } from '@dipper/core'
 import { codePointCount, codePointToUtf16, isLoneSurrogate, splitsPair, unitsAt } from './text/codepoints.ts'
+import { applyEdit } from './text/diff.ts'
 import type { TextEdit } from './text/diff.ts'
 
 /**
@@ -166,18 +167,14 @@ export const bindDoc = (doc: Doc, host: BindingHost): Binding => {
     handle(tr) {
       if (!tr.docChanged || tr.annotation(fromDoc) === true) return []
       const edits = localEdits(tr)
-      const ops: Op[] = []
+      const made: Op[][] = []
       writing = true
       try {
-        for (let i = edits.length - 1; i >= 0; i--) {
-          const edit = edits[i]!
-          if (edit.deleteCount > 0) ops.push(...doc.delete(edit.pos, edit.deleteCount))
-          if (edit.insert !== '') ops.push(...doc.insert(edit.pos, edit.insert))
-        }
+        for (let i = edits.length - 1; i >= 0; i--) made.push(applyEdit(doc, edits[i]!))
       } finally {
         writing = false
       }
-      return ops
+      return made.flat()
     },
     destroy: stop,
   }

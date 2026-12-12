@@ -88,12 +88,14 @@ test('edits made offline are kept in IndexedDB and sent after a reload', async (
   await expect.poll(() => editorText(b)).toBe('base ')
   // Everything so far is confirmed by the relay, so nothing is left in storage.
   await expect.poll(() => storedOps(a)).toBe(0)
+  await expect(a.locator('#pending')).toHaveText('Every local op is acknowledged by the relay.')
 
   await b.locator('#offline').click()
   await expect(b.locator('#status')).toHaveAttribute('data-status', 'offline')
   await content(b).pressSequentially('kept')
   await expect.poll(() => editorText(b)).toContain('kept')
   await expect.poll(() => storedOps(b)).toBe('kept'.length)
+  await expect(b.locator('#pending')).toHaveText('4 local ops not acknowledged yet.')
   // The relay never saw them: the other tab still has the old text.
   await a.waitForTimeout(500)
   expect(await editorText(a)).toBe('base ')
@@ -105,4 +107,5 @@ test('edits made offline are kept in IndexedDB and sent after a reload', async (
   expect(await sameText(a, b)).toContain('base ')
   await expect(b.locator('#notice')).toContainText('4 edits from an earlier visit')
   await expect.poll(() => storedOps(b)).toBe(0)
+  await expect(b.locator('#pending')).toHaveText('Every local op is acknowledged by the relay.')
 })

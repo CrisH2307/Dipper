@@ -161,3 +161,36 @@ Not proven, not done:
 - Nobody has tried the pages by hand yet.
 - The walkthrough video was not watched by its author: the machine that wrote it cannot download CI artifacts. Its checks passed, but nobody has confirmed that it reads well.
 - The walkthrough shows two frames in one window, not two real tabs, and plays "typing at once" as alternating keys.
+
+## Cleanup (2026-12-11)
+
+Asked: find code that is redundant, duplicated or dead, and remove it without changing behaviour.
+
+Measured first, on `qa` (6,330 lines of source, fuzz and benchmark code):
+
+- Unused code: none. `tsc --noUnusedLocals --noUnusedParameters` reports nothing in core, client or server, and every export is imported by source or by a test.
+- Repeated code: 8 runs of five equal lines in source, in five places, and 1 run of eight equal lines in tests. The five places: the two editor bindings, the step buttons of the two comparison pages, and three places in `fuzz/` where a broken ordering or a broken store copies real code on purpose, so the fuzzer has something to catch.
+- So the code is not mostly redundant. What was removed is small.
+
+Done:
+
+- One function, `applyEdit`, writes an editor edit into the document. The CodeMirror binding and the textarea binding each had their own copy.
+- The two binding tests share one `exchange` helper.
+- `watchPending` is removed (48 lines and its 121 lines of tests). It read the pending count a second time because `Doc` once told its listeners about an op before counting it. `Doc` tells them last now, so the sync client's own report is right.
+- The relay sends to "everyone else in the room" through one method for ops and for presence.
+
+Two faults found on the way, both fixed with a test that fails on `qa`:
+
+- A paste of more than about 120,000 characters threw "Maximum call stack size exceeded" in both bindings, after the document had taken the text, so editor and document no longer matched. Cause: `ops.push(...doc.insert(...))` passes one argument per character. Before: 150,000 and 300,000 characters fail. After: 150,000 ops in 273 ms, 300,000 in 642 ms, same text on both sides (one run each, on the machine that wrote the fix).
+- After a reload with edits restored from the offline queue, the line under the editor kept saying "4 local ops not acknowledged yet." once the relay had them, until the next edit. Cause: the sync client only reports a changed count, and it started from 0 with the restored ops already in the document. It now reports once at start.
+
+After the cleanup the same scan finds the step buttons and the three `fuzz/` places, nothing else.
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 497 tests pass (`qa`: 39 files, 495 tests; one test file left with the helper, new tests cover the two faults and the shared function). The browser test of offline edits now also reads the pending line.
+
+Not proven, not done:
+
+- The repeated step buttons of `compare.html` and `lab.html` (four listeners and one key handler each) are left as they are: sharing them saves about ten lines and the browser tests only step forward and back.
+- The large paste is tested through the binding with a made transaction, not through a real clipboard in a browser.
+- The paste timings are single runs, not a benchmark.
+- `Op.pos` is not read by any code today. It stays, because the event graph walker in the stretch goal needs it (see DESIGN.md).

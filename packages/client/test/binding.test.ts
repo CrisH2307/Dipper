@@ -5,6 +5,7 @@ import { Doc, fugueMaxIntegrate, mulberry32, pick, randInt, rgaIntegrate } from 
 import type { Integrate, Op } from '@dipper/core'
 import { bindDoc, bindingExtension, fromDoc, localEdits, toText } from '../src/binding.ts'
 import type { Binding } from '../src/binding.ts'
+import { exchange } from './exchange.ts'
 import { codePointCount, toWellFormed } from '../src/text/codepoints.ts'
 
 /** A `Doc` bound to a bare `EditorState`: the editor without its view. */
@@ -305,19 +306,6 @@ describe('two editors', () => {
     return changes
   }
 
-  // Hand every waiting op to the other side: in random order, sometimes twice.
-  const exchange = (rand: () => number, from: Peer, to: Peer, note: string): void => {
-    const ops = from.outbox
-    from.outbox = []
-    while (ops.length > 0) {
-      const [op] = ops.splice(randInt(rand, ops.length), 1)
-      to.doc.apply(op!)
-      if (rand() < 0.1) to.doc.apply(op!)
-      // Ops that arrive early wait in the buffer, so the editor may lag the sender but never its own document.
-      to.expectInStep(note)
-    }
-  }
-
   for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
     it(`stay equal to their documents and to each other under random edits (${integrate.algorithm})`, () => {
       let multiRange = 0
@@ -362,5 +350,19 @@ describe('loading a snapshot', () => {
     expect(p.doc.allOps()).toEqual([])
     p.edit({ changes: { from: 0, insert: 'H' } })
     expect(p.doc.text()).toBe('Hi 😀\nthere')
+  })
+})
+
+describe('a large paste', () => {
+  it('goes into the document in one transaction of 200,000 characters', () => {
+    const doc = new Doc('ann')
+    doc.insert(0, 'ab')
+    let state = EditorState.create({ doc: toText(doc.text()), extensions: [bindingExtension] })
+    const binding = bindDoc(doc, { state: () => state, dispatch: () => expect.unreachable('nothing remote happens here') })
+    const tr = state.update({ changes: { from: 1, insert: 'x'.repeat(200_000) } })
+    state = tr.state
+    expect(binding.handle(tr)).toHaveLength(200_000)
+    expect(doc.length).toBe(200_002)
+    expect(state.doc.toString()).toBe(doc.text())
   })
 })

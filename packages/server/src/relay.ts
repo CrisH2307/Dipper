@@ -206,12 +206,7 @@ export class Relay {
       const version: Version = Object.fromEntries([...covered].map((agent) => [agent, room.logged.get(agent)?.length ?? 0]))
       this.send(session, { t: 'ack', version }, room.log.algorithm)
     }
-    if (fresh.length > 0) {
-      const frame = envelope({ t: 'ops', ops: fresh }, room.log.algorithm)
-      for (const other of [...room.sessions.values()]) {
-        if (other !== session) this.sendFrame(other, frame)
-      }
-    }
+    if (fresh.length > 0) this.tellOthers(room, session, { t: 'ops', ops: fresh })
     if (stopped !== null) this.fail(session, stopped.code, stopped.why, room.log.algorithm)
     // Last, so nobody waits for a snapshot before seeing the ops that caused it.
     if (this.rooms.get(room.name) === room && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
@@ -224,11 +219,13 @@ export class Relay {
       return
     }
     session.presence = message.state
-    this.tellOthers(room, session, message.state)
+    this.tellOthers(room, session, { t: 'presence', agent: session.agent, state: message.state })
   }
 
-  private tellOthers(room: Room, session: Session, state: PresenceState | null): void {
-    const frame = envelope({ t: 'presence', agent: session.agent, state }, room.log.algorithm)
+  /** Send one message to every client in the room except `session`. It is encoded once, not once per client. */
+  private tellOthers(room: Room, session: Session, body: Body): void {
+    const frame = envelope(body, room.log.algorithm)
+    // A copy, because a send that fails ends that session and takes it out of the map.
     for (const other of [...room.sessions.values()]) {
       if (other !== session) this.sendFrame(other, frame)
     }
@@ -276,7 +273,7 @@ export class Relay {
     session.room = null
     if (room.sessions.get(session.agent) === session) {
       room.sessions.delete(session.agent)
-      if (session.presence !== null) this.tellOthers(room, session, null)
+      if (session.presence !== null) this.tellOthers(room, session, { t: 'presence', agent: session.agent, state: null })
     }
     session.presence = null
     this.unloadIfEmpty(room)

@@ -223,7 +223,7 @@ The client lives in `packages/client`. `binding.ts` links a CodeMirror state to 
 
 **Bad URL parameters are reported, not defaulted.** `?doc=`, `?algorithm=`, `?relay=` and `?editor=` are validated. Opening the wrong document or the wrong ordering silently is worse than an error message.
 
-**The pending count is read after the edit.** The page shows how many local ops the relay has not acked. It asks the sync client after each change instead of counting events itself, so the number cannot drift.
+**The pending count comes from two version vectors.** The page shows how many local ops the relay has not acked. The sync client computes it as what the document holds minus what the relay is known to hold, per agent, instead of counting events, so the number cannot drift. The page shows what the client reports. An earlier helper read the count a second time after every edit, because `Doc` once called its listeners before it had counted the op. `Doc` now calls them last, so the helper did the same work twice and was removed.
 
 **The compare and lab pages need no relay.** `compare.html` replays the scripted interleaving cases under RGA and FugueMax side by side. `lab.html` runs a fuzz seed in the browser and steps through it. Both use `replay` from core, which lives next to `check` so the browser and the fuzzer run the same code. Frames are computed up front, so stepping back is an array lookup. The lab does not run the FugueMax tree oracle: that stays in `npm run fuzz`.
 

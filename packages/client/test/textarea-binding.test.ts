@@ -6,6 +6,7 @@ import { bindDoc, bindingExtension, toText } from '../src/binding.ts'
 import { codePointCount, codePointToUtf16 } from '../src/text/codepoints.ts'
 import { bindTextarea, mapOffset } from '../src/textarea-binding.ts'
 import type { TextareaBinding } from '../src/textarea-binding.ts'
+import { exchange } from './exchange.ts'
 
 /** A `Doc` bound to a stand-in for a textarea: a value and a selection. */
 class Peer {
@@ -216,17 +217,6 @@ describe('two textareas', () => {
     peer.select(codePointToUtf16(peer.value, from), codePointToUtf16(peer.value, to))
     if (rand() < 0.3) peer.backspace()
     else peer.type(pick(rand, ALPHABET))
-  }
-
-  const exchange = (rand: () => number, from: { outbox: Op[] }, to: { doc: Doc; expectInStep(note: string): void }, note: string): void => {
-    const ops = from.outbox
-    from.outbox = []
-    while (ops.length > 0) {
-      const [op] = ops.splice(randInt(rand, ops.length), 1)
-      to.doc.apply(op!)
-      if (rand() < 0.1) to.doc.apply(op!)
-      to.expectInStep(note)
-    }
   }
 
   for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {

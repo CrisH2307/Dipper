@@ -223,6 +223,29 @@ describe('live edits', () => {
     }
   })
 
+  it('counts ops made while offline, from the first one', () => {
+    const { doc, client, pendings } = harness()
+    client.start()
+    client.setOnline(false)
+    doc.insert(0, 'a')
+    doc.insert(1, 'bc')
+    doc.delete(0, 2)
+    expect(client.pending).toBe(5)
+    expect(pendings).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('reports ops the document held before syncing started, and clears them when the relay has them', () => {
+    const { doc, client, pendings, socket } = harness()
+    // Ops of an earlier page load, put back by the offline queue. That page died after sending and before the ack.
+    doc.applyAll(new Doc('old').insert(0, 'kept'))
+    client.start()
+    expect(pendings).toEqual([4])
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: { old: 4 }, ops: [] })
+    expect(client.pending).toBe(0)
+    expect(pendings).toEqual([4, 0])
+  })
+
   it('does not count remote ops as pending', () => {
     const { client, pendings, goLive } = harness()
     const s = goLive()
