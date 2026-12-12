@@ -18,6 +18,7 @@
     "bench": "node --expose-gc packages/core/bench/replay.ts",
     "bench:order": "node packages/core/bench/out-of-order.ts",
     "bench:editor": "node packages/client/bench/binding.ts",
+    "bench:relay": "node packages/server/bench/bulk.ts",
     "dev:server": "node packages/server/src/main.ts",
     "dev": "node scripts/dev.mjs",
     "dev:client": "vite packages/client",

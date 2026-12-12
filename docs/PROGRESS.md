@@ -111,7 +111,7 @@ Done:
 
 - Offline queue in the client: every local op is written to IndexedDB and removed when the relay confirms it. The next page load puts what is left into its document before the handshake, so an edit made offline survives a reload or a closed tab.
 - The sync client now counts and resends ops of any agent the relay lacks, not only its own, and reports what the relay holds on every welcome and ack.
-- Snapshots: the relay builds one from the log every 1,000 ops and when the last client leaves, saves it next to the log, and sends it to a client that joins with nothing, together with only the ops logged after it. Items are packed into runs. The log is still complete and still the truth.
+- Snapshots: the relay builds one from the log every 1,000 ops (an interval that grows with the document since "Faster relay under a long run of ops" below) and when the last client leaves, saves it next to the log, and sends it to a client that joins with nothing, together with only the ops logged after it. Items are packed into runs. The log is still complete and still the truth.
 - Presence: carets travel as character IDs, the relay passes them on without logging them, a heartbeat and a timeout remove a tab that died, and the CodeMirror editor draws the carets and selections of the other tabs. The page lists who else has the document open.
 - Protocol version 2: `welcome` may carry a snapshot, new `presence` message.
 - Measured on the automerge-paper trace (one run, 4 core Intel Xeon at 2.30 GHz, Node 22): op log 53.2 MB of JSON, snapshot 1.92 MB, load 545 ms from the log and 255 ms from the snapshot. The table is in `docs/DESIGN.md`.
@@ -275,3 +275,31 @@ Not proven, not done:
 - The proxy closes the connection, as a relay that stops or a route that resets does. A link that goes silent without closing, a sleeping laptop and a killed tab are not tested, and the sync client has no timer that would notice a silent link.
 - The dropped connection test was not run with the retry code broken to see it fail.
 - The paste time is one number per CI run on a shared runner, not a benchmark.
+
+## Faster relay under a long run of ops (2026-12-11)
+
+Found by the large paste in the browser tests: 129,999 pasted characters needed about 10 s to pass the relay.
+
+Measured first: `npm run bench:relay` (its commit comes before the change). The relay rebuilt and saved its snapshot every 1,000 logged ops, and each build costs time in proportion to the document. 320,000 ops took 28.4 s with snapshots and 1.2 s without.
+
+Done:
+
+- The next snapshot waits until the ops logged since the last one number at least 1,000 and at least half of what that snapshot covers (DESIGN.md, "When one is taken", with the five options that were weighed).
+- A client that joins with nothing brings the snapshot up to date first when 1,000 or more ops are loose, so a welcome carries fewer than 1,000 loose ops, as before.
+
+Numbers (median of 3, ms, full tables in BENCHMARKS.md):
+
+| Ops | Run before | Run after | No snapshots | Join afterwards, before | Join afterwards, after |
+| --- | --- | --- | --- | --- | --- |
+| 20,000 | 182 | 111 | 80 | below 1 | 10 |
+| 80,000 | 1,677 | 389 | 322 | below 1 | 50 |
+| 320,000 | 28,385 | 1,975 | 1,278 | 1 | 308 |
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 515 tests pass, three of them new: the rule at its edges, the number of snapshots during runs of 2,000 and 8,000 ops (fewer than 20, where a fixed interval of 10 takes 200 and 800), and a join in the middle of a run (one build, no loose ops, then 49 loose ops without a build, then a build at 50). Each new test fails when the rule is broken: with the fixed interval back, without the build at a join, with that build one op late, and with a growth of 0.2 (tried by hand). The older relay tests pass unchanged, among them the restart test and the one that expects fewer loose ops than the interval.
+
+Not proven, not done:
+
+- The cost moved, it did not vanish: the first join with nothing after a long run waits for one build (0.3 s after 320,000 ops), and that build blocks the relay for every document, as each snapshot did before.
+- A snapshot that cannot be saved is still rebuilt with every batch of ops. Not changed.
+- With no snapshots at all the relay takes a 320,000 op paste at about 250,000 ops per second. Where that remaining time goes was not profiled.
+- Measured with one sender and one paste. Scattered edits from several clients were not measured.

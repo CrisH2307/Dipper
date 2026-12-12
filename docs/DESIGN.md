@@ -303,7 +303,25 @@ Building the snapshot from a loaded `Doc` took 33 ms. The snapshot has 10,824 ru
 
 **Who gets a snapshot.** Only a `hello` with an empty version. A client that already holds ops gets the ops it lacks, as in M5, because a snapshot can only be loaded into an empty `Doc`. If a client that is not empty is sent one anyway, it closes and says hello again.
 
-**When one is taken.** Every 1,000 logged ops (`SNAPSHOT_EVERY`) and when the last client leaves a document. Building is synchronous and proportional to the document, so it blocks the relay's event loop for that long: 33 ms for the trace above plus the replay of the ops since the previous snapshot. It is not taken on shutdown, so a stop loses no data (the log has it) but the next start may replay up to 1,000 more ops. A snapshot that fails to save is reported through `onSnapshotError` and never stops the relay.
+**When one is taken.** At three moments:
+
+1. While ops arrive: when the ops logged since the last snapshot number at least 1,000 (`SNAPSHOT_EVERY`) and at least half of what that snapshot covers (`SNAPSHOT_GROWTH`).
+2. When a client joins with nothing and 1,000 or more ops were logged since the last snapshot.
+3. When the last client leaves a document.
+
+The first version took one every 1,000 logged ops. A snapshot costs time in proportion to the document, so a run of n ops cost n / 1,000 builds of a growing document: O(n²). One paste of 320,000 characters kept the relay busy for 28 s, against 1.2 s with snapshots switched off (`npm run bench:relay`, `docs/BENCHMARKS.md`). Options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| A. Every 1,000 ops | Simple. A join never waits for a build | O(n²) for a long run, as measured |
+| B. The interval grows with the document | Total build work stays in proportion to the log, the way a growing array doubles. With a growth of 0.5, all builds of a run together cost at most about three times the last one | Between two snapshots the loose ops can be half the document, too many to send in a welcome |
+| C. Only when somebody joins, and on last leave | No cost while ops arrive | The first join after a long run replays all of it before its welcome |
+| D. On a timer, or when the document goes quiet | Never in the way of a burst | The relay has no clock today. Its tests feed frames and read frames. A timer makes it harder to test and its behaviour depends on timing |
+| E. Keep a `Doc` in memory per document | No replay for a snapshot | Writing the snapshot is still proportional to the document, so still O(n²), and the relay would hold CRDT state all the time |
+
+Choice: B, with moment 2 to cover its weak side. A welcome still never carries 1,000 loose ops or more, as before. A long run costs time in proportion to its length. A join pays for at most one build, and joins cause at most one build per 1,000 logged ops, which is the bound the fixed interval had. Growth 0.5 was picked by measuring 0.1, 0.25, 0.5 and 1 at 320,000 ops: 3.1, 2.3, 1.8 and 1.7 s. Above 0.5 there is little left to win, and a larger growth makes the builds at a join and at last leave replay more. Easy to reverse: a growth of 0 is the old rule.
+
+Building is synchronous, so it blocks the relay's event loop for that long: 33 ms for the trace above plus the replay of the ops since the previous snapshot. The build at a join after 320,000 pasted ops took about 0.3 s. A snapshot is not taken on shutdown, so a stop loses no data (the log has it), but after a restart the newest snapshot can be up to a third of the log behind, and the first client that joins with nothing waits for one build. A snapshot that fails to save is reported through `onSnapshotError` and never stops the relay. It is then tried again with every batch of ops for as long as the disk refuses, which is slow for a large document. That was so before this change too.
 
 **File format.** `<data>/<doc>.snapshot.json` holds `{format, version, doc, seq, snapshot}` where `seq` is the number of log entries the snapshot covers. It is written to a temporary file, synced and renamed, so a crash leaves the old snapshot or the new one, never half of one. A missing, unreadable or mismatched file is treated as no snapshot.
 

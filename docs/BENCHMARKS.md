@@ -195,6 +195,41 @@ Without an emoji the cost no longer grows with the document: about 7 microsecond
 
 What this does not show: no view, so no DOM, no layout and no painting. In a browser those may cost more than the binding does. Edits are at the end of the text only. A text of one very long line was tried first and gave other numbers, because CodeMirror stores a line as one string, so the text here has lines.
 
+## The relay under one long run of ops
+
+Added with the growing snapshot interval (2026-12-11). Run with `npm run bench:relay`. The relay is driven the way the socket layer drives it, frames in and frames out, with the real file store in a temporary folder (every batch is appended and synced to disk). One client sends one paste as ops in frames of 500, the batch size of the sync client. A second client receives them. Then a third joins with nothing. "No snapshots" is the same run with the interval set out of reach. Median of 3 runs, in ms, `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, Node v22.23.5.
+
+Before, a snapshot every 1,000 logged ops:
+
+| Ops | Run | Ops per s | No snapshots | Join afterwards | Welcome | Loose ops in it |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20,000 | 182 | 110,070 | 72 | below 1 | 20 KB | 0 |
+| 80,000 | 1,677 | 47,709 | 296 | below 1 | 79 KB | 0 |
+| 320,000 | 28,385 | 11,274 | 1,216 | 1 | 317 KB | 0 |
+
+After, the interval grows with the document and a join with nothing brings the snapshot up to date:
+
+| Ops | Run | Ops per s | No snapshots | Join afterwards | Welcome | Loose ops in it |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20,000 | 111 | 180,020 | 80 | 10 | 20 KB | 0 |
+| 80,000 | 389 | 205,475 | 322 | 50 | 79 KB | 0 |
+| 320,000 | 1,975 | 162,009 | 1,278 | 308 | 317 KB | 0 |
+
+Before, four times the ops took 17 times as long (80,000 to 320,000). After, they take 5 times as long, and the run is within 1.6 times of the relay with no snapshots at every size. The price is in the "join afterwards" column: the join that follows a long run now waits for one build, 0.3 s at 320,000 ops. Before, that work had been done during the run, 320 times.
+
+The growth factor was picked from this sweep (same benchmark, one median of 3 each, ms):
+
+| Growth | 80,000 ops | 320,000 ops |
+| --- | --- | --- |
+| 0.1 | 689 | 3,111 |
+| 0.25 | 523 | 2,290 |
+| 0.5 (chosen) | 488 | 1,815 |
+| 1 | 474 | 1,695 |
+
+The 320,000 run with growth 0.5 took 1,815 ms in the sweep and 1,975 ms in the table above. That spread is the noise of this machine.
+
+What this does not show: no sockets and no browser. One sender and one paste, so every op is an insert at the end of a run and the snapshot packs well. A long session of scattered edits has more runs and a larger snapshot. The temporary folder is on this machine's disk, and how long a sync takes differs between disks.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):
