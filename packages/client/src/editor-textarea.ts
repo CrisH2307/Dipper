@@ -1,4 +1,4 @@
-import { EDITOR_LABEL, PLACEHOLDER } from './editor.ts'
+import { EDITOR_LABEL, PLACEHOLDER, isHistoryInput } from './editor.ts'
 import type { CreateEditor } from './editor.ts'
 import { utf16ToCodePoint } from './text/codepoints.ts'
 import { bindTextarea } from './textarea-binding.ts'
@@ -42,6 +42,10 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
   const onSelectionChange = (): void => {
     if (document.activeElement === area) reportSelection()
   }
+  const onBeforeInput = (event: Event): void => {
+    if (isHistoryInput(event)) event.preventDefault()
+  }
+  area.addEventListener('beforeinput', onBeforeInput)
   area.addEventListener('input', onInput)
   document.addEventListener('selectionchange', onSelectionChange)
   reportSelection()
@@ -52,6 +56,7 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
     showCarets: () => {},
     destroy: () => {
       binding.destroy()
+      area.removeEventListener('beforeinput', onBeforeInput)
       area.removeEventListener('input', onInput)
       document.removeEventListener('selectionchange', onSelectionChange)
       area.remove()

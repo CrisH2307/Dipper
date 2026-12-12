@@ -235,10 +235,20 @@ The client lives in `packages/client`. `binding.ts` links a CodeMirror state to 
 
 **`npm run dev`.** `scripts/dev.mjs` starts the relay and Vite as plain node child processes, prefixes their output, and stops both when either exits (SIGTERM, then SIGKILL after 3 s). No extra dependency for process management.
 
+**The undo keys do nothing.** A browser test showed that "no undo" was not true: with no history extension, Chromium ran its own undo on the page. Ctrl+Z took back the last character typed in that tab, and CodeMirror turned that into a delete op. The browser's undo list knows nothing about edits from other tabs and differs between browsers, so what a second Ctrl+Z does after remote text arrived is not something this code controls. Options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| A. Leave the browser's undo on | No code. Takes back simple typing in a tab that works alone | Works by accident. Differs per browser. Not safe to reason about once others edit |
+| B. Cancel it in both editors | The limit in the README is true in every browser, and a test holds it | Ctrl+Z does nothing, which a user will notice |
+| C. Build undo in the CRDT | The right answer for a real editor: undo only your own ops, as new ops | A feature with its own design (what undoing a delete means, redo, grouping). Not started |
+
+Choice: B, because A cannot be defended and C is a feature that has to be asked for. Both editors cancel the `beforeinput` event that announces `historyUndo` or `historyRedo`, which covers the keys, the Edit menu and gestures. Easy to reverse: remove the handler.
+
 Known limits:
 
 - The DOM glue and the CSS are not covered by tests. Everything below them is.
-- No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own.
+- No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own. Both editors cancel the browser's own undo and redo (see "The undo keys do nothing" below).
 - Remote cursors are described in the M6 section.
 
 ## M6: Offline edits, snapshots and presence

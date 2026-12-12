@@ -156,8 +156,8 @@ Not proven, not done:
 - The tests were not run on the machine that wrote them, only in CI. They were not checked by breaking a feature to see the test fail.
 - Only Chromium. Firefox and Safari are not tested.
 - How things look is not judged: colors, where the caret label sits, layout on a small screen.
-- "Offline" is the page's own button. A real network loss, a sleeping laptop and a killed tab are not tested in a browser.
-- Undo and redo, the arrow keys beyond one caret move, and a paste from the real clipboard are not tested.
+- "Offline" is the page's own button. A sleeping laptop and a killed tab are not tested in a browser. (A dropped connection is tested since "Wider browser tests" below.)
+- The arrow keys beyond one caret move are not tested. (The undo keys and a paste from the real clipboard are tested since "Wider browser tests" below.)
 - Nobody has tried the pages by hand yet.
 - The walkthrough video was not watched by its author: the machine that wrote it cannot download CI artifacts. Its checks passed, but nobody has confirmed that it reads well.
 - The walkthrough shows two frames in one window, not two real tabs, and plays "typing at once" as alternating keys.
@@ -191,7 +191,7 @@ Checked: `npm run typecheck` passes. `npm test`: 38 files, 497 tests pass (`qa`:
 Not proven, not done:
 
 - The repeated step buttons of `compare.html` and `lab.html` (four listeners and one key handler each) are left as they are: sharing them saves about ten lines and the browser tests only step forward and back.
-- The large paste is tested through the binding with a made transaction, not through a real clipboard in a browser.
+- The large paste is tested through the binding with a made transaction, not through a real clipboard in a browser. (Tested in a browser since "Wider browser tests" below.)
 - The paste timings are single runs, not a benchmark.
 - `Op.pos` is not read by any code today. It stays, because the event graph walker in the stretch goal needs it (see DESIGN.md).
 
@@ -246,3 +246,32 @@ Not proven, not done:
 - A text with at least one emoji, or any other character outside the basic plane, is as slow as before. The fix (a sorted list of pair positions) is described in DESIGN.md and not built.
 - Measured without a view. Nothing here shows how a browser feels with 400,000 characters.
 - The textarea binding is unchanged. It rewrites the whole textarea value on every remote op, so it stays O(document) per op by design.
+
+## Wider browser tests (2026-12-11)
+
+Asked: widen the tests (undo, paste, a real dropped connection) and keep the README and these notes true to the code.
+
+Done, five new browser tests (12 in all):
+
+- A dropped connection. One tab reaches the relay through a small TCP proxy that the test can cut and restore (`e2e/link.ts`). While it is cut, the tab says it is connecting, shows after 2.5 s that the relay does not answer, keeps its four typed ops in IndexedDB, and the other tab no longer lists it. After the restore it is live again within 20 s, both tabs hold both edits, and IndexedDB is empty.
+- Delete, Backspace over a selection, typing over a selection, and Backspace on an emoji make the same edits in the other tab.
+- The undo and redo keys change nothing, in the CodeMirror editor and in the textarea editor. Checked after every key.
+- Text written to the real clipboard is pasted, cut and pasted again, and the other tab follows.
+- A paste of 129,999 characters (1,625 lines) from the clipboard reaches the relay and a replica outside the browser whole, the other tab draws its first and its last line, and a character typed afterwards arrives.
+
+A replica that runs in Node with the client's own sync code (`e2e/replica.ts`) reads the relay's document in these tests, so a large text is compared as a string and not read back out of an editor that only draws what is on screen.
+
+Found by these tests:
+
+- "No undo" was not true in Chromium. With "hello" typed in one tab and " world" in the other, Ctrl+Z turned the text into "hell world" in both tabs and Ctrl+Shift+Z put the "o" back. The browser ran its own undo. Both editors now cancel it (DESIGN.md, "The undo keys do nothing"). The first version of the test compared the text only at the end and passed, so it was changed to check after every key.
+- The large paste needs about 10 s to reach the relay and come back (10,466 ms and 9,254 ms in two CI runs). The same insert takes 0.4 s in a document outside the browser. A profile of the relay shows the time goes into rebuilding its snapshot every 1,000 ops. Not changed here. It is the subject of the next section.
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 512 tests pass. In CI (Chrome for Testing 160): 12 browser tests passed in 25.9 s and the walkthrough passed. The run before the undo keys were cancelled printed the "hell world" lines above. The run after it passed the checks after every key.
+
+Not proven, not done:
+
+- Still only Chromium. The two clipboard tests skip any other browser. Firefox and WebKit were not added.
+- There is no undo. Building one on the CRDT (undo only your own ops, as new ops) is a feature of its own and was not started.
+- The proxy closes the connection, as a relay that stops or a route that resets does. A link that goes silent without closing, a sleeping laptop and a killed tab are not tested, and the sync client has no timer that would notice a silent link.
+- The dropped connection test was not run with the retry code broken to see it fail.
+- The paste time is one number per CI run on a shared runner, not a benchmark.
