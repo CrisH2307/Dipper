@@ -108,6 +108,66 @@ describe('merge', () => {
     expect(c.text()).toBe('ab')
   })
 
+  it('keeps an op buffered until the last thing it waits for arrives', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    const [fromA] = a.insert(0, 'a')
+    const [fromB] = b.insert(0, 'b')
+    const c = new Doc('cat')
+    c.applyAll([fromA!, fromB!])
+    // Has both earlier ops as parents.
+    const [fromC] = c.insert(2, 'c')
+    for (const order of [
+      [fromA!, fromB!],
+      [fromB!, fromA!],
+    ]) {
+      const d = new Doc('dan')
+      expect(d.apply(fromC!)).toBe(0)
+      expect(d.apply(order[0]!)).toBe(1)
+      expect(d.pendingCount).toBe(1)
+      expect(d.apply(order[1]!)).toBe(2)
+      expect(d.pendingCount).toBe(0)
+      expect(d.text()).toBe(c.text())
+    }
+  })
+
+  it('waits for the op before it and for a parent from another agent', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    const [a0] = a.insert(0, 'a')
+    b.apply(a0!)
+    const [b0, b1] = b.insert(1, 'bc')
+    const c = new Doc('cat')
+    expect(c.apply(b1!)).toBe(0)
+    expect(c.apply(b0!)).toBe(0)
+    expect(c.pendingCount).toBe(2)
+    expect(c.apply(a0!)).toBe(3)
+    expect(c.text()).toBe('abc')
+  })
+
+  it('ignores a second copy of a buffered op', () => {
+    const a = new Doc('ann')
+    const ops = a.insert(0, 'ab')
+    const b = new Doc('bob')
+    expect(b.apply(ops[1]!)).toBe(0)
+    expect(b.apply(ops[1]!)).toBe(0)
+    expect(b.pendingCount).toBe(1)
+    expect(b.apply(ops[0]!)).toBe(2)
+    expect(b.text()).toBe('ab')
+  })
+
+  it('applies a long run of ops received backwards', () => {
+    const a = new Doc('ann')
+    const ops = a.insert(0, 'x'.repeat(30_000))
+    a.delete(0, 10)
+    const all = [...a.allOps()].reverse()
+    const b = new Doc('bob')
+    expect(b.applyAll(all)).toBe(all.length)
+    expect(b.pendingCount).toBe(0)
+    expect(b.text()).toBe(a.text())
+    expect(ops.length).toBe(30_000)
+  })
+
   it('never applies an op whose seq skips a number', () => {
     const a = new Doc('ann')
     const b = new Doc('bob')

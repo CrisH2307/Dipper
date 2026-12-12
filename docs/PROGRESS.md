@@ -194,3 +194,30 @@ Not proven, not done:
 - The large paste is tested through the binding with a made transaction, not through a real clipboard in a browser.
 - The paste timings are single runs, not a benchmark.
 - `Op.pos` is not read by any code today. It stays, because the event graph walker in the stretch goal needs it (see DESIGN.md).
+
+## Faster out of order delivery (2026-12-11)
+
+Asked: measure, then make the slow paths fast, with before and after numbers.
+
+Measured first: `Doc` rescanned its whole buffer after every applied op, so n ops that arrive early cost O(n²). 20,000 ops received backwards took 2,961 ms against 12 ms in order.
+
+Done:
+
+- The buffer is indexed by what each op waits for (DESIGN.md, "The buffer is indexed by what each op waits for"). No change to what `Doc.apply` accepts, returns or reports.
+- `npm run bench:order` measures in order, reversed and shuffled delivery. Its commit comes before the change, so the old numbers can be reproduced.
+
+Numbers (median of 5, ms, full tables in BENCHMARKS.md):
+
+| Ops | Reversed before | Reversed after | Shuffled before | Shuffled after |
+| --- | --- | --- | --- | --- |
+| 5,000 | 176 | 9 | 196 | 9 |
+| 20,000 | 2,961 | 32 | 4,651 | 42 |
+| 80,000 | 43,875 (one run) | 194 | not run | 277 |
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 501 tests pass, four of them new (two ways an op can wait for two things, a second copy of a buffered op, 30,000 ops received backwards). `npm run fuzz`: 10,000 seeds pass for each ordering, and the fuzzer delivers out of order and with duplicates. Remote apply in causal order on automerge-paper is unchanged within noise (288 ms before, 297 and 274 ms after).
+
+Not proven, not done:
+
+- The order in which ops that become ready at the same moment are applied has changed. Any such order is causal and all replicas converge (the fuzzer compares text and item IDs), but `allOps()` of a replica that received ops out of order can list them in another causal order than before.
+- A client of the relay rarely buffers at all, because the relay sends ops in causal order. This removes a worst case. It does not speed up a normal session.
+- The old code was timed once at 80,000 ops, not five times.
