@@ -328,3 +328,15 @@ Building the snapshot from a loaded `Doc` took 33 ms. The snapshot has 10,824 ru
 **TypeScript 5.9, pinned.** TypeScript 7 is the newest major, but 5.9 is the stable line every tool supports. Moving up later is one version bump.
 
 **fast-check for properties.** Approved by Cris on 2026-12-11. It shrinks failures and prints a replayable seed.
+
+**Playwright for the browser tests.** Approved by Cris on 2026-12-11. The unit and acceptance tests run in Node, which has no IndexedDB, no key handling and no layout, so the page wiring, the storage adapter and the drawn carets were untested. The options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| Fake DOM and fake IndexedDB in Node | Fast, no browser to install | Tests the fakes. The risk is in what the real browser does. |
+| vitest browser mode | Same runner as the unit tests | Runs one page per test file. Two tabs that share storage and a reload are the point here. |
+| Playwright (chosen) | Real Chromium, several tabs in one profile, reloads, starts `npm run dev` itself | A second runner, and CI downloads a browser (about a minute). |
+
+The tests live in `e2e/` as `*.e2e.ts` so vitest does not collect them. They run one at a time against one relay, each on a document name of its own. They use the full Chromium without a window, not the smaller headless shell, because the goal is to see what a person's browser does. Only Chromium: the code under test uses nothing engine specific, and each extra engine is another download on every CI run.
+
+**A recorded walkthrough next to the tests.** A passing test says nothing a person can look at. `npm run walkthrough` plays the same features slowly and records them. Playwright records one video per page, so two real tabs would give two videos to watch side by side by hand. The walkthrough instead opens one window with two frames, each holding the editor page: one video shows both. Frames of one origin share IndexedDB and each has a WebSocket of its own, so they behave like two tabs. What is lost: a window has one keyboard, so typing "at once" is alternating keystrokes, and closing a tab is not shown. The real two tab cases stay in the tests. CI keeps the video for 30 days with `actions/upload-artifact`, pinned by commit like the other actions.
