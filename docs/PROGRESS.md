@@ -356,3 +356,25 @@ Not proven, not done:
 
 - No time was measured. The textarea host has no stand in for the browser's layout in Node, and the large paste test in CI uses the CodeMirror editor. What is proven is the count: one write per call where it was one per op.
 - Nobody tried the textarea page by hand after the change. The browser tests of that page in CI are the only check in a browser.
+
+## Text with emoji as fast as text without (2026-12-13)
+
+One emoji anywhere in the text made the editor binding read the text from its start for every op, to turn a character position into an editor offset. A paste of 130,000 characters into such a text took 22 s in the benchmark.
+
+Done:
+
+- `text/pairs.ts`: a sorted list of where the two-unit characters sit. The offset of a character is its position plus the pairs before it, found by binary search.
+- The binding keeps one list for the editor text and passes every local and remote change through it. Carets of other people and the reported selection use it too.
+- After every change the binding checks that the editor length equals the document length plus the number of pairs. The check costs nothing and stops the binding if the list ever falls out of step.
+- The shortcut for texts with no pair (compare the two lengths) is gone: an empty list does the same job.
+- `npm run bench:editor` prints a third table for the hard case, many emoji with edits in the middle. Its commit comes before the change.
+
+Numbers (`docs/BENCHMARKS.md`, "Text with emoji, after the pair list"): 2,000 remote inserts into 400,000 characters with one emoji went from 2,849 ms to 9 ms. The paste with one emoji went from 21,985 ms to 422 ms. With 1,250 emoji and edits in the middle, 390 ms went to 10 ms.
+
+Checked: `npm run typecheck` passes. `npm test`: 39 files, 541 tests pass, twelve of them new, all on the list: against a scan for fixed texts, the offset between the halves of a pair, edits before, between, on and after pairs, a paste of 200,000 emoji, and 60 seeds of random edits compared with a scan at every position. The binding test that used to prove the scan comes back with an emoji now proves it does not. With the list update for a remote delete broken by hand, 8 binding tests fail, and the error they show is the one of the new check.
+
+Not proven, not done:
+
+- A text with several hundred thousand emoji, edited near its start, was not measured. Each edit shifts every pair after it.
+- No browser number. The large paste test in CI has no emoji in its text.
+- The textarea editor still reads its text from the start for every remote op. It is the fallback editor and was left alone.
