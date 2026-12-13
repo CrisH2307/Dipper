@@ -1,5 +1,5 @@
 import { EditorSelection, EditorState, Text } from '@codemirror/state'
-import type { TransactionSpec } from '@codemirror/state'
+import type { Transaction, TransactionSpec } from '@codemirror/state'
 import { describe, expect, it, vi } from 'vitest'
 import { Doc, fugueMaxIntegrate, mulberry32, pick, randInt, rgaIntegrate } from '@dipper/core'
 import type { Integrate, Op } from '@dipper/core'
@@ -15,6 +15,8 @@ class Peer {
   readonly binding: Binding
   /** Ops made here and not yet handed to the other side. */
   outbox: Op[] = []
+  /** Every transaction the binding gave the editor. */
+  readonly remote: Transaction[] = []
 
   constructor(agent: string, integrate: Integrate = fugueMaxIntegrate, text = '') {
     this.doc = new Doc(agent, { integrate })
@@ -28,6 +30,7 @@ class Peer {
       dispatch: (spec) => {
         const tr = this.state.update(spec)
         this.state = tr.state
+        this.remote.push(tr)
         // The view hands every transaction to the binding, remote ones too.
         expect(this.binding.handle(tr)).toEqual([])
       },
@@ -196,7 +199,41 @@ describe('remote changes', () => {
       },
     })
     doc.applyAll(a.edit({ changes: { from: 0, insert: 'ab' } }))
+    doc.applyAll(a.edit({ changes: { from: 2, insert: 'c' } }))
     expect(seen).toEqual([true, true])
+  })
+
+  it('gives the editor the ops of one call as one transaction', () => {
+    const a = new Peer('ann')
+    const b = new Peer('bob')
+    b.doc.applyAll(a.edit({ changes: { from: 0, insert: 'hello\n😀 world' } }))
+    b.doc.applyAll([...a.edit({ changes: { from: 0, to: 6 } }), ...a.edit({ changes: { from: 2, insert: '!' } }), ...a.edit({ changes: { from: 0, insert: '\n' } })])
+    expect(b.remote).toHaveLength(2)
+    expect(b.text).toBe('\n😀! world')
+    for (const op of a.edit({ changes: { from: 1, insert: 'abc' } })) b.doc.apply(op)
+    expect(b.remote).toHaveLength(5)
+    b.expectInStep('one call')
+  })
+
+  it('gives the editor nothing for a call that leaves the text as it was', () => {
+    const a = new Peer('ann')
+    const b = new Peer('bob')
+    const [first, second] = a.edit({ changes: { from: 0, insert: 'ab' } })
+    b.doc.apply(second!)
+    expect(b.remote).toHaveLength(0)
+    b.doc.apply(first!)
+    b.doc.applyAll([first!, second!])
+    expect(b.remote).toHaveLength(1)
+    expect(b.text).toBe('ab')
+  })
+
+  it('refuses to go on when the editor text changes while a call on the document is running', () => {
+    const a = new Peer('ann')
+    const b = new Peer('bob')
+    b.doc.onChange(() => {
+      b.state = b.state.update({ changes: { from: 0, insert: '?' } }).state
+    })
+    expect(() => b.doc.applyAll(a.edit({ changes: { from: 0, insert: 'x' } }))).toThrow(/editor text changed/)
   })
 
   it('keeps a carriage return from another client as a character, not a line break', () => {
@@ -410,6 +447,41 @@ describe('two editors', () => {
       // The run must have exercised what it claims to.
       expect(multiRange).toBeGreaterThan(200)
       expect(astral).toBeGreaterThan(200)
+    })
+
+    it(`show the same text and selection whether a round of ops arrives in one call or op by op (${integrate.algorithm})`, () => {
+      let placed = 0
+      let batches = 0
+      for (let seed = 0; seed < 40; seed++) {
+        const rand = mulberry32(2000 + seed)
+        const writer = new Peer('ann', integrate)
+        const inOne = new Peer('bob', integrate)
+        const byOp = new Peer('cat', integrate)
+        for (let round = 0; round < 25; round++) {
+          const note = `seed ${seed} round ${round}`
+          for (let n = 1 + randInt(rand, 4); n > 0; n--) writer.edit({ changes: randomChanges(rand, writer.state.doc.length) })
+          const ops = writer.outbox
+          writer.outbox = []
+          const before = inOne.remote.length
+          inOne.doc.applyAll(ops)
+          for (const op of ops) byOp.doc.apply(op)
+          expect(inOne.remote.length - before, note).toBeLessThanOrEqual(1)
+          if (ops.length > 1) batches++
+          if (inOne.remote.at(-1)?.selection !== undefined) placed++
+          inOne.expectInStep(note)
+          expect(inOne.text, note).toBe(byOp.text)
+          expect(inOne.state.selection.toJSON(), note).toEqual(byOp.state.selection.toJSON())
+          // One to three carets or selections, the same in both, for the next round to move.
+          const at = (): number => randInt(rand, inOne.state.doc.length + 1)
+          const ranges = Array.from({ length: 1 + randInt(rand, 3) }, () => (rand() < 0.5 ? EditorSelection.cursor(at()) : EditorSelection.range(at(), at())))
+          const selection = EditorSelection.create(ranges, 0)
+          inOne.edit({ selection })
+          byOp.edit({ selection })
+        }
+      }
+      // The run must have exercised what it claims to.
+      expect(batches).toBeGreaterThan(800)
+      expect(placed).toBeGreaterThan(0)
     })
 
     // Every position here takes the path that reads no text.
