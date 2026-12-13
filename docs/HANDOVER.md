@@ -14,7 +14,7 @@ in `docs/BENCHMARKS.md`.
 | --- | --- |
 | `main` | `8c524fb`. Only the pull request template. Nothing was released. No PR from `qa` to `main` exists. |
 | `qa` | `06104ec` on 2026-12-13. Milestones M1 to M6, the README and PRs 9 to 15 are merged here. CI on `qa` was green after the last merge. |
-| Open work | PR 16, `perf/batch-remote-ops`: the editor redraws once per message. See "Where the work stands". |
+| Open work | PR 16, `perf/batch-remote-ops`: the editor redraws once per message. See "Where the work stands". On top of it, the PR from `perf/textarea-one-write`: the textarea editor writes its value once per message. |
 
 ## Merged pull requests
 
@@ -64,15 +64,13 @@ already stores all ops of one tick with one call. The sender was not changed.
 
 ## What is left, in order
 
-1. Cris merges PR 16 into `qa`.
-2. The textarea editor still rewrites its whole value for every remote op. It can use the same signal
-   (`Doc.onSettled`) and write once per call.
-3. Emoji texts in the editor binding: keep a sorted list of the pair positions, so a text with emoji is as fast as one
+1. Cris merges PR 16 into `qa`, then the PR from `perf/textarea-one-write`, which is built on top of it.
+2. Emoji texts in the editor binding: keep a sorted list of the pair positions, so a text with emoji is as fast as one
    without. It is described in `docs/DESIGN.md` and not built. A paste of 130,000 characters into a text with one
    emoji takes 22 s in the benchmark.
-4. A snapshot that cannot be saved (full disk) is rebuilt with every batch of ops. Add a wait before the next try.
-5. A link that goes silent without closing: the sync client has no timer that notices it. Add one and test it.
-6. Optional: Firefox and WebKit projects for the browser tests. A compact op format for the log and the wire.
+3. A snapshot that cannot be saved (full disk) is rebuilt with every batch of ops. Add a wait before the next try.
+4. A link that goes silent without closing: the sync client has no timer that notices it. Add one and test it.
+5. Optional: Firefox and WebKit projects for the browser tests. A compact op format for the log and the wire.
 
 Not to be started unless Cris asks: the eg-walker stretch goal, a real undo feature, the release PR from `qa` to
 `main`, an architecture write-up, a demo GIF, any new research track, any new dependency.
@@ -94,7 +92,7 @@ Node 22.18 or newer.
 ```bash
 npm ci                    # install
 npm run typecheck         # all packages and the browser tests
-npm test                  # unit and property tests (526 on the head of PR 16)
+npm test                  # unit and property tests (529 with both open PRs)
 npm run fuzz              # convergence fuzzer, 10,000 seeded runs per ordering
 npm run bench             # editing traces, about 13 minutes
 npm run bench:order       # ops delivered out of order
