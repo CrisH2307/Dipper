@@ -7,6 +7,7 @@ import { bindDoc, bindingExtension, countCodePoints, fromDoc, localEdits, offset
 import type { Binding } from '../src/binding.ts'
 import { exchange } from './exchange.ts'
 import { codePointCount, toWellFormed } from '../src/text/codepoints.ts'
+import { PairIndex } from '../src/text/pairs.ts'
 
 /** A `Doc` bound to a bare `EditorState`: the editor without its view. */
 class Peer {
@@ -322,7 +323,7 @@ describe('selection under remote changes', () => {
   })
 })
 
-describe('positions when the code point count is known', () => {
+describe('positions when the pair positions are known', () => {
   const each = (text: string, check: (index: number, offset: number) => void): void => {
     let index = 0
     for (let offset = 0; offset <= text.length; index++) {
@@ -335,23 +336,29 @@ describe('positions when the code point count is known', () => {
     it(`gives the same answers as a scan for ${JSON.stringify(raw)}`, () => {
       const text = toText(raw)
       const points = codePointCount(raw)
+      const pairs = PairIndex.of(raw)
       each(raw, (index, offset) => {
-        expect(offsetOfCodePoint(text, index, points)).toBe(offset)
+        expect(offsetOfCodePoint(text, index, pairs)).toBe(offset)
         expect(offsetOfCodePoint(text, index)).toBe(offset)
-        expect(countCodePoints(text, 0, offset, points)).toBe(index)
-        expect(countCodePoints(text, offset, raw.length, points)).toBe(points - index)
+        expect(countCodePoints(text, 0, offset, pairs)).toBe(index)
+        expect(countCodePoints(text, 0, offset)).toBe(index)
+        expect(countCodePoints(text, offset, raw.length, pairs)).toBe(points - index)
       })
     })
   }
 
   it('refuses an index past the end, with and without a pair in the text', () => {
-    expect(() => offsetOfCodePoint(toText('abc'), 4, 3)).toThrow(RangeError)
-    expect(() => offsetOfCodePoint(toText('a😀'), 3, 2)).toThrow(RangeError)
-    expect(offsetOfCodePoint(toText('abc'), 3, 3)).toBe(3)
+    expect(() => offsetOfCodePoint(toText('abc'), 4, PairIndex.of('abc'))).toThrow(RangeError)
+    expect(() => offsetOfCodePoint(toText('a😀'), 3, PairIndex.of('a😀'))).toThrow(RangeError)
+    expect(() => offsetOfCodePoint(toText('a😀'), 3)).toThrow(RangeError)
+    expect(offsetOfCodePoint(toText('abc'), 3, PairIndex.of('abc'))).toBe(3)
+    expect(offsetOfCodePoint(toText('a😀'), 2, PairIndex.of('a😀'))).toBe(3)
   })
 
-  it('reads no text when the counts are equal', () => {
-    const text = toText('x'.repeat(1000))
+  it('reads no text, with or without a pair in it', () => {
+    const raw = '😀' + 'x'.repeat(999)
+    const text = toText(raw)
+    const pairs = PairIndex.of(raw)
     const reads = { iter: 0 }
     const spy = new Proxy(text, {
       get(target, key) {
@@ -360,15 +367,15 @@ describe('positions when the code point count is known', () => {
         return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
       },
     })
-    expect(offsetOfCodePoint(spy, 700, 1000)).toBe(700)
-    expect(countCodePoints(spy, 100, 900, 1000)).toBe(800)
+    expect(offsetOfCodePoint(spy, 700, pairs)).toBe(701)
+    expect(countCodePoints(spy, 101, 901, pairs)).toBe(800)
     expect(reads.iter).toBe(0)
-    expect(offsetOfCodePoint(spy, 700)).toBe(700)
+    expect(offsetOfCodePoint(spy, 700)).toBe(701)
     expect(reads.iter).toBe(1)
   })
 })
 
-describe('a bound editor whose text has no two-unit character', () => {
+describe('a bound editor', () => {
   it('places remote and local changes without scanning the text', () => {
     const p = new Peer('ann', fugueMaxIntegrate, 'hello world')
     const other = new Doc('bob')
@@ -382,15 +389,19 @@ describe('a bound editor whose text has no two-unit character', () => {
       p.edit({ changes: { from: 3, to: 5, insert: 'xy' } })
       expect(iter).not.toHaveBeenCalled()
       expect(iterRange).not.toHaveBeenCalled()
-      // With an emoji in the text the scan is back.
+      // The same with emoji in the text, before and after the changes.
       p.edit({ changes: { from: 0, insert: '😀' } })
       p.doc.applyAll(other.insert(0, '!'))
-      expect(iter.mock.calls.length + iterRange.mock.calls.length).toBeGreaterThan(0)
+      p.doc.applyAll(other.insert(other.length, '😃'))
+      p.edit({ changes: { from: 4, to: 6, insert: 'L😄' } })
+      p.doc.applyAll([...other.delete(other.length - 1, 1), ...other.insert(3, '?')])
+      expect(iter).not.toHaveBeenCalled()
+      expect(iterRange).not.toHaveBeenCalled()
     } finally {
       iter.mockRestore()
       iterRange.mockRestore()
     }
-    expect(p.text).toBe('😀!ellxy world')
+    expect(p.text).toBe('😀!eL😄?xy world')
     p.expectInStep('after the spied edits')
   })
 })
