@@ -26,6 +26,7 @@ export type TextChange =
   | { readonly kind: 'load'; readonly text: string; readonly local: false }
 
 export type ChangeListener = (change: TextChange) => void
+export type SettledListener = () => void
 
 /**
  * One replica of a text document.
@@ -51,6 +52,11 @@ export class Doc {
   private readonly frontier = new Map<string, Id>()
   private readonly log: Op[] = []
   private readonly listeners = new Set<ChangeListener>()
+  private readonly settledListeners = new Set<SettledListener>()
+  /** How many calls that can change the text are running, one inside the other. */
+  private depth = 0
+  /** True when the visible text changed since the settled listeners last ran. */
+  private unsettled = false
   private maxLamport = 0
   /** Version of the snapshot this document was loaded from. Ops below it are not in `log`. */
   private base: Version = {}
@@ -128,6 +134,15 @@ export class Doc {
     assertSnapshotShape(snapshot)
     if (snapshot.algorithm !== this.algorithm) throw new Error(`cannot load a ${snapshot.algorithm} snapshot into a ${this.algorithm} document`)
     if (this.next.size > 0) throw new Error('only an empty document can load a snapshot')
+    this.depth++
+    try {
+      return this.loadChecked(snapshot)
+    } finally {
+      this.settle()
+    }
+  }
+
+  private loadChecked(snapshot: Snapshot): number {
     let raw = 0
     let text = ''
     for (const item of decodeRuns(snapshot.runs)) {
@@ -143,7 +158,10 @@ export class Doc {
     this.base = this.version()
     // Ops the snapshot already covers may sit in the buffer. They will never be ready, so drop them.
     for (const [key, op] of this.pending) if (this.hasSeen(op.id)) this.pending.delete(key)
-    if (text !== '') this.emit({ kind: 'load', text, local: false })
+    if (text !== '') {
+      this.unsettled = true
+      this.emit({ kind: 'load', text, local: false })
+    }
     return this.refile()
   }
 
@@ -160,10 +178,6 @@ export class Doc {
     return id.seq < (this.next.get(id.agent) ?? 0)
   }
 
-  /**
-   * Call `listener` for every change to the visible text, local or remote,
-   * in the order applied. Returns a function that stops the calls.
-   */
   /**
    * A caret at visible position `pos`, as the ID of the character to its
    * left, or null for the start of the document. Stored this way a caret
@@ -186,9 +200,32 @@ export class Doc {
     return this.store.visibleIndexOfRaw(raw) + (this.store.get(raw).deleted ? 0 : 1)
   }
 
+  /**
+   * Call `listener` for every change to the visible text, local or remote,
+   * in the order applied. Returns a function that stops the calls.
+   */
   onChange(listener: ChangeListener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /**
+   * Call `listener` once at the end of every call that changed the visible
+   * text: `insert`, `delete`, `apply`, `applyAll`, `mergeFrom` and
+   * `loadSnapshot`. By then `onChange` has reported each change of the call.
+   * An editor collects the changes and redraws here, once for 500 ops
+   * instead of 500 times. Returns a function that stops the calls.
+   */
+  onSettled(listener: SettledListener): () => void {
+    this.settledListeners.add(listener)
+    return () => this.settledListeners.delete(listener)
+  }
+
+  /** The end of a call that can change the text. Only the outermost call tells the listeners. */
+  private settle(): void {
+    if (--this.depth > 0 || !this.unsettled) return
+    this.unsettled = false
+    for (const listener of this.settledListeners) listener()
   }
 
   // ----- local edits -----
@@ -197,22 +234,27 @@ export class Doc {
   insert(pos: number, text: string): InsertOp[] {
     if (!Number.isInteger(pos) || pos < 0 || pos > this.length) throw new RangeError(`insert position ${pos} out of range`)
     const ops: InsertOp[] = []
-    // One op per code point keeps every op the same shape. The tree store
-    // joins the items of a typing burst back into one run.
-    for (const ch of text) {
-      const raw = pos === 0 ? 0 : this.store.rawIndexOfVisible(pos - 1) + 1
-      const originLeft = raw === 0 ? null : this.store.get(raw - 1).id
-      const originRight = raw < this.store.size ? this.store.get(raw).id : null
-      const op: InsertOp = {
-        kind: 'ins',
-        ...this.nextMeta(pos),
-        content: ch,
-        originLeft,
-        originRight,
+    this.depth++
+    try {
+      // One op per code point keeps every op the same shape. The tree store
+      // joins the items of a typing burst back into one run.
+      for (const ch of text) {
+        const raw = pos === 0 ? 0 : this.store.rawIndexOfVisible(pos - 1) + 1
+        const originLeft = raw === 0 ? null : this.store.get(raw - 1).id
+        const originRight = raw < this.store.size ? this.store.get(raw).id : null
+        const op: InsertOp = {
+          kind: 'ins',
+          ...this.nextMeta(pos),
+          content: ch,
+          originLeft,
+          originRight,
+        }
+        this.applyReady(op, true)
+        ops.push(op)
+        pos++
       }
-      this.applyReady(op, true)
-      ops.push(op)
-      pos++
+    } finally {
+      this.settle()
     }
     return ops
   }
@@ -223,11 +265,16 @@ export class Doc {
       throw new RangeError(`delete range ${pos}+${count} out of range`)
     }
     const ops: DeleteOp[] = []
-    for (let n = 0; n < count; n++) {
-      const target = this.store.get(this.store.rawIndexOfVisible(pos)).id
-      const op: DeleteOp = { kind: 'del', ...this.nextMeta(pos), target }
-      this.applyReady(op, true)
-      ops.push(op)
+    this.depth++
+    try {
+      for (let n = 0; n < count; n++) {
+        const target = this.store.get(this.store.rawIndexOfVisible(pos)).id
+        const op: DeleteOp = { kind: 'del', ...this.nextMeta(pos), target }
+        this.applyReady(op, true)
+        ops.push(op)
+      }
+    } finally {
+      this.settle()
     }
     return ops
   }
@@ -249,6 +296,26 @@ export class Doc {
    * including buffered ones it unblocked.
    */
   apply(op: Op): number {
+    this.depth++
+    try {
+      return this.applyOne(op)
+    } finally {
+      this.settle()
+    }
+  }
+
+  applyAll(ops: Iterable<Op>): number {
+    this.depth++
+    try {
+      let n = 0
+      for (const op of ops) n += this.applyOne(op)
+      return n
+    } finally {
+      this.settle()
+    }
+  }
+
+  private applyOne(op: Op): number {
     assertOpShape(op)
     if (this.hasSeen(op.id) || (this.pending.size > 0 && this.pending.has(idKey(op.id)))) return 0
     const blocker = this.blockerOf(op)
@@ -263,12 +330,6 @@ export class Doc {
       return 1
     }
     return this.applyAndRelease(op)
-  }
-
-  applyAll(ops: Iterable<Op>): number {
-    let n = 0
-    for (const op of ops) n += this.apply(op)
-    return n
   }
 
   /** Pull everything `other` has that this replica lacks. */
@@ -336,7 +397,7 @@ export class Doc {
     this.pending.clear()
     this.waiting.clear()
     let applied = 0
-    for (const op of held) applied += this.apply(op)
+    for (const op of held) applied += this.applyOne(op)
     return applied
   }
 
@@ -360,12 +421,16 @@ export class Doc {
       }
       const raw = this.integrate(this.store, item)
       this.store.insertAt(raw, item)
+      this.unsettled = true
       if (this.listeners.size > 0) change = { kind: 'ins', pos: this.store.visibleIndexOfRaw(raw), text: op.content, local, op }
     } else {
       if (this.store.byId(op.target) === undefined) throw new Error(`op ${idKey(op.id)} deletes unknown ${idKey(op.target)}`)
       // The position must be read before the character is hidden.
       const pos = this.listeners.size > 0 ? this.store.visibleIndexOfRaw(this.store.indexOfId(op.target)) : 0
-      if (this.store.markDeleted(op.target) && this.listeners.size > 0) change = { kind: 'del', pos, local, op }
+      if (this.store.markDeleted(op.target)) {
+        this.unsettled = true
+        if (this.listeners.size > 0) change = { kind: 'del', pos, local, op }
+      }
     }
     this.next.set(op.id.agent, op.id.seq + 1)
     this.maxLamport = Math.max(this.maxLamport, op.lamport)
