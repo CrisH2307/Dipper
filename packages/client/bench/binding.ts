@@ -12,6 +12,10 @@
  * which is how the sync client receives them. It counts the transactions the
  * editor is given, because in a browser each one is also a redraw.
  *
+ * A third table is the hard case for a text with emoji: one emoji on every
+ * line, and the ops land in the middle of the text, so half of the emoji are
+ * before them and half are after.
+ *
  *   node packages/client/bench/binding.ts [--sizes 20000,100000,400000]
  */
 import { EditorState } from '@codemirror/state'
@@ -64,6 +68,42 @@ const median = (size: number, first: string): { remote: string; typed: string } 
   return { remote: mid((r) => r.remote), typed: mid((r) => r.typed) }
 }
 
+const MIDDLE = 100_000
+
+/** `OPS` characters arrive in the middle of `MIDDLE` characters with an emoji on every line, then `OPS` are typed there. */
+const runMiddle = (): { remote: number; typed: number } => {
+  const lines = MIDDLE / 80
+  const source = new Doc('source')
+  source.insert(0, ('😀' + 'x'.repeat(78) + '\n').repeat(lines))
+  const doc = new Doc('editor')
+  doc.applyAll(source.allOps())
+  let state = EditorState.create({ doc: toText(doc.text()), extensions: [bindingExtension] })
+  const binding = bindDoc(doc, {
+    state: () => state,
+    dispatch: (spec) => {
+      state = state.update(spec).state
+    },
+  })
+  // The start of the middle line: 80 characters per line in the document, 81 units per line in the editor.
+  const incoming = source.insert((lines / 2) * 80, 'y'.repeat(OPS))
+
+  let start = performance.now()
+  for (const op of incoming) doc.apply(op)
+  const remote = performance.now() - start
+
+  start = performance.now()
+  for (let i = 0; i < OPS; i++) {
+    const tr = state.update({ changes: { from: (lines / 2) * 81, insert: 'z' } })
+    state = tr.state
+    binding.handle(tr)
+  }
+  const typed = performance.now() - start
+
+  if (state.doc.toString() !== doc.text()) throw new Error('editor and document differ')
+  binding.destroy()
+  return { remote, typed }
+}
+
 const PASTE = 130_000
 const BATCH = 500
 
@@ -114,3 +154,10 @@ for (const [label, text] of [
   const runs = [receivePaste(text), receivePaste(text), receivePaste(text)].sort((a, b) => a.ms - b.ms)
   console.log(`${label.padEnd(12)} ${String(runs[1]!.transactions).padStart(13)}  ${runs[1]!.ms.toFixed(0).padStart(6)}`)
 }
+
+console.log(`\n${OPS} ops in the middle of ${MIDDLE} characters with an emoji on every line (${MIDDLE / 80} emoji), ms, median of 3`)
+console.log('remote   typed')
+const middle = [runMiddle(), runMiddle(), runMiddle()]
+const mid = (pick: (r: { remote: number; typed: number }) => number): string =>
+  middle.map(pick).sort((a, b) => a - b)[1]!.toFixed(0).padStart(6)
+console.log(`${mid((r) => r.remote)}  ${mid((r) => r.typed)}`)
