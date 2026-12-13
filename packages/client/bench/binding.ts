@@ -7,6 +7,11 @@
  * transaction, as in a live session. The same is done with one emoji at the
  * start of the text, which forces every position to be found by a scan.
  *
+ * A second table measures a large paste as the other tab receives it: 130,000
+ * characters from another replica, handed to the document 500 ops at a time,
+ * which is how the sync client receives them. It counts the transactions the
+ * editor is given, because in a browser each one is also a redraw.
+ *
  *   node packages/client/bench/binding.ts [--sizes 20000,100000,400000]
  */
 import { EditorState } from '@codemirror/state'
@@ -34,7 +39,8 @@ const run = (size: number, first: string): { remote: number; typed: number } => 
   const incoming = source.insert(source.length, 'y'.repeat(OPS))
 
   let start = performance.now()
-  doc.applyAll(incoming)
+  // One call per op, as when another person types: each op arrives in a message of its own.
+  for (const op of incoming) doc.apply(op)
   const remote = performance.now() - start
 
   start = performance.now()
@@ -58,6 +64,31 @@ const median = (size: number, first: string): { remote: string; typed: string } 
   return { remote: mid((r) => r.remote), typed: mid((r) => r.typed) }
 }
 
+const PASTE = 130_000
+const BATCH = 500
+
+/** A paste of `PASTE` characters into an empty document, received `BATCH` ops at a time. */
+const receivePaste = (text: string): { ms: number; transactions: number } => {
+  const source = new Doc('source')
+  const incoming = source.insert(0, text)
+  const doc = new Doc('editor')
+  let state = EditorState.create({ doc: toText(''), extensions: [bindingExtension] })
+  let transactions = 0
+  const binding = bindDoc(doc, {
+    state: () => state,
+    dispatch: (spec) => {
+      state = state.update(spec).state
+      transactions++
+    },
+  })
+  const start = performance.now()
+  for (let at = 0; at < incoming.length; at += BATCH) doc.applyAll(incoming.slice(at, at + BATCH))
+  const ms = performance.now() - start
+  if (state.doc.toString() !== doc.text()) throw new Error('editor and document differ')
+  binding.destroy()
+  return { ms, transactions }
+}
+
 console.log(`${OPS} ops at the end of the text, ms, median of 3`)
 console.log('characters  text          remote   typed')
 for (const size of sizes) {
@@ -69,4 +100,17 @@ for (const size of sizes) {
     const { remote, typed } = median(size, first)
     console.log(`${String(size).padEnd(11)} ${label.padEnd(12)} ${remote}  ${typed}`)
   }
+}
+
+console.log(`\na paste of ${PASTE} characters received ${BATCH} ops at a time, ms, median of 3`)
+console.log('text          transactions      ms')
+const line = (i: number): string => `${String(i).padStart(5, '0')} ${'abcdefghij'.repeat(8).slice(0, 73)}\n`
+const plain = Array.from({ length: PASTE / 80 }, (_, i) => line(i)).join('')
+for (const [label, text] of [
+  ['no emoji', plain],
+  ['one emoji', '😀' + plain.slice(1)],
+] as const) {
+  receivePaste(text.slice(0, 4000))
+  const runs = [receivePaste(text), receivePaste(text), receivePaste(text)].sort((a, b) => a.ms - b.ms)
+  console.log(`${label.padEnd(12)} ${String(runs[1]!.transactions).padStart(13)}  ${runs[1]!.ms.toFixed(0).padStart(6)}`)
 }
