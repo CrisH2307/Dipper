@@ -195,6 +195,30 @@ Without an emoji the cost no longer grows with the document: about 7 microsecond
 
 What this does not show: no view, so no DOM, no layout and no painting. In a browser those may cost more than the binding does. Edits are at the end of the text only. A text of one very long line was tried first and gave other numbers, because CodeMirror stores a line as one string, so the text here has lines.
 
+### A large paste as the other tab receives it
+
+Added with one transaction per call (2026-12-13). The same command prints a second table. A paste of 130,000 characters (1,625 lines of 80) comes from another replica into an empty bound editor state, 500 ops per `applyAll`, which is how the sync client receives it. The table counts the transactions the editor is given. Median of 3 runs.
+
+| Text | Transactions before | ms before | Transactions after | ms after |
+| --- | --- | --- | --- | --- |
+| no emoji | 130,000 | 415 | 260 | 488 |
+| one emoji | 130,000 | 22,589 | 260 | 22,418 |
+
+The time did not change, and was not expected to: with no view an op costs about 3 microseconds in all, and the work per op (find the offset, change the text, map the selection) is still done once per op. Two runs of the no emoji row before gave 415 and 516 ms, and two after gave 433 and 488 ms, so the difference is noise. What changed is the count: in a browser every transaction is a redraw. The first table of this section, where each op arrives alone, gave the same numbers after the change as before it (8, 8 and 12 ms for 2,000 remote inserts at the three sizes).
+
+The browser side is in the large paste test of `npm run e2e`, which prints when the relay has passed the whole text on and when the other tab has drawn its end. From CI, Chromium, a shared runner, one sample per run:
+
+| Run | At the relay and back, ms | End drawn in the other tab, ms | Difference, ms |
+| --- | --- | --- | --- |
+| Before, `0bbef58` | 6,011 | 12,922 | 6,911 |
+| Before, `387b756` | 5,567 | 9,320 | 3,753 |
+| Before, `06104ec` (`qa`) | 5,445 | 9,149 | 3,704 |
+| After, `e29aaa3` | 5,049 | 5,105 | 56 |
+
+The other tab now ends within a tenth of a second of the relay, where it trailed it by 3.7 to 6.9 s. The time through the relay is the sender's and the relay's work and was not changed.
+
+The "one emoji" row shows the limit that is still there: with one character outside the basic plane in the text, every offset is found by a scan, 130,000 scans for this paste.
+
 ## The relay under one long run of ops
 
 Added with the growing snapshot interval (2026-12-11). Run with `npm run bench:relay`. The relay is driven the way the socket layer drives it, frames in and frames out, with the real file store in a temporary folder (every batch is appended and synced to disk). One client sends one paste as ops in frames of 500, the batch size of the sync client. A second client receives them. Then a third joins with nothing. "No snapshots" is the same run with the interval set out of reach. Median of 3 runs, in ms, `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, Node v22.23.5.
