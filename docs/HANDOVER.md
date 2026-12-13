@@ -1,7 +1,8 @@
-# Handover: state of the work on 2026-12-11
+# Handover: state of the work on 2026-12-13
 
-Written on 2026-12-11 at about 19:45 UTC. It is for whoever picks up the work next, with no other context. Every
-state below was read from the repo and from GitHub at that time. Where something was not checked, it says so.
+Written on 2026-12-11 at about 19:25 UTC and brought up to date on 2026-12-13. It is for whoever picks up the work
+next, with no other context. Every state below was read from the repo and from GitHub. Where something was not
+checked, it says so.
 
 Read `AGENTS.md` first. Its rules hold for every change. The plan is `docs/PLAN.md`, the reasons for each design
 choice are in `docs/DESIGN.md`, the record of each piece of work is `docs/PROGRESS.md`, and the measured numbers are
@@ -12,31 +13,24 @@ in `docs/BENCHMARKS.md`.
 | Branch | State |
 | --- | --- |
 | `main` | `8c524fb`. Only the pull request template. Nothing was released. No PR from `qa` to `main` exists. |
-| `qa` | `01fffb9`. Milestones M1 to M6 and the README are merged here (PRs 2 to 8). CI on `qa` was green after the merge. |
-| Open work | Seven branches, one PR each, stacked. See the next table. |
+| `qa` | `06104ec` on 2026-12-13. Milestones M1 to M6, the README and PRs 9 to 15 are merged here. CI on `qa` was green after the last merge. |
+| Open work | PR 16, `perf/batch-remote-ops`: the editor redraws once per message. See "Where the work stands". |
 
-Nothing is left only on one machine: every branch below is pushed and its working tree was clean.
+## Merged pull requests
 
-## Open pull requests
+Cris merged PRs 9 to 15 into `qa` on 2026-12-12, in this order. Cris merges every PR. Nobody else does.
 
-All seven target `qa`. Each branch contains the one above it, so they are meant to be merged in this order, top to
-bottom, with a merge commit. Cris merges them. Nobody else does.
+| PR | Branch | What it does |
+| --- | --- | --- |
+| 9 | `test/browser-e2e` | Playwright tests of the pages in headless Chromium (7 tests) and a recorded walkthrough. |
+| 10 | `refactor/remove-redundant-code` | Removes the little code that was repeated. Fixes two faults found on the way. |
+| 11 | `perf/causal-buffer` | Indexes the buffer of ops that wait for their causes. Out of order delivery becomes linear. |
+| 12 | `perf/editor-positions` | The editor binding skips its position scan when the text has no emoji. |
+| 13 | `test/browser-coverage` | 12 browser tests: dropped connection, clipboard, large paste, undo keys. Both editors now ignore the undo keys. |
+| 14 | `perf/relay-snapshots` | The relay takes snapshots less often as the document grows. |
+| 15 | `docs/handover` | Added this file. |
 
-| PR | Branch | Head | What it does | CI on the head |
-| --- | --- | --- | --- | --- |
-| 9 | `test/browser-e2e` | `759ec1f` | Playwright tests of the pages in headless Chromium (7 tests) and a recorded walkthrough. | green |
-| 10 | `refactor/remove-redundant-code` | `c37c108` | Removes the little code that was repeated. Fixes two faults found on the way. | green |
-| 11 | `perf/causal-buffer` | `4352324` | Indexes the buffer of ops that wait for their causes. Out of order delivery becomes linear. | green |
-| 12 | `perf/editor-positions` | `3fca406` | The editor binding skips its position scan when the text has no emoji. | green |
-| 13 | `test/browser-coverage` | `be490fb` | 12 browser tests: dropped connection, clipboard, large paste, undo keys. Both editors now ignore the undo keys. | green |
-| 14 | `perf/relay-snapshots` | `0bbef58` | The relay takes snapshots less often as the document grows. | green |
-| 15 | `docs/handover` | this file | Adds this file only. | see the PR |
-
-"Green" means the jobs `test`, `fuzz`, `e2e` and `pr-rules` ended in success on that commit, read on 2026-12-11.
-The Greptile check reports neutral on every PR and GitGuardian reports success. All six were mergeable without
-conflict at that time.
-
-The walkthrough video of PR 9 is kept as a CI artifact for 30 days. Cris watched it and said it looks good.
+The walkthrough video of PR 9 was kept as a CI artifact for 30 days. Cris watched it and said it looks good.
 
 ## What the cleanup and the speed work did
 
@@ -53,37 +47,32 @@ docs true. The numbers are from one machine. The full tables and how each was ru
 | 14 | Relay, one run of 80,000 ops | 1,677 ms | 389 ms | `npm run bench:relay` |
 | 14 | First join with nothing after 320,000 ops | 1 ms | 308 ms | `npm run bench:relay` |
 
-On the head of PR 14: `npm run typecheck` passes, `npm test` runs 38 files and 515 tests and all pass, and the fuzzer
+On the head of PR 14, before it was merged: `npm run typecheck` passes, `npm test` runs 38 files and 515 tests and all pass, and the fuzzer
 passes in CI. The honest summary of the cleanup: little of the code was redundant. The larger gains came from three
 slow paths that the benchmarks showed.
 
-## Where the work stopped
+## Where the work stands
 
-The work stopped in the middle of one question. Nothing is half written in the code.
+The question the first version of this note stopped at is answered. After PR 14 the large paste (129,999
+characters, two tabs, in CI) passed the relay in about 6 s, and the second tab showed its end 3.7 to 6.9 s later
+(three CI runs). The second tab gave the editor one transaction per op, so it redrew 130,000 times. PR 16 gives the
+editor one transaction per call on the `Doc`, which is one per message of up to 500 ops. The record with the numbers
+is in `docs/PROGRESS.md`, "One redraw per message".
 
-The large paste test (129,999 characters, two tabs, in CI) prints two times. On PR 13: at the relay and back after
-10,404 ms, end drawn in the other tab after 10,479 ms. On PR 14: at the relay and back after 6,011 ms, end drawn in
-the other tab after 12,922 ms. So the way through the relay got faster, and the second tab finished later. This is
-one CI run each on a shared runner. The cause is not known.
-
-What was read in the code, but not measured: `packages/client/src/binding.ts` sends one editor change per remote op,
-so 130,000 ops are 130,000 changes. `packages/client/src/offline-queue.ts` writes every local op to IndexedDB. Either
-one may be the slow part. Neither was profiled.
-
-This result is in the text of PR 14. It is not yet in `docs/PROGRESS.md`.
+One guess in the first version of this note was wrong: the offline queue does not write to IndexedDB once per op. It
+already stores all ops of one tick with one call. The sender was not changed.
 
 ## What is left, in order
 
-1. Cris merges PRs 9 to 15 into `qa`, in order.
-2. Measure the two tabs during the large paste, each on its own: the sender (IndexedDB writes) and the receiver (one
-   editor change per op). Then group remote ops into one editor change per batch or per frame, and group the
-   IndexedDB writes. Show before and after from CI, and add a client benchmark if one can be run without a browser.
-3. Record the PR 14 browser numbers and the result of step 2 in `docs/PROGRESS.md`.
-4. Emoji texts in the editor binding: keep a sorted list of the pair positions, so a text with emoji is as fast as one
-   without. It is described in `docs/DESIGN.md` and not built.
-5. A snapshot that cannot be saved (full disk) is rebuilt with every batch of ops. Add a wait before the next try.
-6. A link that goes silent without closing: the sync client has no timer that notices it. Add one and test it.
-7. Optional: Firefox and WebKit projects for the browser tests. A compact op format for the log and the wire.
+1. Cris merges PR 16 into `qa`.
+2. The textarea editor still rewrites its whole value for every remote op. It can use the same signal
+   (`Doc.onSettled`) and write once per call.
+3. Emoji texts in the editor binding: keep a sorted list of the pair positions, so a text with emoji is as fast as one
+   without. It is described in `docs/DESIGN.md` and not built. A paste of 130,000 characters into a text with one
+   emoji takes 22 s in the benchmark.
+4. A snapshot that cannot be saved (full disk) is rebuilt with every batch of ops. Add a wait before the next try.
+5. A link that goes silent without closing: the sync client has no timer that notices it. Add one and test it.
+6. Optional: Firefox and WebKit projects for the browser tests. A compact op format for the log and the wire.
 
 Not to be started unless Cris asks: the eg-walker stretch goal, a real undo feature, the release PR from `qa` to
 `main`, an architecture write-up, a demo GIF, any new research track, any new dependency.
@@ -105,7 +94,7 @@ Node 22.18 or newer.
 ```bash
 npm ci                    # install
 npm run typecheck         # all packages and the browser tests
-npm test                  # unit and property tests (515 on the head of PR 14)
+npm test                  # unit and property tests (526 on the head of PR 16)
 npm run fuzz              # convergence fuzzer, 10,000 seeded runs per ordering
 npm run bench             # editing traces, about 13 minutes
 npm run bench:order       # ops delivered out of order
