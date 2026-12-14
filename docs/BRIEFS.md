@@ -17,6 +17,9 @@ Start no brief before Cris approves it.
 - Record each choice with a short "why" in `docs/DESIGN.md` and each number in `docs/BENCHMARKS.md`. Add a line to
   `docs/PROGRESS.md`.
 - No new dependency without Cris's yes.
+- B2, B4 and B6 each raise the protocol version. Raise it by one from what is on `qa` when the branch is cut, and
+  again on rebase if another of them merged first. A number is never reused.
+- Order and dependencies are in `docs/SYSTEM-DESIGN.md`, section 8.1. Each brief also says what it needs first.
 
 ## B1. Wait before retrying a snapshot that failed to save
 
@@ -33,6 +36,9 @@ Start no brief before Cris approves it.
   succeed and check that the next due snapshot is saved and the wait is reset.
 - **Done when:** the test fails before and passes after. `npm run bench:relay` numbers unchanged within noise,
   recorded in the PR. `docs/DESIGN.md`, M6 "When one is taken", says how a failure waits.
+- **Depends on:** nothing.
+- **Risk:** B9 changes the same code (`takeSnapshot`, `snapshotDue`). Whichever merges second rebases and keeps both
+  tests. A wait that is too long leaves a welcome carrying many loose ops, which is slow but still correct.
 - **Out of scope:** retrying a failed log append. That one already ends the room on purpose.
 
 ## B2. Notice a link that goes silent
@@ -53,6 +59,9 @@ Start no brief before Cris approves it.
   room get nothing.
 - **Done when:** both client tests and the relay test pass. `npm run e2e` still passes, since the pages use the new
   version. The protocol table in `docs/SYSTEM-DESIGN.md`, section 5.3, lists `ping` and `pong`.
+- **Depends on:** nothing.
+- **Risk:** a busy main thread (a huge paste) can delay timers. Count any message as a sign of life, not only `pong`,
+  so a long welcome does not trip the 30 s limit. Raises the protocol version (see the rules above).
 - **Out of scope:** the relay dropping dead sockets with `ws` pings. Worth a later small PR in `server.ts`.
 
 ## B3. Rebuild the relay's flags from a snapshot
@@ -71,6 +80,9 @@ Start no brief before Cris approves it.
   `invalid`).
 - **Done when:** the property test passes. `npm run fuzz` passes. Open still uses the full replay when there is no
   snapshot.
+- **Depends on:** nothing.
+- **Risk:** a wrong flag lets a bad op past the causal check, or refuses a good one. The property test and the fuzzer
+  are the guard, so do not cut the seed count.
 - **Out of scope:** using it on open by default. B5 switches it on, together with the cut.
 
 ## B4. Let a client that was away too long start over
@@ -91,13 +103,17 @@ Start no brief before Cris approves it.
   must be empty after the ack. A second test: a client with nothing unacked starts over and ends equal.
 - **Done when:** both tests pass. `sync-fuzz.test.ts` passes with the test hook moving the base at random points.
   `docs/DESIGN.md` has a "Start over" section with the edge case of ops of other agents being dropped.
+- **Depends on:** nothing to build. Only useful once B5 sets a real base.
+- **Risk:** the hardest brief. A client that starts over drops ops of other agents that it held but the relay no
+  longer has, and then must not resend them. Get this wrong and text is lost or duplicated. The fuzz test with a
+  moving base is the guard. Raises the protocol version (see the rules above).
 - **Out of scope:** keeping the local caret exactly. Put it on the same character if it still exists, else at the
   start.
 
 ## B5. Cut the op log at the older snapshot
 
 - **Branch:** `feat/log-cut`
-- **Goal:** storage per document grows with the document, not its history (NFR7). Needs B3 and B4 merged.
+- **Goal:** storage per document grows with the document, not its history (NFR7).
 - **Design:** `docs/SYSTEM-DESIGN.md`, section 6.2, option C. When a new snapshot is taken and an older one exists,
   write the older one as `<doc>.base.json`, then rewrite the log from the base's seq with `base` in the header. Each
   file is written as a temp file, synced and renamed. On open, load the base, build the flags with B3, replay the
@@ -112,10 +128,15 @@ Start no brief before Cris approves it.
   2. File store: a crash between writing the base and rewriting the log (simulate by stopping after the first
      rename) opens cleanly, and the next snapshot cuts again.
   3. Sync fuzz with cuts on at random points: every client converges, and clients behind the base start over.
-  4. Size: after a long run, disk for the document is at most about 3 times its snapshot.
+  4. Size: after a long run, disk for the document is at most about `2 + 2k` times its snapshot, with `k` from B9
+     (6 times when `k` is 2). Check it after every cut, not only at the end.
 - **Done when:** all four pass. `npm run bench:relay` shows disk size before and after for the 320,000 op run,
   recorded in `docs/BENCHMARKS.md`. `docs/DESIGN.md`, M6 limits, no longer says the log is not truncated, and says
   the base file is now data that must be backed up.
+- **Depends on:** B3, B4 and B9 merged.
+- **Risk:** this is the first change that deletes stored data. A bug here loses history for good, and the base file
+  becomes data that must be backed up. Keep the crash test and run `npm run fuzz` with cuts on before asking for
+  review.
 - **Out of scope:** tombstone removal. The base keeps tombstones.
 
 ## B6. Signed links for read or write access
@@ -138,6 +159,9 @@ Start no brief before Cris approves it.
   a key is set. A server test: a disallowed `Origin` cannot upgrade.
 - **Done when:** the tests pass. `npm run dev` still works with no key. The README says how to make a link. No key or
   token is in the repo or in test output.
+- **Depends on:** nothing. Should merge before the relay listens on any address but `127.0.0.1`.
+- **Risk:** a key or token leaking into the repo, a log line or test output. A token in the URL fragment is never
+  sent to a server, but it is kept in the browser history. Raises the protocol version (see the rules above).
 - **Out of scope:** revoking single links, accounts, rate limits.
 
 ## B7. Measure what tombstones cost
@@ -150,18 +174,73 @@ Start no brief before Cris approves it.
   and without it. Also search the code for any read of a deleted item's `content` and list each place.
 - **Files likely touched:** a new script under `packages/core/bench/`, a `bench:tombstones` entry in `package.json`,
   `docs/BENCHMARKS.md`.
-- **Test that proves it:** none beyond the numbers. The script must run in under a minute.
+- **Test that proves it:** the script exits with 0 on both traces in under a minute, and two runs give the same
+  item counts and the same byte sizes (they do not depend on timing).
 - **Done when:** the numbers and the list of reads are in `docs/BENCHMARKS.md`, with one line of recommendation:
   build option B or not. Cris decides.
+- **Depends on:** nothing.
+- **Risk:** low. It changes no shipped code.
 - **Out of scope:** changing the snapshot format.
 
-## B8. Compact ops on the wire and in the log (ask Cris first)
+## B8. Compact ops on the wire and in the log (design only)
 
 - **Branch:** `feat/compact-ops`
-- **Goal:** one op per character costs about 205 bytes each in the log and on the wire. Send and store typed runs as
-  one op, the way the snapshot stores runs.
-- **Design:** to be written as its own section in `docs/DESIGN.md` before any code. Open questions: the run rule
-  must be the same `canJoin` rule the tree store uses, the relay's causal check must accept a run, and old logs must
-  still load.
-- **Why last:** it touches the core, the protocol, the relay and the log format at once. It is the largest win for
-  disk and bandwidth, and also the largest change.
+- **Goal:** one op per character costs about 205 bytes each in the log and on the wire. Decide how to send and store
+  typed runs as one op, the way the snapshot stores runs.
+- **Design:** this brief writes the design, not the code. A new section in `docs/DESIGN.md` that answers: the run
+  rule (it must be the same `canJoin` rule the tree store uses), how the relay's causal check accepts a run, how an
+  old log still loads, what the protocol version change is, and the test plan for the code PR that follows.
+- **Files likely touched:** `docs/DESIGN.md` only.
+- **Test that proves it:** none. It is a design.
+- **Done when:** the section answers all five points and Cris says yes to it. Then a new code brief is written from
+  it.
+- **Depends on:** Cris's yes to designing it at all (`docs/SYSTEM-DESIGN.md`, section 9). Best after B5, so the log
+  format changes once at a time.
+- **Risk:** it touches the core, the protocol, the relay and the log format at once. It is the largest win for disk
+  and bandwidth, and also the largest change.
+
+## B9. Take a snapshot by log bytes, not op count
+
+- **Branch:** `feat/snapshot-by-size`
+- **Goal:** make the log cut in B5 pay off. With today's rule the kept log would still be 9 to 15 times the snapshot
+  (`docs/SYSTEM-DESIGN.md`, section 6.2, "Why the snapshot rule changes first").
+- **Design:** a snapshot is due when the log bytes since the last snapshot reach `k` times that snapshot's bytes, and
+  at least `snapshotEvery` ops. With no snapshot yet, today's rule stands. The relay keeps a running count of tail
+  bytes (the length of each logged line), reset when a snapshot is saved, and rebuilt during the replay on open. It
+  keeps the byte length of the snapshot it last saved or loaded. `k` is a named constant next to `SNAPSHOT_EVERY`,
+  picked from 2, 4 and 8 with `npm run bench:relay`.
+- **Files likely touched:** `packages/server/src/snapshot.ts` (`snapshotDue`), `packages/server/src/relay.ts`,
+  `packages/server/test/snapshot.test.ts`, `packages/server/bench/bulk.ts`.
+- **Test that proves it:**
+  1. A table test for `snapshotDue` with bytes: below `snapshotEvery` ops never due, at `k` times the bytes due, just
+     under not due.
+  2. A relay test with a memory store: one agent types 50,000 ops. After every batch, the tail bytes are at most `k`
+     times the last snapshot's bytes plus one batch.
+  3. A restart test: close and open the relay partway. The tail byte count after open equals the count before.
+- **Done when:** the three tests pass. `docs/BENCHMARKS.md` has, for `k` = 2, 4 and 8, the number of snapshot builds
+  and the ops per second on the 320,000 op run, next to today's. `docs/DESIGN.md` says which `k` and why.
+- **Depends on:** nothing. Must merge before B5.
+- **Risk:** more snapshot builds than today on a document with a long edit history. The cost per op stays constant,
+  but check that throughput does not drop more than about 10 percent. B1 changes the same code (see B1).
+- **Out of scope:** the cut itself (B5).
+
+## B10. Measure keystroke to screen
+
+- **Branch:** `test/latency-e2e`
+- **Goal:** NFR2 (local frame under 16 ms) and NFR3 (other tab under 200 ms at p95) are targets with no measurement.
+  Measure them so later PRs can be checked against them.
+- **Design:** a Playwright test with two pages on the local relay, like `e2e/network.e2e.ts`. Page A types 200
+  characters 50 ms apart. Page A records when each key's input event fires and the next animation frame after it.
+  Page B records when each character appears in its editor. Both pages run in one browser on one machine, so their
+  clocks agree. Report p50 and p95 for both. A second case does the same on a document loaded from a large snapshot.
+- **Files likely touched:** new `e2e/editor.latency.ts`, a `latency` project in `playwright.config.ts` (the same way
+  the `walkthrough` project is kept apart), an `e2e:latency` entry in `package.json`, `e2e/helpers.ts`,
+  `docs/BENCHMARKS.md`.
+- **Test that proves it:** the test asserts loose limits that catch a large regression without failing on a slow CI
+  machine: local p95 under 50 ms and other tab p95 under 500 ms. The real numbers go into `docs/BENCHMARKS.md`.
+- **Done when:** `npm run e2e:latency` passes twice in a row locally, the numbers are recorded, and the NFR2 and NFR3
+  rows in `docs/SYSTEM-DESIGN.md` show them.
+- **Depends on:** nothing.
+- **Risk:** timing tests are noisy. The file name keeps it out of `npm run e2e`, so it never blocks a merge. Run it
+  by hand.
+- **Out of scope:** latency over a real network. One machine is the baseline.
