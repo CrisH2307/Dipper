@@ -24,7 +24,9 @@ Every PR leaves the app working.
 | --- | --- | --- |
 | 1. Finish the MVP | Undo and redo of your own edits, noticing a silent link, a wait after a failed snapshot save, measured latency | The simple functions must work well before anything grows |
 | 2. Harden storage | Measure tombstones, snapshot by size, start over, cut the log into an archive | Lets a document live for a long time without slowing down. Keeps history so it can be added later |
-| Future | Version history, accounts, signed links, compact ops, many relays, more than about 10 people per document | Kept as written requirements and designs. Not scheduled until Cris asks |
+| 3. Online for friends (proposed) | One port, signed links (B6, moved from future), limits, dead socket drop, container and runbook | Friends reach it from anywhere. Plan in `docs/DEPLOYMENT.md` |
+| 4. Phones (proposed) | Phone layout, resume after sleep, undo buttons, composing keyboards, a local copy, Add to Home Screen | The Google Docs phone app use case, in the browser. Plan in `docs/DEPLOYMENT.md` |
+| Future | Version history, accounts, compact ops, many relays, more than about 10 people per document, a store app | Kept as written requirements and designs. Not scheduled until Cris asks |
 
 Out of scope, and why: rich text, images and comments (a different data model), and the eg-walker stretch (not
 started unless Cris asks).
@@ -480,11 +482,16 @@ End of phase 1: the MVP sentence holds, a person can undo a mistake, and the lat
 | 9 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
 | 10 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
 
+### 8.2a Phases 3 and 4: online, then phones (proposed)
+
+Planned in `docs/DEPLOYMENT.md`, section 6, with briefs B13 to B23 and B6 in `docs/BRIEFS.md`. Hosting is free
+only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. They wait for Cris's answers in
+`docs/DEPLOYMENT.md`, section 7. Phase 1 comes first, since B2 and B12 feed the phone work.
+
 ### 8.3 Future, kept and not scheduled
 
 | Brief or design | What | Why later |
 | --- | --- | --- |
-| B6 | Signed links with read or write | Needed only when the relay goes on a network |
 | Section 6.5, option A | Accounts (FR13) | A project of its own. Comes after signed links |
 | Section 6.2, archive | Version history (FR12) | The archive keeps it possible. Needs its own design |
 | B8 | Compact ops, design only | The largest change. Best after B5 |
@@ -507,14 +514,15 @@ End of phase 1: the MVP sentence holds, a person can undo a mistake, and the lat
 | FR1 to FR8 | Built (M1 to M6) | None |
 | FR11 undo and redo | B11, B12 | Keeping the undo list across a reload. Future |
 | FR10 start over | B4 | None |
-| FR9, FR12, FR13 | Future (8.3) | Not scheduled on purpose |
+| FR9 | B6, phase 3 (proposed, 8.2a) | None |
+| FR12, FR13 | Future (8.3) | Not scheduled on purpose |
 | NFR1, NFR5, NFR8, NFR11 | Met today | None |
 | NFR2, NFR3 latency | B10 | None after B10 |
 | NFR4 no lost edits | Met | A tab killed within milliseconds of a keystroke. Accepted limit |
 | NFR6 fast open | Met (one run) | B10 can add a large document case |
 | NFR7 open cost per document | B9, then B5 | The archive still grows. Compressing or moving it is future |
-| NFR9 access | Future (B6) | Rate limits and socket caps. Needed only on a network |
-| NFR10 heal by itself | B2 (client side) | The relay never drops a silent socket. No brief: small later PR with `ws` pings |
+| NFR9 access | B6, B14, phase 3 (proposed) | None |
+| NFR10 heal by itself | B2 (client side), B15 (relay side) | None |
 | NFR12 undo speed | B11 measures it | None |
 | Section 6.7 | B1, B2, B4, B5 | Splitting a large welcome into parts. No brief. Not urgent: 1.92 MB for automerge-paper |
 
@@ -535,4 +543,5 @@ Second round, 2026-12-14:
 8. The archive grows with history: fine for now. Keep what the relay reads on open small, and improve the archive
    later.
 
-No questions are open.
+Third round: budget settled at $0 with no card on file (2026-12-14). Open: the free path, who must reach Dipper, and
+a store app. See `docs/DEPLOYMENT.md`, section 7.
