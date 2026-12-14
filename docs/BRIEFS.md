@@ -74,7 +74,7 @@ Start no brief before Cris approves it.
 
 ## B3. Rebuild the relay's flags from a snapshot
 
-- **Branch:** `refactor/relay-flags-from-snapshot`
+- **Branch:** `chore/relay-flags-from-snapshot`
 - **Goal:** the first step to cutting the log (`docs/SYSTEM-DESIGN.md`, section 6.2). Today `Relay.load` replays the
   whole log to rebuild one flag per op (insert or not). Add a way to build the same flags from a snapshot plus the
   log after it. Nothing is cut yet, so nothing changes for a user.
@@ -180,12 +180,14 @@ Not scheduled (Cris, 2026-12-14): the MVP runs on one machine. Build this when D
 
 ## B7. Measure what tombstones cost
 
-- **Branch:** `bench/tombstones`
+- **Branch:** `chore/bench-tombstones`
 - **Goal:** decide with numbers whether dropping the text of deleted characters is worth it
   (`docs/SYSTEM-DESIGN.md`, section 6.4, option B).
 - **Design:** a benchmark only. On automerge-paper and friendsforever, report: share of items that are tombstones,
   share of runs that are all deleted, snapshot bytes with and without the deleted characters' text, store heap with
-  and without it. Also search the code for any read of a deleted item's `content` and list each place.
+  and without it. Also search the code for any read of a deleted item's `content` and list each place. Yjs drops the
+  text of deleted items by default (`docs/SYSTEM-DESIGN.md`, section 6.9), so option B is a known choice; the open
+  question is only what it saves here.
 - **Files likely touched:** a new script under `packages/core/bench/`, a `bench:tombstones` entry in `package.json`,
   `docs/BENCHMARKS.md`.
 - **Test that proves it:** the script exits with 0 on both traces in under a minute, and two runs give the same
@@ -242,7 +244,7 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
 
 ## B10. Measure keystroke to screen
 
-- **Branch:** `test/latency-e2e`
+- **Branch:** `chore/latency-e2e`
 - **Goal:** NFR2 (local frame under 16 ms) and NFR3 (other tab under 200 ms at p95) are targets with no measurement.
   Measure them so later PRs can be checked against them.
 - **Design:** a Playwright test with two pages on the local relay, like `e2e/network.e2e.ts`. Page A types 200
@@ -269,8 +271,8 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   `Doc`. It records only local actions: `record(ops)` takes the ops of one local action (the return of `Doc.insert` or
   `Doc.delete`) as one entry. For a delete it also keeps the deleted text and the left anchor (`Doc.anchorAt` before
   the delete). `undo()` makes and applies the inverse as new local ops and returns them; `redo()` does the same for
-  the last undo. A new local action clears the redo list. Remote ops are never recorded. No clock, no randomness
-  (NFR11). If `Doc` has no way to tell whether an ID is still visible, add a small `Doc.isVisible(id)` with its own
+  the last undo. A new local action clears the redo list. Remote ops are never recorded. The list keeps at most 500
+  entries and drops the oldest (section 6.9 says why). No clock, no randomness (NFR11). If `Doc` has no way to tell whether an ID is still visible, add a small `Doc.isVisible(id)` with its own
   test.
 - **Files likely touched:** new `packages/core/src/undo.ts`, `packages/core/src/index.ts` (export),
   `packages/core/src/doc.ts` (only if `isVisible` is needed), new `packages/core/test/undo.test.ts`.
@@ -282,7 +284,11 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   4. A deletes "b" from "abc", B deletes "a" and "c", A undoes. Both end at "b".
   5. A property test over fuzz seeds: random local and remote edits with random undo and redo. All replicas
      converge, and undo never removes a character that another agent inserted.
-- **Done when:** the five tests pass. `npm run fuzz` passes. `npm run bench` shows no change on the editing traces,
+  6. A types "ab", undoes, B types "X" where "ab" was, A redoes. Both replicas show "ab" and "X", in the same order.
+  7. Type an emoji with a skin tone (several code points), undo, redo: the text is whole after each step.
+  8. `undo()` with an empty list returns `[]` and changes nothing. After 501 recorded actions, 500 undos work and the
+     501st returns `[]`.
+- **Done when:** all eight tests pass. `npm run fuzz` passes. `npm run bench` shows no change on the editing traces,
   since nothing records unless asked. `docs/DESIGN.md` gets an "Undo" section that points to 6.8.
 - **Depends on:** nothing.
 - **Risk:** an undo that deletes by position instead of by ID would remove someone else's text. Test 3 and the
@@ -298,7 +304,8 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   Instead of only cancelling it, call `UndoManager.undo()` or `redo()` from B11 and let the binding show the result,
   as it shows any local edit. Each local editor transaction is one undo entry. Then merge runs of typed characters
   into one entry: consecutive single character inserts at adjacent positions, with no other local action between,
-  and less than one second apart (the clock lives in the client, not the core). Ops made by undo go through the same
+  and less than 500 ms apart, the same default as Yjs (section 6.9). A caret move, a paste, a delete or any other
+  local action ends the entry. The clock lives in the client, not the core. Ops made by undo go through the same
   offline queue and sync as any local edit, so nothing in the relay or the protocol changes.
 - **Files likely touched:** `packages/client/src/editor.ts`, `packages/client/src/editor-cm.ts`,
   `packages/client/src/editor-textarea.ts`, `packages/client/src/binding.ts`,
@@ -307,7 +314,8 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   1. Replace the browser test "the undo and redo keys change nothing" in `e2e/input.e2e.ts`: in both editors, type a
      word, press Ctrl+Z, the word is gone in this tab and in a second tab. Press Ctrl+Shift+Z, it is back in both.
   2. A browser test: tab A types "abc", tab B types "X" in the middle, tab A presses Ctrl+Z. Both tabs show "X".
-  3. A unit test for the grouping: "hello" typed fast is one undo entry; typed with a 2 s pause after "he" is two.
+  3. A unit test for the grouping with a fake clock: "hello" typed fast is one undo entry; typed with a 1 s pause
+     after "he" is two; "he", a caret move, then "llo" is two.
 - **Done when:** the three tests pass with `npm run e2e`, and `npm test` passes. `docs/DESIGN.md`, M5, says the undo
   keys now undo by ID and links the "Undo" section. The README no longer lists "no undo" as a limit.
 - **Depends on:** B11.

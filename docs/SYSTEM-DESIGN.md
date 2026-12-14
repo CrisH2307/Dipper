@@ -402,7 +402,8 @@ edit in the wrong place. That is why both editors cancel undo today (`docs/DESIG
 - The undo list lives in the tab, in memory. It holds IDs and, for a delete, a copy of the deleted text and its left
   anchor ID (`Doc.anchorAt`). It does not depend on tombstone text, so option B in 6.4 stays open.
 - One entry is one action: one editor transaction (a paste, a cut, one key). Grouping a run of typed characters into
-  one entry is a second step (B12).
+  one entry is a second step (B12), with a 500 ms window as in Yjs (section 6.9).
+- The list holds at most 500 entries. The oldest falls off, so a long session does not grow memory without limit.
 - Undo is local by design: the ops it makes are normal ops, so the relay, the protocol and the other tabs need no
   change.
 - A reload clears the list, as in most web editors. Keeping it across a reload is future work.
@@ -410,6 +411,30 @@ edit in the wrong place. That is why both editors cancel undo today (`docs/DESIG
 Options considered: (A) the editor's own history, rejected above; (B) undo as new ops by ID (chosen); (C) a selective
 undo in the CRDT that hides an op from every replica, which changes the merge rules and the log format, far too big
 for the MVP.
+
+### 6.9 How other editors do it
+
+Checked on 2026-12-14 against public docs, forum answers and papers. Dipper uses no CRDT library (`AGENTS.md`), so
+this is only to test the plan's choices. "Not checked" marks what was not read in full.
+
+| Topic | Others | What it changes in this plan |
+| --- | --- | --- |
+| Undo scope | Yjs's `UndoManager` undoes only changes from origins it tracks (local edits), and merges edits made within `captureTimeout`, 500 ms by default, into one step. `stopCapturing()` starts a new step ([Yjs docs][yjs-undo]) | Same scope as 6.8. B12 uses the same 500 ms and starts a new entry when the caret moves |
+| Undo and memory | Yjs keeps deleted items that an undo step may restore out of garbage collection, so a long undo list keeps the document larger until reload ([Yjs forum][yjs-undo-gc]) | Dipper's undo keeps its own copy of deleted text, so the cost is in the undo list. B11 caps the list at 500 entries |
+| Undo with others editing | History is not linear when people edit at the same time, so undo and redo are harder to define than in a one person editor. A PaPoC 2024 paper derives rules from what users expect ([Stewen and Kleppmann][undo-paper]) | Read only the abstract. Its rules are for a register, not text. B11 adds a test for redo after a remote edit |
+| Deleted text | Yjs drops the content of deleted items by default and keeps only their IDs and length. Restoring old versions needs garbage collection turned off (Yjs forum threads, not checked in full) ([Yjs forum][yjs-gc]) | This is option B in 6.4, as a default in a widely used editor. Version history needs the old text, which the archive in 6.2 keeps |
+| Full history | Automerge keeps the whole history in a compressed column format ([format spec][am-format]) | The archive in 6.2 is JSON at about 205 bytes per op. Compressing it belongs with B8 (future) |
+| Tombstones in memory | Eg-walker keeps per character state, tombstones included, only while merging concurrent edits, and drops it at a version every replica has seen. Steady state memory is 1 to 2 orders of magnitude below the best CRDT ([Gentle and Kleppmann][egwalker]) | Background only: the eg-walker stretch is not started unless Cris asks. It confirms 6.4: removing tombstones needs a version every replica has seen |
+
+[yjs-undo]: https://docs.yjs.dev/api/undo-manager
+[yjs-undo-gc]: https://discuss.yjs.dev/t/undo-manager-disables-gc-makes-doc-size-grow-unbounded/3797
+[undo-paper]: https://arxiv.org/abs/2404.11308
+[yjs-gc]: https://discuss.yjs.dev/t/garbage-collection-and-version-snapshotting/1839
+[am-format]: https://automerge.org/automerge-binary-format-spec/
+[egwalker]: https://arxiv.org/abs/2409.14252
+
+No brief was weaker than these on log cut and start over. Undo had two gaps, a grouping window and a size cap, both
+now in B11 and B12.
 
 ## 7. Comparison with the Google Docs design Cris shared
 
@@ -436,7 +461,7 @@ risk. Every PR leaves the app working. Start no brief before Cris approves it.
 
 | Order | Brief | Branch | What a person gets | Size |
 | --- | --- | --- | --- | --- |
-| 1 | B10 | `test/latency-e2e` | Nothing new. A baseline: how fast a keystroke shows, here and in another tab | Small |
+| 1 | B10 | `chore/latency-e2e` | Nothing new. A baseline: how fast a keystroke shows, here and in another tab | Small |
 | 2 | B11 | `feat/undo-core` | Nothing visible yet. Undo and redo exist in the core, tested | Small |
 | 3 | B12 | `feat/undo-keys` | Ctrl+Z and Ctrl+Shift+Z work in both editors | Small |
 | 4 | B2 | `fix/silent-link` | A tab that lost its link notices within 30 s and reconnects | Small |
@@ -448,8 +473,8 @@ End of phase 1: the MVP sentence holds, a person can undo a mistake, and the lat
 
 | Order | Brief | Branch | What a person gets | Size |
 | --- | --- | --- | --- | --- |
-| 6 | B7 | `bench/tombstones` | Nothing visible. Numbers to decide on tombstone text | Small |
-| 7 | B3 | `refactor/relay-flags-from-snapshot` | Nothing visible. The relay can open from a snapshot | Small |
+| 6 | B7 | `chore/bench-tombstones` | Nothing visible. Numbers to decide on tombstone text | Small |
+| 7 | B3 | `chore/relay-flags-from-snapshot` | Nothing visible. The relay can open from a snapshot | Small |
 | 8 | B9 | `feat/snapshot-by-size` | Nothing visible. Snapshots keep pace with the log | Small |
 | 9 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
 | 10 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
