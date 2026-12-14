@@ -1,7 +1,7 @@
 # Dipper system design
 
 This is the plan for the next work, written the way a system design interview goes: requirements first, then the
-high level design, storage and protocol, then deep dives, then a ranked build plan. It builds on the other docs and
+high level design, storage and protocol, then deep dives, then a build plan in phases. It builds on the other docs and
 does not repeat them. The reasons behind each choice already built are in `docs/DESIGN.md`, the numbers in
 `docs/BENCHMARKS.md`, and the research in `docs/research/`.
 
@@ -14,16 +14,20 @@ The briefs for the build plan, one per PR, are in `docs/BRIEFS.md`.
 **MVP in one sentence.** Two people edit the same document in the browser at the same time, even offline, and always
 end up with the same text, using a CRDT written from scratch.
 
-The MVP is built (M1 to M6). The next work makes it safe to leave running and to put on the network.
+Most of the MVP is built (M1 to M6). One part is missing: a person who types something wrong cannot undo it
+(Ctrl+Z does nothing today, `docs/DESIGN.md`, M5). Undo is now part of the MVP.
 
-| In scope for the next work | Out of scope, and why |
-| --- | --- |
-| Bounded storage per document (cut the op log) | Rich text, images, comments: a different data model |
-| A way for very old clients to start over | Accounts and a user database: signed links are enough to control access |
-| Access control with signed links, read or write | Version history and time travel: it needs the full log, which section 6.2 cuts |
-| Failure handling: snapshot save retries, silent links | Undo: a feature with its own design (`docs/DESIGN.md`, M5) |
-| A written plan for many relays | Building many relays: one relay is enough for the load in section 3.3 |
-| A measured answer on tombstones | eg-walker stretch: not started unless Cris asks |
+The plan is built in phases, so that coding agents build small things that work first and expand after (section 8).
+Every PR leaves the app working.
+
+| Phase | What | Why now or later |
+| --- | --- | --- |
+| 1. Finish the MVP | Undo and redo of your own edits, noticing a silent link, a wait after a failed snapshot save, measured latency | The simple functions must work well before anything grows |
+| 2. Harden storage | Measure tombstones, snapshot by size, start over, cut the log into an archive | Lets a document live for a long time without slowing down. Keeps history so it can be added later |
+| Future | Version history, accounts, signed links, compact ops, many relays, more than about 10 people per document | Kept as written requirements and designs. Not scheduled until Cris asks |
+
+Out of scope, and why: rich text, images and comments (a different data model), and the eg-walker stretch (not
+started unless Cris asks).
 
 ## 2. Functional requirements
 
@@ -42,10 +46,18 @@ Built today:
 
 To build next:
 
-| ID | Requirement | Build plan |
+| ID | Requirement | Phase | Brief |
+| --- | --- | --- | --- |
+| FR11 | Undo and redo your own edits with Ctrl+Z and Ctrl+Shift+Z (Cmd on a Mac). Undo never takes back what someone else typed. | 1 | B11, B12 |
+| FR10 | A client that was away for a long time still syncs, keeping its own unsent edits. | 2 | B4 |
+
+Future, kept as requirements, not scheduled:
+
+| ID | Requirement | Brief or design |
 | --- | --- | --- |
-| FR9 | Open a document only with a link that grants it. A link grants read or write. | B6 |
-| FR10 | A client that was away for a long time still syncs, keeping its own unsent edits. | B4 |
+| FR9 | Open a document only with a link that grants it. A link grants read or write. | B6, section 6.5 |
+| FR12 | Version history: see the document as it was at an earlier time. | Section 6.2 keeps the old log in an archive so this stays possible |
+| FR13 | User accounts: sign in, and give a person access to a document. | Section 6.5, option A |
 
 ## 3. Non-functional requirements
 
@@ -61,18 +73,19 @@ To build next:
 | NFR4 | No edit is lost by a reload or a dropped link. | Every unacked op is in IndexedDB and is resent | Met, except a tab killed within milliseconds of a keystroke (`docs/DESIGN.md`, M6 limits) |
 | NFR5 | An acked op survives a relay crash. | The relay acks only after the batch is synced to disk | Met (`file-store.test.ts`, torn last line tests) |
 | NFR6 | A new client opens a large document fast. | Under 1 s to parse and load a 100,000 character document | 255 ms for automerge-paper from its snapshot (one run) |
-| NFR7 | Storage per document grows with the document, not with its history. | Disk for one document at most about 6 times its snapshot | Not met. The log is never cut: 53.2 MB of log for a 1.92 MB snapshot. Needs B9, then B5 |
+| NFR7 | What the relay reads to open a document grows with the document, not with its history. | Files read on open at most about 6 times the snapshot. Older history moves to an archive the relay never reads | Not met. Open replays the whole log: 53.2 MB of log for a 1.92 MB snapshot. Needs B9, then B5 |
 | NFR8 | The relay holds only open documents in memory. | A document with no client is unloaded | Met (`unloadIfEmpty` in `relay.ts`) |
-| NFR9 | Nobody without a link can read or write a document. | Every `hello` carries a valid token | Not met. No auth. The relay binds `127.0.0.1` so it is safe only on one machine |
+| NFR9 | Nobody without a link can read or write a document. | Every `hello` carries a valid token | Future. For the MVP the relay binds `127.0.0.1`, so it is safe on one machine and needs no auth |
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
+| NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Not built (B11, B12) |
 
 ### 3.2 Why these numbers
 
 - 16 ms is one frame at 60 Hz. Local apply is the reason to use a CRDT at all, so it must never wait on the network.
 - 200 ms is about where people notice that a shared cursor lags. One relay hop on one region is far below that, so the
   budget is mostly for the browser.
-- 6 times the snapshot allows the base snapshot, the newest snapshot and a log of at most 4 snapshots' worth of bytes
+- 6 times the snapshot allows the base snapshot, the newest snapshot and a hot log of at most 4 snapshots' worth of bytes
   (section 6.2, with k = 2). With today's snapshot rule the kept log alone would be 9 to 15 times the snapshot, which
   is why B9 comes before the cut (section 6.2, "Why the snapshot rule changes first").
 
@@ -149,6 +162,7 @@ sequenceDiagram
 | --- | --- | --- | --- | --- |
 | Op log | `<data>/<doc>.jsonl` | Header line, then `{seq, op}` per line | Every batch, synced before ack | On open, and for each welcome |
 | Snapshot | `<data>/<doc>.snapshot.json` | `{format, version, doc, seq, snapshot}` | Growth rule, join with nothing, last leave | On open, for a join with nothing |
+| Base and archive (after B5) | `<data>/<doc>.base.json`, `<data>/<doc>.archive.jsonl` | Base snapshot, and every log entry below it | At each cut | Base on open. The archive only by future version history |
 | Browser queue | IndexedDB, per document | Local ops not yet acked | Each local op, batched per microtask | On page load |
 
 Why a file per document and not a database: one writer per document, and all access is "append at the end" or "read
@@ -235,7 +249,8 @@ How it works, in order:
 
 1. When a new snapshot S2 is taken and an older snapshot S1 exists, S1 is written as the base file
    `<doc>.base.json` (temp file, sync, rename).
-2. The log is rewritten with only the entries from `S1.seq` on. The header gets `base: S1.seq`. Entries keep their
+2. The entries below `S1.seq` are appended to `<doc>.archive.jsonl` (synced). Then the log is rewritten with only the
+   entries from `S1.seq` on. The header gets `base: S1.seq`. Entries keep their
    absolute `seq`, so the welcome logic does not change. Temp file, sync, rename.
 3. On open, the relay loads the base, rebuilds its flags from the base runs (an ID in a run is an insert, any other ID
    below the base version is a delete), then replays only the log.
@@ -244,8 +259,16 @@ How it works, in order:
 
 Crash safety: a crash between steps 1 and 2 leaves the old full log and a base file. On open, a base whose seq is at
 or below the first log entry is fine, and the cut simply runs again next time.
+The archive keeps absolute seqs too, and an append skips any entry at or below the archive's last seq, so a crash
+between the archive append and the log rewrite never writes an entry twice.
 
-What is lost: the history before the base. Version history and time travel would need it (out of scope, section 1).
+**History is kept, not deleted (Cris, 2026-12-14).** Version history is a future requirement (FR12), so the cut must
+not make it impossible. In step 2, the entries below the base are not thrown away: they are appended to an archive
+file `<doc>.archive.jsonl` (synced) before the hot log is rewritten. The relay never reads the archive, so opening
+stays fast, but every op ever sent is still on disk. Version history later replays the archive, plus the base files
+if they are kept too. Disk in total still grows with history, but that part is cold: it can be compressed or moved
+to cheaper storage later without touching the relay. Deleting the archive is a separate decision for later.
+
 The base file must now be backed up like the log.
 
 ### 6.3 Clients that were away too long (start over)
@@ -286,11 +309,17 @@ back at any time.
 | C. Collect at the base (section 6.2) | Removes deleted items from the base snapshot | Any op naming a removed item must be refused and its client must start over and rebase its edits by position, not by ID. That is the OT style rebase this design avoids |
 | D. Wait for every known replica to ack | Exact | Not possible with fresh replica IDs and open membership |
 
+Option B and the new requirements: undo keeps its own copy of the text it deleted (section 6.8), and version history
+would read deleted text from the archive (section 6.2). So dropping deleted text from the snapshot blocks neither.
+
 **Plan: measure first (B7), then B if the numbers say it pays.** C stays a design note: it trades a correctness
 guarantee for memory that runs already compress. This is the answer to give in an interview: tombstone removal needs
 causal stability, which needs to know who all the replicas are.
 
 ### 6.5 Auth and document access
+
+**Future, not scheduled (Cris, 2026-12-14).** The MVP runs on one machine and needs no auth. This section is the design
+to build when Dipper goes on a network. Accounts (option A) are a future requirement too (FR13).
 
 Today the relay has no auth and binds `127.0.0.1`, so it is only safe on one machine (NFR9).
 
@@ -353,6 +382,35 @@ features Dipper does not have.
 | Welcome for a huge document | Sent as one frame | Later: split the welcome. Not urgent: 1.92 MB for automerge-paper |
 | Two tabs as one agent | Refused with `agent-in-use`. Each page load makes a new agent | None |
 
+### 6.8 Undo and redo
+
+**What a person expects.** Ctrl+Z takes back their own last action. It never takes back what someone else typed, even
+if that came later. Ctrl+Shift+Z puts it back.
+
+**Why the editor's own undo cannot do it.** CodeMirror's history and the browser's undo work on positions in one tab.
+After a remote edit, those positions point at the wrong characters, and the undo would be sent to others as a normal
+edit in the wrong place. That is why both editors cancel undo today (`docs/DESIGN.md`, M5).
+
+**Design: undo as new ops, by ID.** Undo never removes an op from the log. It makes new ops, like any edit.
+
+| Undo of | Makes | Edge case |
+| --- | --- | --- |
+| An insert | A delete of each inserted character that is still visible, found by its ID | Someone else already deleted some of them: skip those |
+| A delete | A new insert of the same text, placed after the nearest character to its left that is still visible | The text that was around it changed: the text comes back at that anchor, which is where a person would look |
+| An undo | Redo is the undo of the undo, using the same two rows | Redo after a new local edit: the redo list is cleared, as in every editor |
+
+- The undo list lives in the tab, in memory. It holds IDs and, for a delete, a copy of the deleted text and its left
+  anchor ID (`Doc.anchorAt`). It does not depend on tombstone text, so option B in 6.4 stays open.
+- One entry is one action: one editor transaction (a paste, a cut, one key). Grouping a run of typed characters into
+  one entry is a second step (B12).
+- Undo is local by design: the ops it makes are normal ops, so the relay, the protocol and the other tabs need no
+  change.
+- A reload clears the list, as in most web editors. Keeping it across a reload is future work.
+
+Options considered: (A) the editor's own history, rejected above; (B) undo as new ops by ID (chosen); (C) a selective
+undo in the CRDT that hides an op from every replica, which changes the merge rules and the log format, far too big
+for the MVP.
+
 ## 7. Comparison with the Google Docs design Cris shared
 
 The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper differs and why:
@@ -370,62 +428,84 @@ The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper 
 
 ## 8. Build plan
 
-Ranked by value for effort. Each is one small PR into `qa`, with its test, for Cris to approve before work starts.
-The full brief for each (goal, design, files, test, done check, depends on, risk) is in `docs/BRIEFS.md`.
+Built in phases so that a coding agent can take one brief, build one small thing that works, and stop. Every brief in
+`docs/BRIEFS.md` has one goal, the files it touches, a test written first, a done check, what it depends on and its
+risk. Every PR leaves the app working. Start no brief before Cris approves it.
 
-| Rank | Branch | What | Size |
-| --- | --- | --- | --- |
-| B1 | `fix/snapshot-retry-wait` | Wait before retrying a snapshot that failed to save | Small |
-| B2 | `fix/silent-link` | Ping and pong so a client notices a silent link | Small |
-| B3 | `refactor/relay-flags-from-snapshot` | Rebuild relay flags from a snapshot plus the log after it. No change in behaviour | Small |
-| B4 | `feat/start-over` | A client older than the base starts over and keeps its own unacked edits | Medium |
-| B5 | `feat/log-cut` | Base file and the log cut at the older snapshot | Medium |
-| B6 | `feat/join-token` | Signed links with read or write, origin check | Medium |
-| B7 | `bench/tombstones` | Measure what tombstones and their text cost. Decide on option B in 6.4 | Small |
-| B8 | `feat/compact-ops` | Design only: runs on the wire and in the log instead of one op per character | Large |
-| B9 | `feat/snapshot-by-size` | Take a snapshot when the log since the last one reaches `k` times its bytes | Small |
-| B10 | `test/latency-e2e` | Measure keystroke to screen, locally and in another tab (NFR2, NFR3) | Small |
+### 8.1 Phase 1: finish the MVP
 
-### 8.1 Order and dependencies
+| Order | Brief | Branch | What a person gets | Size |
+| --- | --- | --- | --- | --- |
+| 1 | B10 | `test/latency-e2e` | Nothing new. A baseline: how fast a keystroke shows, here and in another tab | Small |
+| 2 | B11 | `feat/undo-core` | Nothing visible yet. Undo and redo exist in the core, tested | Small |
+| 3 | B12 | `feat/undo-keys` | Ctrl+Z and Ctrl+Shift+Z work in both editors | Small |
+| 4 | B2 | `fix/silent-link` | A tab that lost its link notices within 30 s and reconnects | Small |
+| 5 | B1 | `fix/snapshot-retry-wait` | A full disk no longer slows the relay down | Small |
 
-- B5 needs B3, B4 and B9 merged first. Without B4, a client behind the base cannot sync. Without B9, the cut saves
-  only about half the disk (section 6.2).
+End of phase 1: the MVP sentence holds, a person can undo a mistake, and the latency targets have numbers.
+
+### 8.2 Phase 2: harden storage
+
+| Order | Brief | Branch | What a person gets | Size |
+| --- | --- | --- | --- | --- |
+| 6 | B7 | `bench/tombstones` | Nothing visible. Numbers to decide on tombstone text | Small |
+| 7 | B3 | `refactor/relay-flags-from-snapshot` | Nothing visible. The relay can open from a snapshot | Small |
+| 8 | B9 | `feat/snapshot-by-size` | Nothing visible. Snapshots keep pace with the log | Small |
+| 9 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
+| 10 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
+
+### 8.3 Future, kept and not scheduled
+
+| Brief or design | What | Why later |
+| --- | --- | --- |
+| B6 | Signed links with read or write | Needed only when the relay goes on a network |
+| Section 6.5, option A | Accounts (FR13) | A project of its own. Comes after signed links |
+| Section 6.2, archive | Version history (FR12) | The archive keeps it possible. Needs its own design |
+| B8 | Compact ops, design only | The largest change. Best after B5 |
+| Section 6.6 | Many relays, more than about 10 people per document | One relay is enough for the MVP target (Cris, 2026-12-14) |
+| Section 6.4, option C | Collect tombstones | Trades a correctness guarantee for memory |
+
+### 8.4 Dependencies and risks
+
+- B12 needs B11. B5 needs B3, B4 and B9. Nothing else depends on another brief.
 - B1 and B9 both change when a snapshot is taken (`takeSnapshot`, `snapshotDue`). Whichever merges second rebases on
   the first and keeps both tests.
-- B2, B4 and B6 each raise the protocol version. Whichever merges later raises it again from what is on `qa` at the
-  time. A number is never reused.
-- B7 and B10 only measure. B8 is a design section and a yes from Cris before any code.
-- Suggested order: B1, B2, B10, then B3, B9, B4, B5, then B6, B7, B8.
+- B2, B4 and B6 each raise the protocol version. Whichever merges later raises it again from what is on `qa`. Undo
+  (B11, B12) does not touch the protocol.
+- Highest risk: B4 (start over) and B5 (the first change that moves stored data). Both have fuzz tests as their guard.
 
-### 8.2 Requirements and the brief behind each
+### 8.5 Requirements and the brief behind each
 
 | Requirement | Covered by | Gap |
 | --- | --- | --- |
 | FR1 to FR8 | Built (M1 to M6) | None |
-| FR9 signed links | B6 | None |
+| FR11 undo and redo | B11, B12 | Keeping the undo list across a reload. Future |
 | FR10 start over | B4 | None |
+| FR9, FR12, FR13 | Future (8.3) | Not scheduled on purpose |
 | NFR1, NFR5, NFR8, NFR11 | Met today | None |
-| NFR2 local frame time | B10 | None after B10 |
-| NFR3 other tab latency | B10 | None after B10 |
+| NFR2, NFR3 latency | B10 | None after B10 |
 | NFR4 no lost edits | Met | A tab killed within milliseconds of a keystroke. Accepted limit |
-| NFR6 fast open | Met (one run) | Measured once. B10 can add a large document case |
-| NFR7 disk per document | B9, then B5 | None after both |
-| NFR9 access | B6 | No rate limits and no cap on sockets or open documents. No brief. Needed before a public deploy |
-| NFR10 heal by itself | B2 (client side) | The relay never drops a socket that went silent. No brief: small later PR in `server.ts` with `ws` pings |
-| Section 6.7 | B1, B2, B4, B5 | Splitting a welcome above 1 MiB. No brief. Not urgent at 1.92 MB for automerge-paper |
+| NFR6 fast open | Met (one run) | B10 can add a large document case |
+| NFR7 open cost per document | B9, then B5 | The archive still grows. Compressing or moving it is future |
+| NFR9 access | Future (B6) | Rate limits and socket caps. Needed only on a network |
+| NFR10 heal by itself | B2 (client side) | The relay never drops a silent socket. No brief: small later PR with `ws` pings |
+| NFR12 undo speed | B11, B12 | None |
+| Section 6.7 | B1, B2, B4, B5 | Splitting a welcome above 1 MiB. No brief. Not urgent at 1.92 MB |
 
-Design only, not in the plan: collecting tombstones (6.4 option C) and many relays (6.6).
+## 9. Decisions and open questions
 
-## 9. Open questions for Cris
+Cris answered the first round on 2026-12-14:
 
-Only Cris can answer these. Each changes what gets built.
+1. Version history: keep it as a future requirement (FR12). The log cut keeps old history in an archive.
+2. Accounts: future (FR13). The MVP has no accounts and runs on one machine.
+3. About 10 people per document on one relay is the MVP target. Growth is future.
+4. Compact ops (B8): design it later. Future, not in the order.
+5. Undo is in the MVP (FR11, B11, B12).
+6. The plan is in phases, small working slices first (section 8).
 
-1. **History:** is it fine that the cut (B5) drops all history before the base? Version history or "see who wrote
-   this" later would then need a new design.
-2. **Public deploy:** is putting the relay on the internet a goal? If not, B6 can wait. If yes, are signed links
-   enough, or do you want accounts?
-3. **Scale:** are the targets right: about 10 people in one document, one relay process?
-4. **Compact ops (B8):** do you want it designed at all? It is the biggest win for disk and bandwidth, and also the
-   biggest change.
-5. **Undo:** does undo stay out of scope?
-6. **Order:** do you agree with the order in 8.1?
+Still open, only Cris can answer:
+
+1. **Undo after a reload:** the undo list is lost when the page reloads, as in most web editors. Is that fine for the
+   MVP?
+2. **Archive size:** the archive keeps every op forever, so total disk still grows with history (only the files read on
+   open stay small). Is that fine until version history is designed?
