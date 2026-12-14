@@ -1,7 +1,14 @@
 # Build briefs
 
 One brief per PR from the build plan in `docs/SYSTEM-DESIGN.md`, section 8. Each brief is meant to be picked up on
-its own: read it, read the sections it links, build it, check the done list, open the PR.
+its own by one agent in one session: read it, read the sections it links, write the test first, build it, check the
+done list, open the PR. Every PR must leave the app working.
+
+The briefs are numbered in the order they were written, not the order to build them. Build order, by phase:
+
+- **Phase 1, finish the MVP:** B10, B11, B12, B2, B1.
+- **Phase 2, harden storage:** B7, B3, B9, B4, B5.
+- **Future, kept and not scheduled:** B6, B8. Start one only when Cris asks.
 
 Start no brief before Cris approves it.
 
@@ -19,7 +26,8 @@ Start no brief before Cris approves it.
 - No new dependency without Cris's yes.
 - B2, B4 and B6 each raise the protocol version. Raise it by one from what is on `qa` when the branch is cut, and
   again on rebase if another of them merged first. A number is never reused.
-- Order and dependencies are in `docs/SYSTEM-DESIGN.md`, section 8.1. Each brief also says what it needs first.
+- Order and dependencies are in `docs/SYSTEM-DESIGN.md`, sections 8.1 to 8.4. Each brief also says what it needs
+  first.
 
 ## B1. Wait before retrying a snapshot that failed to save
 
@@ -113,9 +121,11 @@ Start no brief before Cris approves it.
 ## B5. Cut the op log at the older snapshot
 
 - **Branch:** `feat/log-cut`
-- **Goal:** storage per document grows with the document, not its history (NFR7).
+- **Goal:** what the relay reads to open a document grows with the document, not its history (NFR7). Old history
+  moves to an archive and is never deleted, so version history stays possible later (FR12).
 - **Design:** `docs/SYSTEM-DESIGN.md`, section 6.2, option C. When a new snapshot is taken and an older one exists,
-  write the older one as `<doc>.base.json`, then rewrite the log from the base's seq with `base` in the header. Each
+  write the older one as `<doc>.base.json`, append the log entries below the base to `<doc>.archive.jsonl`
+  (skipping any seq the archive already has), then rewrite the log from the base's seq with `base` in the header. Each
   file is written as a temp file, synced and renamed. On open, load the base, build the flags with B3, replay the
   log. The file format version goes up by one, and a log with no `base` in its header reads as base 0.
 - **Files likely touched:** `packages/server/src/store/types.ts` (`OpLogStore`: `cutBelow(seq)`, `loadBase()`),
@@ -124,22 +134,26 @@ Start no brief before Cris approves it.
   `packages/server/test/sync-fuzz.test.ts`.
 - **Test that proves it:**
   1. Store contract: after `cutBelow`, `readFrom(base)` returns the same entries as before, `readFrom` below the base
-     throws, and appends keep their absolute seq.
+     throws, and appends keep their absolute seq. The archive followed by the hot log equals the full log from
+     before the cut, entry for entry.
   2. File store: a crash between writing the base and rewriting the log (simulate by stopping after the first
-     rename) opens cleanly, and the next snapshot cuts again.
+     rename), and a crash after the archive append, each open cleanly. The next cut runs again and the archive has
+     no entry twice.
   3. Sync fuzz with cuts on at random points: every client converges, and clients behind the base start over.
-  4. Size: after a long run, disk for the document is at most about `2 + 2k` times its snapshot, with `k` from B9
-     (6 times when `k` is 2). Check it after every cut, not only at the end.
+  4. Size: after a long run, the files read on open (base, snapshot, hot log) are at most about `2 + 2k` times the
+     snapshot, with `k` from B9 (6 times when `k` is 2). Check it after every cut, not only at the end.
 - **Done when:** all four pass. `npm run bench:relay` shows disk size before and after for the 320,000 op run,
-  recorded in `docs/BENCHMARKS.md`. `docs/DESIGN.md`, M6 limits, no longer says the log is not truncated, and says
-  the base file is now data that must be backed up.
+  recorded in `docs/BENCHMARKS.md`, with open time before and after. `docs/DESIGN.md`, M6 limits, no longer says
+  the log is not truncated, and says the base and archive files are now data that must be backed up.
 - **Depends on:** B3, B4 and B9 merged.
-- **Risk:** this is the first change that deletes stored data. A bug here loses history for good, and the base file
-  becomes data that must be backed up. Keep the crash test and run `npm run fuzz` with cuts on before asking for
+- **Risk:** this is the first change that moves stored data. A bug here can lose history, and the base and archive
+  files become data that must be backed up. Keep the crash test and run `npm run fuzz` with cuts on before asking for
   review.
-- **Out of scope:** tombstone removal. The base keeps tombstones.
+- **Out of scope:** tombstone removal (the base keeps tombstones), reading the archive, compressing or deleting it.
 
-## B6. Signed links for read or write access
+## B6. Signed links for read or write access (future)
+
+Not scheduled (Cris, 2026-12-14): the MVP runs on one machine. Build this when Dipper goes on a network.
 
 - **Branch:** `feat/join-token`
 - **Goal:** nobody without a link can read or write a document (NFR9). Needed before the relay listens on anything
@@ -182,7 +196,9 @@ Start no brief before Cris approves it.
 - **Risk:** low. It changes no shipped code.
 - **Out of scope:** changing the snapshot format.
 
-## B8. Compact ops on the wire and in the log (design only)
+## B8. Compact ops on the wire and in the log (future, design only)
+
+Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
 
 - **Branch:** `feat/compact-ops`
 - **Goal:** one op per character costs about 205 bytes each in the log and on the wire. Decide how to send and store
@@ -244,3 +260,58 @@ Start no brief before Cris approves it.
 - **Risk:** timing tests are noisy. The file name keeps it out of `npm run e2e`, so it never blocks a merge. Run it
   by hand.
 - **Out of scope:** latency over a real network. One machine is the baseline.
+
+## B11. Undo and redo in the core
+
+- **Branch:** `feat/undo-core`
+- **Goal:** the logic for FR11 with no UI. After this PR nothing changes for a person; the next brief wires the keys.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.8. A new `UndoManager` in `packages/core/src/undo.ts` that wraps one
+  `Doc`. It records only local actions: `record(ops)` takes the ops of one local action (the return of `Doc.insert` or
+  `Doc.delete`) as one entry. For a delete it also keeps the deleted text and the left anchor (`Doc.anchorAt` before
+  the delete). `undo()` makes and applies the inverse as new local ops and returns them; `redo()` does the same for
+  the last undo. A new local action clears the redo list. Remote ops are never recorded. No clock, no randomness
+  (NFR11). If `Doc` has no way to tell whether an ID is still visible, add a small `Doc.isVisible(id)` with its own
+  test.
+- **Files likely touched:** new `packages/core/src/undo.ts`, `packages/core/src/index.ts` (export),
+  `packages/core/src/doc.ts` (only if `isVisible` is needed), new `packages/core/test/undo.test.ts`.
+- **Test that proves it (write these first):**
+  1. Type "hello", undo: text is "". Redo: "hello".
+  2. Delete "ell" from "hello", undo: "hello" again. Redo: "ho".
+  3. Two replicas: A types "abc", B types "X" between "a" and "b", A undoes. Both replicas end at "X" after sync: A's
+     text is gone, B's stays.
+  4. A deletes "b" from "abc", B deletes "a" and "c", A undoes. Both end at "b".
+  5. A property test over fuzz seeds: random local and remote edits with random undo and redo. All replicas
+     converge, and undo never removes a character that another agent inserted.
+- **Done when:** the five tests pass. `npm run fuzz` passes. `npm run bench` shows no change on the editing traces,
+  since nothing records unless asked. `docs/DESIGN.md` gets an "Undo" section that points to 6.8.
+- **Depends on:** nothing.
+- **Risk:** an undo that deletes by position instead of by ID would remove someone else's text. Test 3 and the
+  property test are the guard.
+- **Out of scope:** keys and editors (B12), grouping typed characters, keeping the list across a reload.
+
+## B12. Undo and redo keys in both editors
+
+- **Branch:** `feat/undo-keys`
+- **Goal:** a person presses Ctrl+Z (Cmd+Z on a Mac) to take back their own last action, and Ctrl+Shift+Z or Ctrl+Y
+  to put it back, in both the CodeMirror editor and the textarea (FR11).
+- **Design:** today both editors cancel the browser's undo with `isHistoryInput` in `packages/client/src/editor.ts`.
+  Instead of only cancelling it, call `UndoManager.undo()` or `redo()` from B11 and let the binding show the result,
+  as it shows any local edit. Each local editor transaction is one undo entry. Then merge runs of typed characters
+  into one entry: consecutive single character inserts at adjacent positions, with no other local action between,
+  and less than one second apart (the clock lives in the client, not the core). Ops made by undo go through the same
+  offline queue and sync as any local edit, so nothing in the relay or the protocol changes.
+- **Files likely touched:** `packages/client/src/editor.ts`, `packages/client/src/editor-cm.ts`,
+  `packages/client/src/editor-textarea.ts`, `packages/client/src/binding.ts`,
+  `packages/client/src/textarea-binding.ts`, `packages/client/src/main.ts`, `e2e/input.e2e.ts`, the README limits.
+- **Test that proves it (write these first):**
+  1. Replace the browser test "the undo and redo keys change nothing" in `e2e/input.e2e.ts`: in both editors, type a
+     word, press Ctrl+Z, the word is gone in this tab and in a second tab. Press Ctrl+Shift+Z, it is back in both.
+  2. A browser test: tab A types "abc", tab B types "X" in the middle, tab A presses Ctrl+Z. Both tabs show "X".
+  3. A unit test for the grouping: "hello" typed fast is one undo entry; typed with a 2 s pause after "he" is two.
+- **Done when:** the three tests pass with `npm run e2e`, and `npm test` passes. `docs/DESIGN.md`, M5, says the undo
+  keys now undo by ID and links the "Undo" section. The README no longer lists "no undo" as a limit.
+- **Depends on:** B11.
+- **Risk:** the browser may still run its own undo in some path that is not a `beforeinput` event. Keep cancelling
+  the native one, and test both editors.
+- **Out of scope:** an undo button in the page, keeping the list across a reload.
+
