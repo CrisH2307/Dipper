@@ -56,12 +56,12 @@ To build next:
 | ID | Requirement | Target or check | Today |
 | --- | --- | --- | --- |
 | NFR1 | Convergence: after all messages arrive, every replica holds the same items in the same order. | `npm run fuzz`, 10,000 seeds per ordering, on every PR | Met, checked in CI |
-| NFR2 | A keystroke shows in the local editor with no network wait. | Under 16 ms (one frame) per keystroke | Core apply is about 1.4 microseconds per op (357 ms for 259,778 ops, automerge-paper). Browser frame time not measured |
-| NFR3 | An edit shows in another tab soon. | Under 200 ms at p95 on one network region | Not measured end to end. A 130,000 character paste reaches the other tab's editor about 56 ms after the relay sends it (PR 16) |
+| NFR2 | A keystroke shows in the local editor with no network wait. | Under 16 ms (one frame) per keystroke | Core apply is about 1.4 microseconds per op (357 ms for 259,778 ops, automerge-paper). Browser frame time not measured (B10) |
+| NFR3 | An edit shows in another tab soon. | Under 200 ms at p95 on one network region | Not measured end to end (B10). A 130,000 character paste reaches the other tab's editor about 56 ms after the relay sends it (PR 16) |
 | NFR4 | No edit is lost by a reload or a dropped link. | Every unacked op is in IndexedDB and is resent | Met, except a tab killed within milliseconds of a keystroke (`docs/DESIGN.md`, M6 limits) |
 | NFR5 | An acked op survives a relay crash. | The relay acks only after the batch is synced to disk | Met (`file-store.test.ts`, torn last line tests) |
 | NFR6 | A new client opens a large document fast. | Under 1 s to parse and load a 100,000 character document | 255 ms for automerge-paper from its snapshot (one run) |
-| NFR7 | Storage per document grows with the document, not with its history. | Disk for one document at most about 3 times its snapshot | Not met. The log is never cut: 53.2 MB of log for a 1.92 MB snapshot |
+| NFR7 | Storage per document grows with the document, not with its history. | Disk for one document at most about 6 times its snapshot | Not met. The log is never cut: 53.2 MB of log for a 1.92 MB snapshot. Needs B9, then B5 |
 | NFR8 | The relay holds only open documents in memory. | A document with no client is unloaded | Met (`unloadIfEmpty` in `relay.ts`) |
 | NFR9 | Nobody without a link can read or write a document. | Every `hello` carries a valid token | Not met. No auth. The relay binds `127.0.0.1` so it is safe only on one machine |
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed |
@@ -72,7 +72,9 @@ To build next:
 - 16 ms is one frame at 60 Hz. Local apply is the reason to use a CRDT at all, so it must never wait on the network.
 - 200 ms is about where people notice that a shared cursor lags. One relay hop on one region is far below that, so the
   budget is mostly for the browser.
-- 3 times the snapshot allows one base snapshot, one newer snapshot and the log between them (section 6.2).
+- 6 times the snapshot allows the base snapshot, the newest snapshot and a log of at most 4 snapshots' worth of bytes
+  (section 6.2, with k = 2). With today's snapshot rule the kept log alone would be 9 to 15 times the snapshot, which
+  is why B9 comes before the cut (section 6.2, "Why the snapshot rule changes first").
 
 ### 3.3 Load estimate for one relay
 
@@ -215,7 +217,19 @@ automerge-paper that is 53.2 MB of log next to a 1.92 MB snapshot (NFR7).
 | C. Keep two snapshots, cut at the older one (chosen) | Clients behind by less than one snapshot interval get plain ops as today. Disk is about base + snapshot + log between | The base snapshot stops being a cache. It becomes the truth for everything before it |
 | D. Keep the last N ops before the cut | Simple rule | N has no natural value, and a client behind by N + 1 still needs to start over |
 
-**Choice: C.** It reuses the snapshot rule that exists, and only clients away for a long time pay.
+**Choice: C.** Only clients away for a long time pay. It needs one change to the snapshot rule first.
+
+**Why the snapshot rule changes first (B9).** Today a snapshot is due when the ops since the last one reach
+`max(1000, half the ops it covers)` (`snapshotDue` in `packages/server/src/snapshot.ts`). That rule counts ops, but a
+logged op costs about 205 bytes while the snapshot costs about 7.4 bytes per op it covers (1.92 MB / 259,778 ops on
+automerge-paper), about 28 times less. With option C and today's rule, the kept log swings between a third and about
+half of all ops, so it is still about 9 to 15 times the snapshot. Cutting alone only halves the disk.
+
+The fix is to count bytes: a snapshot is due when the log bytes since the last snapshot reach `k` times the bytes of
+that snapshot, and at least `snapshotEvery` ops. Then the kept log (base to newest snapshot, plus newest snapshot to
+now) is at most about `2k` snapshots of bytes, and disk is at most about `(2 + 2k)` times the snapshot: 6 times with
+`k = 2`. A build still costs time in proportion to the document, and the bytes between builds also grow with the
+document, so the cost per op stays constant. `k` is picked with `npm run bench:relay` (B9).
 
 How it works, in order:
 
@@ -328,7 +342,7 @@ features Dipper does not have.
 | Failure | What happens today | Gap and fix |
 | --- | --- | --- |
 | Relay crashes mid batch | The half written last line is dropped on open. Clients resend what was not acked | None |
-| Relay restarts | Snapshot may be up to a third of the log behind. First empty join waits one build | None needed |
+| Relay restarts | Snapshot may be up to a third of the log behind. First empty join waits one build | None needed. After B9 the gap is at most `k` snapshots of bytes |
 | Disk full when saving a snapshot | Retried with every batch of ops, which is slow on a large document | B1: wait before the next try |
 | Link goes silent without closing | The client does not notice and shows itself as live | B2: ping and pong |
 | Tab killed right after a keystroke | That keystroke may be lost (IndexedDB write is async) | Accepted limit |
@@ -357,7 +371,7 @@ The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper 
 ## 8. Build plan
 
 Ranked by value for effort. Each is one small PR into `qa`, with its test, for Cris to approve before work starts.
-The full brief for each (goal, files, test, done check) is in `docs/BRIEFS.md`.
+The full brief for each (goal, design, files, test, done check, depends on, risk) is in `docs/BRIEFS.md`.
 
 | Rank | Branch | What | Size |
 | --- | --- | --- | --- |
@@ -368,9 +382,50 @@ The full brief for each (goal, files, test, done check) is in `docs/BRIEFS.md`.
 | B5 | `feat/log-cut` | Base file and the log cut at the older snapshot | Medium |
 | B6 | `feat/join-token` | Signed links with read or write, origin check | Medium |
 | B7 | `bench/tombstones` | Measure what tombstones and their text cost. Decide on option B in 6.4 | Small |
-| B8 | `feat/compact-ops` | Runs on the wire and in the log instead of one op per character. Ask Cris first | Large |
+| B8 | `feat/compact-ops` | Design only: runs on the wire and in the log instead of one op per character | Large |
+| B9 | `feat/snapshot-by-size` | Take a snapshot when the log since the last one reaches `k` times its bytes | Small |
+| B10 | `test/latency-e2e` | Measure keystroke to screen, locally and in another tab (NFR2, NFR3) | Small |
 
-B3, B4 and B5 must go in that order: B5 is only safe once old clients have a way to start over. B1, B2, B6 and B7
-do not depend on anything.
+### 8.1 Order and dependencies
+
+- B5 needs B3, B4 and B9 merged first. Without B4, a client behind the base cannot sync. Without B9, the cut saves
+  only about half the disk (section 6.2).
+- B1 and B9 both change when a snapshot is taken (`takeSnapshot`, `snapshotDue`). Whichever merges second rebases on
+  the first and keeps both tests.
+- B2, B4 and B6 each raise the protocol version. Whichever merges later raises it again from what is on `qa` at the
+  time. A number is never reused.
+- B7 and B10 only measure. B8 is a design section and a yes from Cris before any code.
+- Suggested order: B1, B2, B10, then B3, B9, B4, B5, then B6, B7, B8.
+
+### 8.2 Requirements and the brief behind each
+
+| Requirement | Covered by | Gap |
+| --- | --- | --- |
+| FR1 to FR8 | Built (M1 to M6) | None |
+| FR9 signed links | B6 | None |
+| FR10 start over | B4 | None |
+| NFR1, NFR5, NFR8, NFR11 | Met today | None |
+| NFR2 local frame time | B10 | None after B10 |
+| NFR3 other tab latency | B10 | None after B10 |
+| NFR4 no lost edits | Met | A tab killed within milliseconds of a keystroke. Accepted limit |
+| NFR6 fast open | Met (one run) | Measured once. B10 can add a large document case |
+| NFR7 disk per document | B9, then B5 | None after both |
+| NFR9 access | B6 | No rate limits and no cap on sockets or open documents. No brief. Needed before a public deploy |
+| NFR10 heal by itself | B2 (client side) | The relay never drops a socket that went silent. No brief: small later PR in `server.ts` with `ws` pings |
+| Section 6.7 | B1, B2, B4, B5 | Splitting a welcome above 1 MiB. No brief. Not urgent at 1.92 MB for automerge-paper |
 
 Design only, not in the plan: collecting tombstones (6.4 option C) and many relays (6.6).
+
+## 9. Open questions for Cris
+
+Only Cris can answer these. Each changes what gets built.
+
+1. **History:** is it fine that the cut (B5) drops all history before the base? Version history or "see who wrote
+   this" later would then need a new design.
+2. **Public deploy:** is putting the relay on the internet a goal? If not, B6 can wait. If yes, are signed links
+   enough, or do you want accounts?
+3. **Scale:** are the targets right: about 10 people in one document, one relay process?
+4. **Compact ops (B8):** do you want it designed at all? It is the biggest win for disk and bandwidth, and also the
+   biggest change.
+5. **Undo:** does undo stay out of scope?
+6. **Order:** do you agree with the order in 8.1?
