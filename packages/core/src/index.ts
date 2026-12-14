@@ -1,7 +1,7 @@
 export type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 export { idEquals, idKey, isValidAgent, nextSeq } from './id.ts'
 export { Doc, assertOpShape, sameIds } from './doc.ts'
-export type { ChangeListener, DocOptions, TextChange } from './doc.ts'
+export type { ChangeListener, DocOptions, SettledListener, TextChange } from './doc.ts'
 export { SNAPSHOT_FORMAT, assertSnapshotShape, decodeRuns, encodeRuns } from './snapshot.ts'
 export type { Snapshot, SnapshotRun } from './snapshot.ts'
 export type { ItemStore } from './store/types.ts'

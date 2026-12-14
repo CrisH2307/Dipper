@@ -303,3 +303,43 @@ Not proven, not done:
 - A snapshot that cannot be saved is still rebuilt with every batch of ops. Not changed.
 - With no snapshots at all the relay takes a 320,000 op paste at about 250,000 ops per second. Where that remaining time goes was not profiled.
 - Measured with one sender and one paste. Scattered edits from several clients were not measured.
+
+## One redraw per message in the editor (2026-12-13)
+
+The question left open on 2026-12-11: after the relay got faster (PR 14), the large paste in the browser tests reached the relay sooner, and the other tab showed its end later than before.
+
+Measured first, from the CI logs of three runs with PR 14 in them (129,999 characters, Chromium, a shared runner):
+
+| Commit | At the relay and back, ms | End drawn in the other tab, ms |
+| --- | --- | --- |
+| `0bbef58` (PR 14) | 6,011 | 12,922 |
+| `387b756` (PR 15) | 5,567 | 9,320 |
+| `06104ec` (`qa`) | 5,445 | 9,149 |
+
+Before PR 14 the relay was the slow part and the two times were 75 ms apart (10,404 and 10,479 ms). So the other tab needs about 9 s or more for this paste whatever the relay does. Read in the code: the binding gave the editor one transaction per remote op, 130,000 for this paste, and a view redraws once per transaction. The sender was read too: the offline queue already stores the ops of one tick with one call, so nothing was changed there.
+
+Done:
+
+- `Doc.onSettled` tells its listeners once at the end of every call that changed the visible text.
+- The CodeMirror binding collects the changes of one call and gives the editor one transaction when the call ends (DESIGN.md, "One transaction per call on the `Doc`, not per op", with the three options that were weighed). The sync client hands each message of up to 500 ops to one call, so the paste is 260 transactions.
+- The selection is mapped change by change, so the caret ends where it did with one transaction per op.
+- `npm run bench:editor` prints a second table for the paste as the other tab receives it. Its commit comes before the change.
+
+Numbers:
+
+| Large paste in CI, Chromium | At the relay and back, ms | End drawn in the other tab, ms | The other tab trails by, ms |
+| --- | --- | --- | --- |
+| Before, three runs | 5,445 to 6,011 | 9,149 to 12,922 | 3,704 to 6,911 |
+| After, `e29aaa3` | 5,049 | 5,105 | 56 |
+
+In Node with no view the time is the same before and after (415 and 516 ms before, 433 and 488 ms after), because there a transaction costs almost nothing. The count is what changed: 130,000 transactions before, 260 after. Single ops that arrive alone cost what they did (8, 8 and 12 ms for 2,000 remote inserts into 20,000, 100,000 and 400,000 characters).
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 526 tests pass, eleven of them new. Six are on the new signal: once per call, nothing for a call that leaves the text as it was, told with no change listener attached, once for a snapshot with the ops it releases, still told when a change listener throws, and a listener that edits. Five are on the binding: the ops of one call are one transaction, a call that changes nothing gives the editor nothing, the binding stops when the editor text changes under it, and a run of 40 seeds per ordering compares text and selection after one call with the same ops given one by one. That last test fails when the binding leaves the selection to CodeMirror (tried by hand).
+
+Not proven, not done:
+
+- The paste times are one sample per CI run on a shared runner, not a benchmark.
+- The after row is one run. The way through the sender and the relay, about 5 s for this paste, is now the whole wait and was not looked at here.
+- The textarea editor is unchanged. It still rewrites its whole value for every remote op.
+- A text with an emoji still scans for every offset: the paste takes 22 s in the benchmark with one emoji in the text, before and after.
+- Several messages that arrive in one tick are still one transaction each. Joining them would need the editor to lag the document (option C in DESIGN.md).

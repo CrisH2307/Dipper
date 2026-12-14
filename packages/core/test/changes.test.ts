@@ -78,6 +78,91 @@ describe('change listener', () => {
     expect(calls).toBe(1)
   })
 
+  it('tells settled listeners once per call that changed the text, after its changes', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    const log: string[] = []
+    b.onChange((c) => log.push(c.kind))
+    b.onSettled(() => log.push(`settled ${b.text()}`))
+    const typed = a.insert(0, 'abc')
+    b.applyAll(typed)
+    b.apply(a.delete(1, 1)[0]!)
+    b.insert(2, 'xy')
+    b.delete(0, 2)
+    b.mergeFrom(a)
+    expect(log).toEqual(['ins', 'ins', 'ins', 'settled abc', 'del', 'settled ac', 'ins', 'ins', 'settled acxy', 'del', 'del', 'settled xy'])
+  })
+
+  it('tells settled listeners nothing when a call leaves the text as it was', () => {
+    const a = new Doc('ann')
+    const [first, second] = a.insert(0, 'ab')
+    const b = new Doc('bob')
+    let settled = 0
+    b.onSettled(() => settled++)
+    b.applyAll([])
+    b.apply(second!)
+    expect(settled).toBe(0)
+    b.apply(first!)
+    expect(settled).toBe(1)
+    b.applyAll([first!, second!])
+    b.delete(0, 0)
+    b.insert(0, '')
+    b.delete(0, 1)
+    b.applyAll(a.delete(0, 1))
+    expect(settled).toBe(2)
+  })
+
+  it('tells settled listeners with no change listener attached, and stops after unsubscribe', () => {
+    const d = new Doc('ann')
+    let settled = 0
+    const stop = d.onSettled(() => settled++)
+    d.insert(0, 'ab')
+    stop()
+    d.insert(2, 'c')
+    expect(settled).toBe(1)
+  })
+
+  it('tells settled listeners once for a snapshot and the waiting ops it releases', () => {
+    const a = new Doc('ann')
+    a.insert(0, 'ab')
+    const snapshot = a.snapshot()
+    const later = a.insert(2, 'c')
+    const b = new Doc('bob')
+    const log: string[] = []
+    b.onChange((c) => log.push(c.kind))
+    b.onSettled(() => log.push(`settled ${b.text()}`))
+    b.applyAll(later)
+    b.loadSnapshot(snapshot)
+    expect(log).toEqual(['load', 'ins', 'settled abc'])
+  })
+
+  it('tells settled listeners when a change listener throws, and a later call settles again', () => {
+    const a = new Doc('ann')
+    const b = new Doc('bob')
+    let settled = 0
+    let fail = true
+    b.onChange(() => {
+      if (fail) throw new Error('listener failed')
+    })
+    b.onSettled(() => settled++)
+    expect(() => b.applyAll(a.insert(0, 'a'))).toThrow('listener failed')
+    expect(settled).toBe(1)
+    fail = false
+    b.applyAll(a.insert(1, 'b'))
+    expect(settled).toBe(2)
+  })
+
+  it('lets a settled listener edit the document, which settles again', () => {
+    const d = new Doc('ann')
+    const seen: string[] = []
+    d.onSettled(() => {
+      seen.push(d.text())
+      if (d.length === 1) d.insert(1, '!')
+    })
+    d.insert(0, 'a')
+    expect(seen).toEqual(['a', 'a!'])
+  })
+
   for (const integrate of [rgaIntegrate, fugueMaxIntegrate]) {
     it(`replaying the changes rebuilds the text on 200 fuzz seeds (${integrate.algorithm})`, () => {
       for (let seed = 0; seed < 200; seed++) {

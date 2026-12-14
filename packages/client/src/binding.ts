@@ -1,5 +1,5 @@
-import { Annotation, EditorState, Text, Transaction } from '@codemirror/state'
-import type { Extension, TransactionSpec } from '@codemirror/state'
+import { Annotation, ChangeSet, EditorState, Text, Transaction } from '@codemirror/state'
+import type { ChangeSpec, EditorSelection, Extension, TransactionSpec } from '@codemirror/state'
 import type { Doc, Op, TextChange } from '@dipper/core'
 import { codePointCount, codePointToUtf16, isLoneSurrogate, splitsPair, unitsAt } from './text/codepoints.ts'
 import { applyEdit } from './text/diff.ts'
@@ -11,10 +11,10 @@ import type { TextEdit } from './text/diff.ts'
  * DOM. `editor-cm.ts` adds the view on top.
  *
  *   local:  transaction -> code point edits -> `doc.delete` and `doc.insert`
- *   remote: `TextChange` from the `Doc` -> CodeMirror change, tagged `fromDoc`
+ *   remote: `TextChange`s of one call on the `Doc` -> one CodeMirror transaction, tagged `fromDoc`
  *
  * The invariant both directions keep: the editor text equals `doc.text()`
- * after every transaction and after every applied op.
+ * after every transaction and after every call on the `Doc`.
  */
 
 /** Tags a transaction that replays a change the `Doc` already holds, so it is not sent back into the `Doc`. */
@@ -107,24 +107,88 @@ export const localEdits = (tr: Transaction, points?: number): TextEdit[] => {
 }
 
 /**
- * The CodeMirror transaction for one change reported by the `Doc`. `text` is
- * the editor document before the change. The selection is left to CodeMirror,
- * which maps it through the change: a caret keeps the character on its left,
- * so a remote insert exactly at the caret lands after it. `points` is the
- * code point count of `text`.
+ * One change reported by the `Doc` as a CodeMirror change. `text` is the
+ * editor document before the change and `points` its code point count.
  */
-export const remoteSpec = (change: TextChange, text: Text, points?: number): TransactionSpec => {
-  const annotations = [fromDoc.of(true), Transaction.remote.of(true), Transaction.addToHistory.of(false)]
+export const remoteChange = (change: TextChange, text: Text, points?: number): ChangeSpec => {
   // A snapshot replaces whatever the editor shows with the whole document text.
-  if (change.kind === 'load') return { changes: { from: 0, to: text.length, insert: toText(change.text) }, annotations, filter: false }
+  if (change.kind === 'load') return { from: 0, to: text.length, insert: toText(change.text) }
   const from = offsetOfCodePoint(text, change.pos, points)
-  if (change.kind === 'del' && from >= text.length) throw new RangeError(`code point ${change.pos} is past the end of the editor text`)
-  return {
-    changes: change.kind === 'ins' ? { from, insert: toText(change.text) } : { from, to: from + unitsAt(text.sliceString(from, Math.min(from + 2, text.length)), 0) },
-    annotations,
-    // No filter may drop or rewrite a change the `Doc` has already applied.
-    filter: false,
+  if (change.kind === 'ins') return { from, insert: toText(change.text) }
+  if (from >= text.length) throw new RangeError(`code point ${change.pos} is past the end of the editor text`)
+  return { from, to: from + unitsAt(text.sliceString(from, Math.min(from + 2, text.length)), 0) }
+}
+
+/**
+ * The changes one call on the `Doc` reported, collected until the call ends
+ * and then given to the editor as one transaction. A view redraws once per
+ * transaction, so 500 ops that arrive in one message cost one redraw, not 500.
+ *
+ * Each change names a position in the text as it is after the changes before
+ * it. So the text is carried along change by change, and so is the selection:
+ * the caret ends up where it would if each change were a transaction of its own.
+ */
+export class RemoteBatch {
+  /** The editor document the first change applies to. */
+  readonly base: Text
+  /** Text and selection after every change in `sets` but `ahead`. */
+  private text: Text
+  private selection: EditorSelection
+  private readonly sets: ChangeSet[] = []
+  /** The newest change while `text` and `selection` do not count it yet. Most calls report one change, and then they never have to. */
+  private ahead: ChangeSet | null = null
+
+  constructor(state: EditorState) {
+    this.base = state.doc
+    this.text = state.doc
+    this.selection = state.selection
   }
+
+  private catchUp(): void {
+    if (this.ahead === null) return
+    this.text = this.ahead.apply(this.text)
+    // A caret keeps the character on its left, so an insert exactly at the caret lands after it.
+    this.selection = this.selection.map(this.ahead)
+    this.ahead = null
+  }
+
+  /** `points` is the code point count of the text before this change. */
+  add(change: TextChange, points?: number): void {
+    this.catchUp()
+    this.ahead = ChangeSet.of(remoteChange(change, this.text, points), this.text.length)
+    this.sets.push(this.ahead)
+  }
+
+  /** The one transaction that applies every change added. `selection` is the editor's selection before it. */
+  spec(selection: EditorSelection): TransactionSpec {
+    const annotations = [fromDoc.of(true), Transaction.remote.of(true), Transaction.addToHistory.of(false)]
+    // No filter may drop or rewrite a change the `Doc` has already applied.
+    if (this.sets.length === 1) return { changes: this.sets[0]!, annotations, filter: false }
+    this.catchUp()
+    const changes = composeAll(this.sets)
+    return {
+      changes,
+      // CodeMirror maps the selection through the changes as a whole. Where that differs from change by change, say where it goes.
+      ...(this.selection.eq(selection.map(changes)) ? {} : { selection: this.selection }),
+      annotations,
+      filter: false,
+    }
+  }
+}
+
+/**
+ * One change set equal to applying `sets` in order. Joined in pairs, then
+ * pairs of pairs: joining two sets costs their sizes, so adding them one by
+ * one to a growing set would cost the square of their number when each
+ * touches a different place.
+ */
+const composeAll = (sets: ChangeSet[]): ChangeSet => {
+  while (sets.length > 1) {
+    const joined: ChangeSet[] = []
+    for (let i = 0; i < sets.length; i += 2) joined.push(i + 1 < sets.length ? sets[i]!.compose(sets[i + 1]!) : sets[i]!)
+    sets = joined
+  }
+  return sets[0]!
 }
 
 /**
@@ -180,12 +244,22 @@ export const bindDoc = (doc: Doc, host: BindingHost): Binding => {
   if (host.state().doc.toString() !== doc.text()) throw new Error('the editor must start with the text of the document')
   // True while the editor's own change is being written into the `Doc`, so it is not replayed into the editor.
   let writing = false
+  // The changes of the call on the `Doc` that is running now, which the editor has not been given yet.
+  let batch: RemoteBatch | null = null
 
-  const stop = doc.onChange((change) => {
+  const stopChanges = doc.onChange((change) => {
     if (writing) return
-    // The `Doc` already holds this change and the editor does not: one character more or less.
-    const points = change.kind === 'ins' ? doc.length - 1 : change.kind === 'del' ? doc.length + 1 : undefined
-    host.dispatch(remoteSpec(change, host.state().doc, points))
+    batch ??= new RemoteBatch(host.state())
+    // The `Doc` already holds this change and the batch does not: one character more or less.
+    batch.add(change, change.kind === 'ins' ? doc.length - 1 : change.kind === 'del' ? doc.length + 1 : undefined)
+  })
+  const stopSettled = doc.onSettled(() => {
+    if (batch === null) return
+    const done = batch
+    batch = null
+    const state = host.state()
+    if (state.doc !== done.base) throw new Error('the editor text changed while changes from the document were waiting')
+    host.dispatch(done.spec(state.selection))
   })
 
   return {
@@ -202,6 +276,9 @@ export const bindDoc = (doc: Doc, host: BindingHost): Binding => {
       }
       return made.flat()
     },
-    destroy: stop,
+    destroy() {
+      stopChanges()
+      stopSettled()
+    },
   }
 }
