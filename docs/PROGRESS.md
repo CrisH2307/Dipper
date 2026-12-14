@@ -343,3 +343,16 @@ Not proven, not done:
 - The textarea editor is unchanged. It still rewrites its whole value for every remote op.
 - A text with an emoji still scans for every offset: the paste takes 22 s in the benchmark with one emoji in the text, before and after.
 - Several messages that arrive in one tick are still one transaction each. Joining them would need the editor to lag the document (option C in DESIGN.md).
+
+## One write per message in the textarea editor (2026-12-13)
+
+The textarea editor set the whole value of its textarea once for every remote op. A browser lays the whole text out again each time the value is set, so a message of 500 ops did that 500 times.
+
+Done: the textarea binding now keeps the text and the selection in memory while the changes of one call on the `Doc` arrive, and writes them to the textarea once when `Doc.onSettled` fires. The selection is still mapped change by change, so it ends where it did before.
+
+Checked: `npm run typecheck` passes. `npm test`: 38 files, 529 tests pass, three of them new: the ops of one call are one write, a call that leaves the text as it was writes nothing, and a run of 40 seeds compares text and selection after one call with the same ops given one by one. All three fail on the code before the change (tried by hand).
+
+Not proven, not done:
+
+- No time was measured. The textarea host has no stand in for the browser's layout in Node, and the large paste test in CI uses the CodeMirror editor. What is proven is the count: one write per call where it was one per op.
+- Nobody tried the textarea page by hand after the change. The browser tests of that page in CI are the only check in a browser.

@@ -60,14 +60,21 @@ export const bindTextarea = (doc: Doc, host: TextareaHost): TextareaBinding => {
     }
   }
 
-  const stop = doc.onChange((change) => {
+  // Where the selection will be once the changes of the running call on the `Doc` are written. Null between calls.
+  let waiting: { start: number; end: number } | null = null
+
+  const stopChanges = doc.onChange((change) => {
     if (writing) return
+    if (waiting === null) {
+      const { start, end } = host.read()
+      waiting = { start, end }
+    }
     // Built from `shown`, not from the textarea: whatever happens, the textarea ends up showing the document.
-    const { start, end } = host.read()
+    const { start, end } = waiting
     if (change.kind === 'load') {
       // A snapshot replaces the whole text. The selection is kept where it still fits.
       shown = change.text
-      host.write(shown, Math.min(start, shown.length), Math.min(end, shown.length))
+      waiting = { start: Math.min(start, shown.length), end: Math.min(end, shown.length) }
       return
     }
     const at = codePointToUtf16(shown, change.pos)
@@ -76,8 +83,21 @@ export const bindTextarea = (doc: Doc, host: TextareaHost): TextareaBinding => {
     shown = shown.slice(0, at) + inserted + shown.slice(at + removed)
     // A selection does not grow by text inserted at its edges. A caret stays before it.
     const startStick = start === end ? -1 : 1
-    host.write(shown, mapOffset(start, at, removed, inserted.length, startStick), mapOffset(end, at, removed, inserted.length, -1))
+    waiting = { start: mapOffset(start, at, removed, inserted.length, startStick), end: mapOffset(end, at, removed, inserted.length, -1) }
+  })
+  // Setting the value of a textarea lays its whole text out again, so it is set once per call, not once per op.
+  const stopSettled = doc.onSettled(() => {
+    if (waiting === null) return
+    const { start, end } = waiting
+    waiting = null
+    host.write(shown, start, end)
   })
 
-  return { input, destroy: stop }
+  return {
+    input,
+    destroy() {
+      stopChanges()
+      stopSettled()
+    },
+  }
 }

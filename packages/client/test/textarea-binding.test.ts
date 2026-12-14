@@ -16,6 +16,8 @@ class Peer {
   end = 0
   readonly binding: TextareaBinding
   outbox: Op[] = []
+  /** How often the binding set the value of the textarea. */
+  writes = 0
 
   constructor(agent: string, integrate: Integrate = fugueMaxIntegrate, text = '') {
     this.doc = new Doc(agent, { integrate })
@@ -23,6 +25,7 @@ class Peer {
     this.binding = bindTextarea(this.doc, {
       read: () => ({ value: this.value, start: this.start, end: this.end }),
       write: (value, start, end) => {
+        this.writes++
         this.value = value
         this.start = start
         this.end = end
@@ -204,6 +207,68 @@ describe('textarea under remote changes', () => {
     b.binding.destroy()
     b.doc.applyAll(a.type('x'))
     expect(b.value).toBe('')
+  })
+})
+
+describe('the ops of one call in a textarea', () => {
+  it('are written to the textarea once', () => {
+    const a = new Peer('ann')
+    const b = new Peer('bob')
+    const before = b.writes
+    b.doc.applyAll(a.type('hello\n😀 world'))
+    b.doc.applyAll([...a.select(0, 6).backspace(), ...a.select(2).type('!')])
+    expect(b.writes - before).toBe(2)
+    expect(b.value).toBe('😀! world')
+    for (const op of a.select(0).type('abc')) b.doc.apply(op)
+    expect(b.writes - before).toBe(5)
+    b.expectInStep('one call')
+  })
+
+  it('write nothing when the call leaves the text as it was', () => {
+    const a = new Peer('ann')
+    const b = new Peer('bob')
+    const [first, second] = a.type('ab')
+    const before = b.writes
+    b.doc.apply(second!)
+    expect(b.writes).toBe(before)
+    b.doc.apply(first!)
+    b.doc.applyAll([first!, second!])
+    expect(b.writes - before).toBe(1)
+    expect(b.value).toBe('ab')
+  })
+
+  it('leave the same text and selection as the same ops given one by one', () => {
+    const ALPHABET = ['a', 'b', ' ', '\n', 'é', '😀', 'hello', 'a😀b']
+    for (let seed = 0; seed < 40; seed++) {
+      const rand = mulberry32(3000 + seed)
+      const writer = new Peer('ann')
+      const inOne = new Peer('bob')
+      const byOp = new Peer('cat')
+      for (let round = 0; round < 25; round++) {
+        const note = `seed ${seed} round ${round}`
+        for (let n = 1 + randInt(rand, 4); n > 0; n--) {
+          const points = codePointCount(writer.value)
+          const from = randInt(rand, points + 1)
+          const to = rand() < 0.6 ? from : Math.min(points, from + randInt(rand, 4))
+          writer.select(codePointToUtf16(writer.value, from), codePointToUtf16(writer.value, to))
+          if (rand() < 0.3) writer.backspace()
+          else writer.type(pick(rand, ALPHABET))
+        }
+        const ops = writer.outbox
+        writer.outbox = []
+        const before = inOne.writes
+        inOne.doc.applyAll(ops)
+        for (const op of ops) byOp.doc.apply(op)
+        expect(inOne.writes - before, note).toBeLessThanOrEqual(1)
+        inOne.expectInStep(note)
+        expect([inOne.value, inOne.start, inOne.end], note).toEqual([byOp.value, byOp.start, byOp.end])
+        // A caret or a selection, the same in both, for the next round to move.
+        const edges = [randInt(rand, inOne.value.length + 1), randInt(rand, inOne.value.length + 1)].sort((x, y) => x - y)
+        const [start, end] = rand() < 0.5 ? [edges[0]!, edges[0]!] : [edges[0]!, edges[1]!]
+        inOne.select(start, end)
+        byOp.select(start, end)
+      }
+    }
   })
 })
 
