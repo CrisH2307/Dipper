@@ -484,14 +484,14 @@ End of phase 1: the MVP sentence holds, a person can undo a mistake, and the lat
 
 ### 8.2a Phases 3 and 4: online, then phones (proposed)
 
-Planned in `docs/DEPLOYMENT.md`, section 6, with briefs B13 to B21 and B6 in `docs/BRIEFS.md`. They wait for Cris's
-answers in `docs/DEPLOYMENT.md`, section 7. Phase 1 comes first, since B2 and B12 feed the phone work.
+Planned in `docs/DEPLOYMENT.md`, section 6, with briefs B13 to B23 and B6 in `docs/BRIEFS.md`. Hosting is free
+only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. They wait for Cris's answers in
+`docs/DEPLOYMENT.md`, section 7. Phase 1 comes first, since B2 and B12 feed the phone work.
 
 ### 8.3 Future, kept and not scheduled
 
 | Brief or design | What | Why later |
 | --- | --- | --- |
-| B6 | Signed links with read or write | Needed only when the relay goes on a network |
 | Section 6.5, option A | Accounts (FR13) | A project of its own. Comes after signed links |
 | Section 6.2, archive | Version history (FR12) | The archive keeps it possible. Needs its own design |
 | B8 | Compact ops, design only | The largest change. Best after B5 |
@@ -543,4 +543,5 @@ Second round, 2026-12-14:
 8. The archive grows with history: fine for now. Keep what the relay reads on open small, and improve the archive
    later.
 
-Third round, open: budget, who must reach Dipper, and a store app. See `docs/DEPLOYMENT.md`, section 7.
+Third round: budget settled at $0 with no card on file (2026-12-14). Open: the free path, who must reach Dipper, and
+a store app. See `docs/DEPLOYMENT.md`, section 7.
