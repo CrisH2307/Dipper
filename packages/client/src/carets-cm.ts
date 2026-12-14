@@ -3,6 +3,7 @@ import type { EditorState, Extension, Range, Text } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import type { DecorationSet } from '@codemirror/view'
 import { offsetOfCodePoint } from './binding.ts'
+import type { PairIndex } from './text/pairs.ts'
 import { shortName } from './cursors.ts'
 import type { Caret } from './cursors.ts'
 
@@ -17,13 +18,13 @@ export interface PlacedCaret {
 /**
  * Carets from code point positions to editor offsets. A position past the end
  * of the editor text is put at the end: carets are drawn a moment after the
- * text they belong to, and must never stop the editor. `points` is the code
- * point count of `text`, when the caller knows it.
+ * text they belong to, and must never stop the editor. `pairs` holds the pair
+ * positions of `text`, when the caller has them.
  */
-export const placeCarets = (carets: readonly Caret[], text: Text, points?: number): PlacedCaret[] => {
+export const placeCarets = (carets: readonly Caret[], text: Text, pairs?: PairIndex): PlacedCaret[] => {
   const offset = (index: number): number => {
     try {
-      return offsetOfCodePoint(text, index, points)
+      return offsetOfCodePoint(text, index, pairs)
     } catch {
       return text.length
     }

@@ -219,6 +219,31 @@ The other tab now ends within a tenth of a second of the relay, where it trailed
 
 The "one emoji" row shows the limit that is still there: with one character outside the basic plane in the text, every offset is found by a scan, 130,000 scans for this paste.
 
+### Text with emoji, after the pair list
+
+Added with the sorted list of pair positions (2026-12-13), which removes that limit. Same command, `npm run bench:editor`, same machine, before at `dc7426a` and after at `7ae545e`. Median of 3 runs, in ms.
+
+2,000 ops at the end of the text, one emoji at its start:
+
+| Characters | Remote before | Remote after | Typed before | Typed after |
+| --- | --- | --- | --- | --- |
+| 20,000 | 155 | 9 | 171 | 16 |
+| 100,000 | 666 | 9 | 710 | 18 |
+| 400,000 | 2,849 | 9 | 2,882 | 19 |
+
+The paste of 130,000 characters, 500 ops at a time, with one emoji in the text: 21,985 ms before, 422 ms after. The same paste with no emoji took 445 ms before and 429 ms after.
+
+The hard case for the list is many pairs with edits between them, because every pair after an edit has its position shifted. The third table of the command measures it: 100,000 characters with an emoji on every line (1,250 emoji), 2,000 ops in the middle of the text.
+
+| | Remote, ms | Typed, ms |
+| --- | --- | --- |
+| Before | 390 | 428 |
+| After | 10 | 20 |
+
+A text with emoji now costs what a text without them costs. The rows with no emoji did not change beyond noise: at 100,000 characters, three runs after gave 9, 10 and 13 ms for the remote inserts and one run before gave 14 ms.
+
+What this does not show: a text with far more pairs than 1,250. The shift grows with the number of pairs after the edit, so a text of several hundred thousand emoji, edited at its start, was not measured. No browser was involved.
+
 ## The relay under one long run of ops
 
 Added with the growing snapshot interval (2026-12-11). Run with `npm run bench:relay`. The relay is driven the way the socket layer drives it, frames in and frames out, with the real file store in a temporary folder (every batch is appended and synced to disk). One client sends one paste as ops in frames of 500, the batch size of the sync client. A second client receives them. Then a third joins with nothing. "No snapshots" is the same run with the interval set out of reach. Median of 3 runs, in ms, `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, Node v22.23.5.

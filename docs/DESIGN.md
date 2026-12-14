@@ -233,7 +233,18 @@ How it works. `Doc.onSettled` calls its listeners once at the end of `insert`, `
 
 What it costs without a browser: nothing either way. In Node, with no view, the paste takes the same time as 130,000 or as 260 transactions (`docs/BENCHMARKS.md`). The gain is the redraws, and only a browser shows those.
 
-**Positions are converted without reading the text when it holds no surrogate pair.** A pair is two UTF-16 units and one code point, so the editor's length in units equals the document's length in code points exactly when the text has no pair. Both lengths are O(1) to read: CodeMirror keeps one, the tree store keeps the other. When they are equal, a code point index and an offset are the same number, and the binding skips the scan. This is the rule the tree store already uses inside one run. It needs no state of its own, so nothing can drift. Before, every remote op, every typed character and every caret move scanned the text from its start: 2,000 remote inserts into 400,000 characters took 3.0 s, and take 13 ms now (`docs/BENCHMARKS.md`). Known limit: one emoji anywhere in the text brings the scan back for the whole document. The fix for that is a sorted list of the pair positions, kept up to date on every change, so an offset is the index plus the pairs before it. It is not built: it is state that must follow every transaction exactly, in the part of the client where a wrong position means editor and document differ.
+**Positions come from a sorted list of the pair positions, not from reading the text.** A pair is two UTF-16 units and one code point, so the offset of a code point is its index plus the number of pairs before it. `text/pairs.ts` keeps the code point index of every pair in a sorted array. "How many pairs before this index" is then a binary search, and with no pair in the text it is zero with no search at all. The binding holds one such list for the editor text and passes every local and remote change through it.
+
+| Option | Cost per op | Why not |
+| --- | --- | --- |
+| A. Read the text from its start | O(document) | The first version. 2,000 remote inserts into 400,000 characters took 3.0 s. |
+| B. Skip the read when the two lengths are equal, so the text has no pair | O(1) with no pair, O(document) with one | Needs no state, but one emoji anywhere brings the scan back for the whole text. This was in use until the list was built. |
+| C. Sorted array of pair positions (chosen) | O(log pairs) to look up, O(pairs after the edit) to shift | |
+| D. A balanced tree of pair counts, or units counted inside the CRDT store | O(log pairs) for both | More code than the problem needs today, and the core would have to know about UTF-16, which is a matter of the editor only. |
+
+Why C and not B any more: a text with one emoji is a normal text, and it was about 20 times slower per op than the same text without it at 20,000 characters and about 280 times slower at 400,000 (`docs/BENCHMARKS.md`). Why C and not D: the shift is a loop of additions over an array of numbers. With 1,250 emoji and edits in the middle of the text it is too small to see next to the rest of the work per op. D is the next step if a text with hundreds of thousands of emoji ever matters.
+
+The risk of C is that it is state beside the text. If one change misses the list, every later position is wrong and editor and document differ. Two things guard it. All changes reach the editor text through two places in `bindDoc`, and both update the list. And after every change the binding checks that the editor length in units equals the document length in code points plus the number of pairs. Both lengths are O(1) to read, so the check runs always, not only in tests, and a list out of step stops the binding at once instead of corrupting the text.
 
 **Where the caret goes.** The selection is mapped through each change, one after the other. A caret keeps the character on its left, so a remote insert exactly at the caret lands after it. For a transaction that joins several changes, CodeMirror would map the selection through the joined change, and that can give another place: text inserted at the caret and a delete next to it become one replaced range, and the caret jumps to its far side. So the binding maps the selection itself, change by change, and names the result in the transaction when it differs. A test compares the selection after one call with the selection after the same ops given one by one, on random edits.
 
@@ -363,7 +374,7 @@ Building is synchronous, so it blocks the relay's event loop for that long: 33 m
 
 - The relay does not check that an anchor exists. A client skips a caret it cannot place and shows it when the character arrives.
 - No rate limit: a client sends at most one presence message per tick, which is still one per caret move.
-- A caret position costs a scan from the start of the editor text for each move of the local caret, and each drawn caret costs a lookup by ID.
+- In the CodeMirror editor a caret position costs a binary search in the pair list for each move of the local caret. The textarea editor still reads its text from the start for that. Each drawn caret costs a lookup by ID.
 - Caret drawing is tested at the state level in Node. How it looks in a browser has not been checked.
 - Presence has no names, only the first six characters of the replica ID.
 

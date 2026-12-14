@@ -3,6 +3,7 @@ import { EditorState } from '@codemirror/state'
 import { toText } from '../src/binding.ts'
 import { caretExtension, caretField, drawnCarets, placeCarets, setCarets } from '../src/carets-cm.ts'
 import type { Caret } from '../src/cursors.ts'
+import { PairIndex } from '../src/text/pairs.ts'
 
 const stateOf = (text: string): EditorState => EditorState.create({ doc: toText(text), extensions: [caretExtension] })
 const caret = (agent: string, head: number, anchor = head): Caret => ({ agent, color: 'hsl(10 70% 45%)', head, anchor })
@@ -18,8 +19,11 @@ describe('placeCarets', () => {
 
   it('puts a position past the end at the end', () => {
     expect(placeCarets([caret('ann', 99, 0)], toText('abc'))[0]).toMatchObject({ head: 3, anchor: 0 })
-    // The same when the caller passes the code point count and no text is scanned.
-    expect(placeCarets([caret('ann', 99, 0), caret('bob', 2, 1)], toText('abc'), 3)).toMatchObject([{ head: 3, anchor: 0 }, { head: 2, anchor: 1 }])
+    // The same when the caller passes the pair positions and no text is scanned.
+    expect(placeCarets([caret('ann', 99, 0), caret('bob', 2, 1)], toText('a😀c'), PairIndex.of('a😀c'))).toMatchObject([
+      { head: 4, anchor: 0 },
+      { head: 3, anchor: 1 },
+    ])
   })
 })
 
