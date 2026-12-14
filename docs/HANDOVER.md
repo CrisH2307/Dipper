@@ -65,11 +65,11 @@ already stores all ops of one tick with one call. The sender was not changed.
 ## What is left, in order
 
 PRs 16, 17 and 18 are merged. The rest is now the build plan in `docs/SYSTEM-DESIGN.md`, section 8, with one brief
-per PR in `docs/BRIEFS.md`. The first two briefs are the two items this list used to name: B1, a wait before
-retrying a snapshot that failed to save, and B2, noticing a link that goes silent. Still optional and not in the
-plan: Firefox and WebKit projects for the browser tests.
+per PR in `docs/BRIEFS.md`. Phase 1 finishes the MVP: latency numbers (B10), undo and redo (B11, B12), then the two
+items this list used to name, noticing a link that goes silent (B2) and a wait before retrying a snapshot that failed
+to save (B1). Still optional and not in the plan: Firefox and WebKit projects for the browser tests.
 
-Not to be started unless Cris asks: the eg-walker stretch goal, a real undo feature, the release PR from `qa` to
+Not to be started unless Cris asks: the eg-walker stretch goal, the release PR from `qa` to
 `main`, a demo GIF, any new research track, any new dependency.
 
 ## Not verified

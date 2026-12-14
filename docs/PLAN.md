@@ -191,4 +191,4 @@ Decisions 1 and 2 need the owner's answer before M1. The rest follow the recomme
 ## 8. After M6
 
 M1 to M6 are built. The next work is planned in `docs/SYSTEM-DESIGN.md` (requirements, design, deep dives and a
-ranked build plan) and broken into one brief per PR in `docs/BRIEFS.md`. No brief starts before Cris approves it.
+build plan in phases, undo first) and broken into one brief per PR in `docs/BRIEFS.md`. No brief starts before Cris approves it.
