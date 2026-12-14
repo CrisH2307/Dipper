@@ -36,17 +36,22 @@ Start no brief before Cris approves it.
   costs time in proportion to the document. After a failure, wait before the next try.
 - **Design:** the relay has no clock and its tests feed frames, so count ops, not seconds. After a failure, the next
   try comes only once `snapshotEvery` more ops are logged, then 2 times that, then 4 times, up to a cap of 64 times.
-  A success resets the wait. The last leave and a join with nothing still try at once, since someone waits on them.
+  A success resets the wait. During a wait no path tries a snapshot: a join with nothing gets the log as today, and
+  the last leave does not try either. One rule is easier to test than three.
 - **Files likely touched:** `packages/server/src/relay.ts` (`takeSnapshot`, the `Room` type), maybe
   `packages/server/src/snapshot.ts`, `packages/server/test/snapshot.test.ts`.
 - **Test that proves it:** a memory store whose `saveSnapshot` throws. Send 20 batches that would each make a
   snapshot due. Count the build attempts: today one per batch, after the fix at most 5. Then let `saveSnapshot`
-  succeed and check that the next due snapshot is saved and the wait is reset.
-- **Done when:** the test fails before and passes after. `npm run bench:relay` numbers unchanged within noise,
+  succeed and check that the next due snapshot is saved and the wait is reset. A second test: during a wait, a join
+  with nothing and the last leave make no build attempt, and the joining client still gets every op.
+- **Done when:** both tests fail before and pass after. `npm run bench:relay` numbers unchanged within noise,
   recorded in the PR. `docs/DESIGN.md`, M6 "When one is taken", says how a failure waits.
 - **Depends on:** nothing.
 - **Risk:** B9 changes the same code (`takeSnapshot`, `snapshotDue`). Whichever merges second rebases and keeps both
   tests. A wait that is too long leaves a welcome carrying many loose ops, which is slow but still correct.
+- **What could break:** the wait counter is kept per room in memory, so a relay restart forgets it and tries at once.
+  That is fine; say so in a comment. A thrown error inside the wait logic must not end the room: the test store
+  throws on every save, and the room must keep taking ops.
 - **Out of scope:** retrying a failed log append. That one already ends the room on purpose.
 
 ## B2. Notice a link that goes silent
@@ -56,7 +61,8 @@ Start no brief before Cris approves it.
   showing itself as live and its edits pile up unsent. Notice within 30 s and reconnect.
 - **Design:** new messages `ping` (client to relay) and `pong` (relay to that client only). The client sends `ping`
   every 15 s while live. If nothing at all arrives for 30 s, it closes the socket and the existing retry takes over.
-  The relay only answers, so it stays clockless. Protocol version goes from 2 to 3. A version 2 peer is refused with
+  The relay only answers, so it stays clockless. It answers `ping` at any time, even before `hello`, so a slow
+  handshake never looks like a dead link. Protocol version goes from 2 to 3. A version 2 peer is refused with
   `unsupported-version`, as before.
 - **Files likely touched:** `packages/core/src/protocol.ts` (types, checks, `PROTOCOL_VERSION`),
   `packages/core/test/protocol.test.ts`, `packages/server/src/relay.ts`, `packages/client/src/sync.ts` (timers are
@@ -64,12 +70,16 @@ Start no brief before Cris approves it.
 - **Test that proves it:** in `sync.test.ts` with fake timers, a socket that accepts sends and never answers. After
   30 s the client closes it and goes back to `connecting`. A second test: a socket that answers `pong` stays live
   for 10 minutes of fake time. A relay test: `ping` gets `pong` to the sender only, and the other clients of the
-  room get nothing.
-- **Done when:** both client tests and the relay test pass. `npm run e2e` still passes, since the pages use the new
+  room get nothing. A fourth test: after `stop()`, no timer is left (the fake timer queue is empty).
+- **Done when:** all four tests pass. `npm run e2e` still passes, since the pages use the new
   version. The protocol table in `docs/SYSTEM-DESIGN.md`, section 5.3, lists `ping` and `pong`.
 - **Depends on:** nothing.
 - **Risk:** a busy main thread (a huge paste) can delay timers. Count any message as a sign of life, not only `pong`,
   so a long welcome does not trip the 30 s limit. Raises the protocol version (see the rules above).
+- **What could break:** a tab left open on the old page talks version 2 and is refused after the relay updates; the
+  page must show "reload" and not loop on retries (check what it does today and keep it). Chrome can slow the timers
+  of a tab hidden for a few minutes to about once a minute, which would close a healthy link: use the 30 s limit
+  only while the page is visible, and on `visibilitychange` back to visible, send a `ping` at once.
 - **Out of scope:** the relay dropping dead sockets with `ws` pings. Worth a later small PR in `server.ts`.
 
 ## B3. Rebuild the relay's flags from a snapshot
@@ -249,18 +259,23 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   Measure them so later PRs can be checked against them.
 - **Design:** a Playwright test with two pages on the local relay, like `e2e/network.e2e.ts`. Page A types 200
   characters 50 ms apart. Page A records when each key's input event fires and the next animation frame after it.
-  Page B records when each character appears in its editor. Both pages run in one browser on one machine, so their
-  clocks agree. Report p50 and p95 for both. A second case does the same on a document loaded from a large snapshot.
+  Page B records when each character appears in its editor with a `MutationObserver`, not by polling. Both pages run
+  in one browser on one machine, so their clocks agree. Open each page in its own browser context, so neither is a
+  hidden tab, since a hidden tab gets its frames and timers slowed. Report p50 and p95 for both. A second case does
+  the same on a document loaded from a large snapshot.
 - **Files likely touched:** new `e2e/editor.latency.ts`, a `latency` project in `playwright.config.ts` (the same way
   the `walkthrough` project is kept apart), an `e2e:latency` entry in `package.json`, `e2e/helpers.ts`,
   `docs/BENCHMARKS.md`.
 - **Test that proves it:** the test asserts loose limits that catch a large regression without failing on a slow CI
   machine: local p95 under 50 ms and other tab p95 under 500 ms. The real numbers go into `docs/BENCHMARKS.md`.
-- **Done when:** `npm run e2e:latency` passes twice in a row locally, the numbers are recorded, and the NFR2 and NFR3
-  rows in `docs/SYSTEM-DESIGN.md` show them.
+- **Done when:** `npm run e2e:latency` passes twice in a row locally. `npx playwright test --list` does not list the
+  new file, so `npm run e2e` and CI are unchanged. The numbers are recorded with sample size, p50, p95, max, the
+  machine and the browser version, and the NFR2 and NFR3 rows in `docs/SYSTEM-DESIGN.md` show them.
 - **Depends on:** nothing.
 - **Risk:** timing tests are noisy. The file name keeps it out of `npm run e2e`, so it never blocks a merge. Run it
   by hand.
+- **What could break:** a frame time measured from the input event misses work the browser does after it, so the
+  local number can read low. Record it as "input to next frame" and do not call it the full time to screen.
 - **Out of scope:** latency over a real network. One machine is the baseline.
 
 ## B11. Undo and redo in the core
@@ -272,8 +287,8 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   `Doc.delete`) as one entry. For a delete it also keeps the deleted text and the left anchor (`Doc.anchorAt` before
   the delete). `undo()` makes and applies the inverse as new local ops and returns them; `redo()` does the same for
   the last undo. A new local action clears the redo list. Remote ops are never recorded. The list keeps at most 500
-  entries and drops the oldest (section 6.9 says why). No clock, no randomness (NFR11). If `Doc` has no way to tell whether an ID is still visible, add a small `Doc.isVisible(id)` with its own
-  test.
+  entries and drops the oldest (section 6.9 says why). No clock, no randomness (NFR11). If `Doc` has no way to tell
+  whether an ID is still visible, add a small `Doc.isVisible(id)` with its own test.
 - **Files likely touched:** new `packages/core/src/undo.ts`, `packages/core/src/index.ts` (export),
   `packages/core/src/doc.ts` (only if `isVisible` is needed), new `packages/core/test/undo.test.ts`.
 - **Test that proves it (write these first):**
@@ -293,6 +308,10 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
 - **Depends on:** nothing.
 - **Risk:** an undo that deletes by position instead of by ID would remove someone else's text. Test 3 and the
   property test are the guard.
+- **What could break:** an insert that someone else already partly deleted: undo deletes only the IDs still
+  visible, and an undo with nothing left to delete still counts as one step. Undo ops must carry the replica's own
+  next seq and clock, or the relay refuses them as out of order; the property test sends every op through the
+  relay's causal check, not only `Doc.apply`. Ops made by `undo()` and `redo()` must not clear the redo list.
 - **Out of scope:** keys and editors (B12), grouping typed characters, keeping the list across a reload.
 
 ## B12. Undo and redo keys in both editors
@@ -321,5 +340,13 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
 - **Depends on:** B11.
 - **Risk:** the browser may still run its own undo in some path that is not a `beforeinput` event. Keep cancelling
   the native one, and test both editors.
+- **What could break:**
+  - One key press can reach both the CodeMirror keymap and `beforeinput`, which would undo twice. Handle it in one
+    place and test that one press undoes one entry.
+  - A Mac uses Cmd, not Ctrl. Press `ControlOrMeta+z` in the Playwright tests so they cover both.
+  - Undo from the browser's right click menu arrives as `historyUndo` with no key; it must take the same path.
+  - While an input method is composing (Chinese, Japanese, Vietnamese), do not record half finished text as an entry.
+  - After undo, put the caret where the change was, not at the end of the text.
+  - Undo while offline must queue and sync on reconnect; add that case to test 1 with the network cut.
 - **Out of scope:** an undo button in the page, keeping the list across a reload.
 
