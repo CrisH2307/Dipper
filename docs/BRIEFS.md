@@ -20,7 +20,7 @@ Start no brief before Cris approves it.
   code, docs or commit messages. No em or en dashes.
 - Test first where the brief names a failing test: commit the test, see it fail, then the fix.
 - Every brief ends with `npm run build`, `npm run typecheck`, `npm test` passing. Briefs that touch ordering, the
-  relay's causal check or snapshots also need `npm run fuzz`.
+  relay's causal check, snapshots or undo also need `npm run fuzz`.
 - Record each choice with a short "why" in `docs/DESIGN.md` and each number in `docs/BENCHMARKS.md`. Add a line to
   `docs/PROGRESS.md`.
 - No new dependency without Cris's yes.
@@ -305,7 +305,8 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   8. `undo()` with an empty list returns `[]` and changes nothing. After 501 recorded actions, 500 undos work and the
      501st returns `[]`.
 - **Done when:** all eight tests pass. `npm run fuzz` passes. `npm run bench` shows no change on the editing traces,
-  since nothing records unless asked. `docs/DESIGN.md` gets an "Undo" section that points to 6.8.
+  since nothing records unless asked. The PR records the time to undo a 10,000 character paste, which must be under
+  16 ms (NFR12). `docs/DESIGN.md` gets an "Undo" section that points to 6.8.
 - **Depends on:** nothing.
 - **Risk:** an undo that deletes by position instead of by ID would remove someone else's text. Test 3 and the
   property test are the guard.

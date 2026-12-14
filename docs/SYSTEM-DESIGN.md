@@ -76,7 +76,7 @@ Future, kept as requirements, not scheduled:
 | NFR7 | What the relay reads to open a document grows with the document, not with its history. | Files read on open at most about 6 times the snapshot. Older history moves to an archive the relay never reads | Not met. Open replays the whole log: 53.2 MB of log for a 1.92 MB snapshot. Needs B9, then B5 |
 | NFR8 | The relay holds only open documents in memory. | A document with no client is unloaded | Met (`unloadIfEmpty` in `relay.ts`) |
 | NFR9 | Nobody without a link can read or write a document. | Every `hello` carries a valid token | Future. For the MVP the relay binds `127.0.0.1`, so it is safe on one machine and needs no auth |
-| NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed |
+| NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed (B2) |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
 | NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Not built (B11, B12) |
 
@@ -378,7 +378,7 @@ features Dipper does not have.
 | Relay loses its log | A client with full history refills it. A client that began from a snapshot waits for one | After B5, only clients holding history past the base help (section 6.3) |
 | Client away longer than the base | Today the full log covers it | B4 and B5 |
 | Snapshot file corrupt or mismatched | Treated as no snapshot and rebuilt from the log | After B5, a corrupt base is data loss: back it up |
-| Frame over 1 MiB | The relay closes the socket | Clients batch far below this |
+| Frame from a client over 1 MiB | The relay closes the socket | Clients batch far below this. The limit is only on frames the relay reads |
 | Welcome for a huge document | Sent as one frame | Later: split the welcome. Not urgent: 1.92 MB for automerge-paper |
 | Two tabs as one agent | Refused with `agent-in-use`. Each page load makes a new agent | None |
 
@@ -515,8 +515,8 @@ End of phase 1: the MVP sentence holds, a person can undo a mistake, and the lat
 | NFR7 open cost per document | B9, then B5 | The archive still grows. Compressing or moving it is future |
 | NFR9 access | Future (B6) | Rate limits and socket caps. Needed only on a network |
 | NFR10 heal by itself | B2 (client side) | The relay never drops a silent socket. No brief: small later PR with `ws` pings |
-| NFR12 undo speed | B11, B12 | None |
-| Section 6.7 | B1, B2, B4, B5 | Splitting a welcome above 1 MiB. No brief. Not urgent at 1.92 MB |
+| NFR12 undo speed | B11 measures it | None |
+| Section 6.7 | B1, B2, B4, B5 | Splitting a large welcome into parts. No brief. Not urgent: 1.92 MB for automerge-paper |
 
 ## 9. Decisions and open questions
 
