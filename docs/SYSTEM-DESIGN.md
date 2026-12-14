@@ -503,9 +503,10 @@ Cris answered the first round on 2026-12-14:
 5. Undo is in the MVP (FR11, B11, B12).
 6. The plan is in phases, small working slices first (section 8).
 
-Still open, only Cris can answer:
+Second round, 2026-12-14:
 
-1. **Undo after a reload:** the undo list is lost when the page reloads, as in most web editors. Is that fine for the
-   MVP?
-2. **Archive size:** the archive keeps every op forever, so total disk still grows with history (only the files read on
-   open stay small). Is that fine until version history is designed?
+7. Undo list lost on a reload: fine for the MVP.
+8. The archive grows with history: fine for now. Keep what the relay reads on open small, and improve the archive
+   later.
+
+No questions are open.
