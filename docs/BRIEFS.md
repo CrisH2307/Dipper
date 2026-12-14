@@ -297,7 +297,8 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   3. Two replicas: A types "abc", B types "X" between "a" and "b", A undoes. Both replicas end at "X" after sync: A's
      text is gone, B's stays.
   4. A deletes "b" from "abc", B deletes "a" and "c", A undoes. Both end at "b".
-  5. A property test over fuzz seeds: random local and remote edits with random undo and redo. All replicas
+  5. A property test over fuzz seeds, built like `packages/core/test/fuzz.test.ts` (`generate`, `SimNetwork`,
+     `check`): random local and remote edits with random undo and redo. All replicas
      converge, and undo never removes a character that another agent inserted.
   6. A types "ab", undoes, B types "X" where "ab" was, A redoes. Both replicas show "ab" and "X", in the same order.
   7. Type an emoji with a skin tone (several code points), undo, redo: the text is whole after each step.
@@ -310,8 +311,9 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   property test are the guard.
 - **What could break:** an insert that someone else already partly deleted: undo deletes only the IDs still
   visible, and an undo with nothing left to delete still counts as one step. Undo ops must carry the replica's own
-  next seq and clock, or the relay refuses them as out of order; the property test sends every op through the
-  relay's causal check, not only `Doc.apply`. Ops made by `undo()` and `redo()` must not clear the redo list.
+  next seq and clock, or the relay refuses them as out of order. The property test checks that each op from `undo()`
+  and `redo()` has `id.seq` equal to `nextSeq` of its replica's version before it, the rule the relay uses. Ops
+  made by `undo()` and `redo()` must not clear the redo list.
 - **Out of scope:** keys and editors (B12), grouping typed characters, keeping the list across a reload.
 
 ## B12. Undo and redo keys in both editors
