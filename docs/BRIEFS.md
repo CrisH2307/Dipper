@@ -8,7 +8,9 @@ The briefs are numbered in the order they were written, not the order to build t
 
 - **Phase 1, finish the MVP:** B10, B11, B12, B2, B1.
 - **Phase 2, harden storage:** B7, B3, B9, B4, B5.
-- **Future, kept and not scheduled:** B6, B8. Start one only when Cris asks.
+- **Phase 3, online for friends (proposed, waits for Cris):** B13, B6, B14, B15, B16. Plan in `docs/DEPLOYMENT.md`.
+- **Phase 4, phones (proposed, waits for Cris):** B17, B18, B19, B20, B21.
+- **Future, kept and not scheduled:** B8. Start one only when Cris asks.
 
 Start no brief before Cris approves it.
 
@@ -161,9 +163,10 @@ Start no brief before Cris approves it.
   review.
 - **Out of scope:** tombstone removal (the base keeps tombstones), reading the archive, compressing or deleting it.
 
-## B6. Signed links for read or write access (future)
+## B6. Signed links for read or write access (phase 3)
 
-Not scheduled (Cris, 2026-12-14): the MVP runs on one machine. Build this when Dipper goes on a network.
+Moved into phase 3 (proposed in `docs/DEPLOYMENT.md`, waits for Cris): Dipper goes on the internet, and the relay
+must not listen on a public address without it. Build it after B13.
 
 - **Branch:** `feat/join-token`
 - **Goal:** nobody without a link can read or write a document (NFR9). Needed before the relay listens on anything
@@ -183,7 +186,8 @@ Not scheduled (Cris, 2026-12-14): the MVP runs on one machine. Build this when D
   a key is set. A server test: a disallowed `Origin` cannot upgrade.
 - **Done when:** the tests pass. `npm run dev` still works with no key. The README says how to make a link. No key or
   token is in the repo or in test output.
-- **Depends on:** nothing. Should merge before the relay listens on any address but `127.0.0.1`.
+- **Depends on:** B13, so the `Origin` check and the links use the one deployed address (`https://<host>/?doc=...#t=...`).
+  Must merge before the relay listens on any address but `127.0.0.1`.
 - **Risk:** a key or token leaking into the repo, a log line or test output. A token in the URL fragment is never
   sent to a server, but it is kept in the browser history. Raises the protocol version (see the rules above).
 - **Out of scope:** revoking single links, accounts, rate limits.
@@ -353,3 +357,231 @@ Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
   - Undo while offline must queue and sync on reconnect; add that case to test 1 with the network cut.
 - **Out of scope:** an undo button in the page, keeping the list across a reload.
 
+
+## Phase 3 and 4: online for friends, then phones
+
+The plan, the hosting choice and the requirements (FR14 to FR20, NFR13 to NFR22) are in `docs/DEPLOYMENT.md`. B6
+above moves from future into phase 3, after B13. The relay must never listen on a public address without it.
+
+## B13. One port for the page, the relay and a health check
+
+- **Branch:** `feat/one-port`
+- **Goal:** a deployed Dipper is one address. The relay process also serves the built web app and `GET /healthz`,
+  and takes WebSockets only on `/ws`. The page finds the relay on its own origin with no setting.
+- **Design:** `server.ts` makes a `node:http` server and hands it to `new WebSocketServer({ server, path: '/ws',
+  maxPayload })`. New option `staticDir` (from `STATIC_DIR`, unset in dev): when set, `GET` and `HEAD` serve files
+  from it, `/` is `index.html`, unknown paths are 404, and a path that resolves outside `staticDir` is 404. A small
+  table of content types (html, js, css, svg, png, webmanifest, json). Files under `assets/` get a one year cache
+  header, `index.html` gets `no-cache`. `/healthz` answers 200 `{"ok":true}` when a probe file in `DATA_DIR` can be
+  written, else 503. In `config.ts`, the default relay is `${wss or ws}://${page.host}/ws` when the page is not the
+  Vite dev server, and `ws://<hostname>:8787` as today when it is (`import.meta.env.DEV`). `?relay=` still wins.
+  The relay keeps accepting the bare path in dev, so `npm run dev` and every e2e test are unchanged. No new
+  dependency.
+- **Files likely touched:** `packages/server/src/server.ts`, new `packages/server/src/static.ts`,
+  `packages/server/src/main.ts` (`STATIC_DIR`), new `packages/server/test/static.test.ts`,
+  `packages/client/src/config.ts`, `packages/client/test/config.test.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** `static.test.ts` against a temp folder: `/` gives `index.html` with `text/html`, an asset
+  gives its type and the long cache header, `/../package.json`, `/%2e%2e/package.json` and `/assets/../../x` all give
+  404, `/healthz` gives 200, and 503 once `DATA_DIR` is made read only. A socket on `/ws` gets a `welcome`; a socket
+  on `/other` is refused. `config.test.ts`: an `https:` page on `dipper.fly.dev` gives `wss://dipper.fly.dev/ws`, a
+  dev page gives today's address, `?relay=` still wins.
+- **Done when:** the tests pass, `npm run e2e` passes unchanged, and `npm run build:client` then `STATIC_DIR=...
+  npm run dev:server` serves a page that edits with a second tab (steps in the PR).
+- **Depends on:** nothing.
+- **Risk:** path traversal in hand-written file serving. Resolve the path, then check it starts with the resolved
+  `staticDir` plus a separator, and test the encoded forms.
+- **What could break:** the walkthrough and e2e projects start the relay on a bare port. Keep that path working in
+  dev, or change the helpers in the same PR.
+- **Out of scope:** compression, a CDN, HTTP/2.
+
+## B14. Limits on sockets and messages
+
+- **Branch:** `feat/relay-limits`
+- **Goal:** on the internet, one person or a broken page must not exhaust the relay (NFR21).
+- **Design:** in `server.ts`, not in `Relay`, so the relay stays clockless. Limits, each overridable by an
+  environment variable: 200 sockets in all, 20 per client address, 50 messages a second per socket with a burst of
+  200 (token bucket, clock injected for tests). Over a limit at upgrade: refuse with HTTP 503 (all) or 429 (per
+  address). Over the message rate: close with 1008 and a reason. The client address is the socket's remote address,
+  or the `Fly-Client-IP` header only when `DIPPER_TRUST_PROXY=fly`, because anyone can send that header to a relay
+  that is not behind Fly. The client already retries with backoff, so a closed socket comes back slowly.
+- **Files likely touched:** `packages/server/src/server.ts`, new `packages/server/src/limits.ts`, new
+  `packages/server/test/limits.test.ts`, `packages/server/src/main.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** with a limit of 2 per address, the third socket is refused and the first two still work.
+  The header is ignored unless trust is set. A socket that sends 300 messages in one fake second is closed; one that
+  sends 40 a second for a minute is not. A large paste from the e2e suite (one batch frame) is under the limits.
+- **Done when:** tests pass, `npm run e2e` passes, `npm run bench:relay` unchanged within noise.
+- **Depends on:** B13 (same file).
+- **Risk:** a limit too low cuts off a real burst, for example the offline queue sending many batches on reconnect.
+  Count frames, and check what `sync.ts` sends after a long offline session before picking the numbers.
+- **Out of scope:** limits on document size or count, per account limits.
+
+## B15. Drop sockets that went silent
+
+- **Branch:** `fix/drop-dead-sockets`
+- **Goal:** a phone that sleeps or loses signal can leave its socket open on the relay, and its caret stays on
+  everyone's screen. The relay finds such sockets and drops them within about a minute (B2 left this out).
+- **Design:** `ws` pings: every 30 s, terminate each socket that did not answer the last ping, then ping the rest.
+  Browsers answer protocol pings by themselves, so the client does not change. Terminate fires `close`, which
+  already calls `relay.disconnect`, which removes the presence. The interval is a server option so tests can use a
+  short one.
+- **Files likely touched:** `packages/server/src/server.ts`, `packages/server/test/presence.test.ts` or a new
+  `server.test.ts`.
+- **Test that proves it:** a raw `ws` client with auto pong off joins a document and sets a caret. With a 50 ms
+  interval, within 150 ms the other client of the room sees the caret removed and the socket is gone. A normal
+  client stays connected for 20 intervals.
+- **Done when:** the tests pass, the timer is cleared on `close()` (no open handle after the test), `npm run e2e`
+  passes.
+- **Depends on:** B13.
+- **Risk:** a client whose main thread is blocked still answers pings (the browser does it), so this does not
+  replace B2, which catches the other direction.
+- **Out of scope:** any change to the client.
+
+## B16. Container, Fly config, logs and the runbook
+
+- **Branch:** `chore/deploy-config`
+- **Goal:** Cris can deploy Dipper to Fly.io with a few commands, and see what it does in its logs (FR14, NFR19,
+  NFR20, NFR22). The agent writes the files and checks them locally; Cris runs the first deploy with his own account.
+- **Design:** `docs/DEPLOYMENT.md`, sections 3.4 and 5. A two stage `Dockerfile` on the Node 22 slim image: stage
+  one runs `npm ci` and `npm run build:client`; stage two copies the server, its production dependencies and the
+  built client, runs as the `node` user, sets `STATIC_DIR`, `DATA_DIR=/data`, `PORT=8080`, `HOST=0.0.0.0`.
+  `.dockerignore` keeps out `node_modules`, `data`, test results and `.git`. `fly.toml`: one app, primary region
+  (Cris picks, default `yyz`), a `[mounts]` entry for the volume at `/data`, `internal_port = 8080`,
+  `force_https = true`, auto stop off, minimum one Machine, a health check on `/healthz` every 15 s, `kill_signal =
+  "SIGTERM"`. The app name is a placeholder Cris fills in. Logs: one JSON line per event from `main.ts` and
+  `server.ts` (start, socket open and close with document name and room size, refusals with code, store and
+  snapshot failures). Never document text, ops, tokens or keys. A CI job `docker` builds the image on PRs that touch
+  the Dockerfile or server, and does not push it. `docs/DEPLOY.md` is the runbook: install `flyctl`, create the app
+  and the 1 GB volume, make `DIPPER_KEY` on the Mac and set it as a secret, set `DIPPER_ORIGINS`, deploy, make a
+  link with `scripts/make-link.mjs`, read logs, roll back to the last release, pull a copy of `/data`, the restore
+  drill, the monthly bill check and how to scale to zero. Each `fly` command is checked against Fly's docs on the day
+  it is written.
+- **Files likely touched:** new `Dockerfile`, `.dockerignore`, `fly.toml`, `docs/DEPLOY.md`, `.github/workflows/ci.yml`,
+  new `scripts/smoke-container.mjs`, `packages/server/src/main.ts`, `packages/server/src/server.ts`, `README.md`.
+- **Test that proves it:** `scripts/smoke-container.mjs` builds the image, runs it with a temp folder as `/data` and a
+  throwaway key, waits for `/healthz`, opens `/` and checks it is the editor page, opens a socket on `/ws` with a
+  link token made by `make-link.mjs`, sends ops, restarts the container, and checks the ops are still there. Then it
+  greps the container log for the typed text and the token and fails if either is found (NFR22).
+- **Done when:** the smoke script passes locally and in the `docker` CI job. `docs/DEPLOY.md` is complete enough that
+  Cris can follow it without asking. No key, token or app secret is in the repo.
+- **Depends on:** B6, B13, B14, B15.
+- **Risk:** the first deploy needs Cris's Fly account and a card; the agent never runs `fly` against his account.
+  The image must not carry `data/` or test fixtures. A wrong `HOST` on Fly makes the proxy fail its checks.
+- **What could break:** Node 22 runs the server's `.ts` files directly (`npm run dev:server` does today). Keep the
+  same Node version in the image as in CI.
+- **Out of scope:** a custom domain, deploying from CI, an uptime monitor.
+
+## B17. A page that fits a phone
+
+- **Branch:** `feat/mobile-layout`
+- **Goal:** FR16 and NFR18: the editor page works from 360 px wide, by touch, and the on-screen keyboard never hides
+  the caret.
+- **Design:** CSS only where it can be. The editor fills the screen below a one line toolbar. The demo controls
+  (second tab link, go offline, ordering) move into a menu on narrow screens. Status stays visible. Tap targets at
+  least 44 by 44 px. Viewport tag adds `interactive-widget=resizes-content`. On iOS, keep the caret in view when
+  `visualViewport` resizes. Respect `env(safe-area-inset-*)`. Playwright gets two new projects, `mobile-chrome`
+  (Pixel 7) and `mobile-webkit` (iPhone 15), that run a new `e2e/mobile.e2e.ts` only.
+- **Files likely touched:** `packages/client/index.html`, `packages/client/src/style.css`,
+  `packages/client/src/main.ts`, `playwright.config.ts`, new `e2e/mobile.e2e.ts`, new `docs/PHONE-CHECKS.md`.
+- **Test that proves it:** `mobile.e2e.ts` on both projects: at 360 by 740 the page has no sideways scroll
+  (`scrollWidth <= innerWidth`), every button is at least 44 px both ways, tapping the editor and typing shows the
+  text in a second page, and the status is on screen. Written first, it fails on today's layout.
+- **Done when:** the test passes in both mobile projects, `npm run e2e` (desktop) passes unchanged, and
+  `docs/PHONE-CHECKS.md` has a by-hand list for a real iPhone and a real Android phone (open a link, type, rotate,
+  keyboard up and down, lock and unlock), with the result of one run in the PR.
+- **Depends on:** nothing. Better after B13, so the by-hand run can use the deployed address.
+- **Risk:** Playwright's WebKit is not iOS Safari. The by-hand list is the real check.
+- **Out of scope:** undo buttons (B18), install (B21), a dark theme.
+
+## B18. Back from sleep at once, and undo buttons
+
+- **Branch:** `feat/phone-resume-undo`
+- **Goal:** FR18, NFR15: a phone that comes back from sleep or another app is live within 2 s. FR16: undo and redo
+  by touch.
+- **Design:** in `sync.ts`, on `visibilitychange` to visible, `pageshow` with `persisted` (a page back from the
+  back forward cache) and `online`: if the socket is not open, cancel the retry wait and connect now; if it is open,
+  send a `ping` (B2), which closes it after the silence limit if it is dead. The events come in through the
+  existing injected hooks so tests can fire them. Two toolbar buttons call the same undo and redo that B12 binds to
+  the keys, and are disabled when there is nothing to undo or redo.
+- **Files likely touched:** `packages/client/src/sync.ts`, `packages/client/test/sync.test.ts`,
+  `packages/client/src/main.ts`, `packages/client/index.html`, `packages/client/src/style.css`, `e2e/mobile.e2e.ts`.
+- **Test that proves it:** `sync.test.ts` with fake timers: a client in a 5 s retry wait connects at once on a
+  visible event; on `online` likewise; a visible event with an open socket sends one `ping`; a hidden event does
+  nothing. `mobile.e2e.ts`: type, tap Undo, the text is back in both pages; tap Redo, it returns; Undo is disabled
+  on a fresh page.
+- **Done when:** the tests pass and the by-hand list in `docs/PHONE-CHECKS.md` has "lock the phone for one minute,
+  unlock, type: the other screen shows it within 2 s", run once on each phone.
+- **Depends on:** B2, B12, B17.
+- **Risk:** two events in a row (`visibilitychange` then `pageshow`) must not open two sockets. Test it.
+- **Out of scope:** sending in the background (not possible on iOS).
+
+## B19. Keyboards that compose
+
+- **Branch:** `fix/ime-composition`
+- **Goal:** FR17: Vietnamese Telex, Pinyin and Japanese kana keyboards give the right text, also while a friend
+  edits the same document.
+- **Design:** first measure, then fix. Playwright Chromium can drive a composition through the DevTools protocol
+  (`Input.imeSetComposition`, then `Input.insertText`). In the textarea editor, track `compositionstart` and
+  `compositionend`. While composing, remote changes are held and written into the textarea after `compositionend`,
+  with the caret mapped as today. Local `input` events during the composition still make ops, so the other screen
+  sees the letters form. Check CodeMirror with the same tests; change its binding only if a test fails.
+- **Files likely touched:** `packages/client/src/editor-textarea.ts`, `packages/client/src/textarea-binding.ts`,
+  `packages/client/test/textarea-binding.test.ts`, new `e2e/ime.e2e.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** `ime.e2e.ts`, for each editor: compose "Việt" from `V`, `i`, `e`, `e`, `j`, `t` style
+  steps in page A while page B inserts text at the start of the document between two composition steps. After
+  `compositionend`, both pages show the same text, which holds "Việt" once and B's text once. A binding unit test:
+  a remote change during a composition is not written until the end. Written first; record whether it fails today.
+- **Done when:** the e2e passes for both editors, and `docs/PHONE-CHECKS.md` gets one by-hand line: type Vietnamese
+  with the phone's own keyboard while another device types.
+- **Depends on:** B17 (the by-hand line runs on the phone layout).
+- **Risk:** the DevTools composition is not a real phone keyboard; Android keyboards also compose plain English
+  words. Keep the by-hand line. Do not block local input during a composition: only hold remote writes.
+- **Out of scope:** spell check and autocorrect behaviour.
+
+## B20. Keep a local copy of each document
+
+- **Branch:** `feat/local-doc-copy`
+- **Goal:** FR19: a document opened before shows its last known text with no signal, and can be edited. Today only
+  unsent ops are stored, so an offline open shows nothing until the relay answers (`docs/DESIGN.md`, M6, the
+  extension listed there).
+- **Design:** after the page is live and idle for 2 s, and at most once every 30 s, save the document as a snapshot
+  in the same format the relay writes (`encodeRuns`, `SNAPSHOT_FORMAT`) in a new IndexedDB store keyed by document
+  and ordering. On open, load that snapshot first, then the queued ops, then connect; the handshake already sends
+  the relay what it lacks and gets what the page lacks, so nothing new is needed on the wire. A saved copy that fails
+  `assertSnapshotShape` or has another format is dropped. Writing is off the typing path.
+- **Files likely touched:** `packages/client/src/indexeddb-storage.ts`, new `packages/client/src/local-copy.ts`,
+  `packages/client/src/main.ts`, new `packages/client/test/local-copy.test.ts`, `e2e/network.e2e.ts`,
+  `docs/DESIGN.md`, `docs/BENCHMARKS.md`.
+- **Test that proves it:** unit: a document saved and loaded gives the same text and the same version vector; a bad
+  saved copy is dropped. e2e: open a document, type, wait for the save, stop the relay, reload: the text shows and
+  can be edited; start the relay: a second page sees the new edits. Written first, it fails today on the reload.
+- **Done when:** the tests pass, `npm run fuzz` passes, and a measurement in `docs/BENCHMARKS.md` shows the save of
+  the automerge-paper document and how long it blocks the main thread.
+- **Depends on:** nothing. Before B21.
+- **Risk:** the copy is a second store of the document in the browser, the cost the M6 notes named. A copy older
+  than the relay's log is fine, because the handshake fills the gap. Saving a large document on the main thread can
+  drop frames; measure it and, if over one frame, move the encode to a later idle callback.
+- **Out of scope:** sharing a copy between tabs, clearing copies of documents not opened in months.
+
+## B21. Add to Home Screen
+
+- **Branch:** `feat/installable-app`
+- **Goal:** FR20: Dipper installs to the home screen, opens full screen with its own icon, and opens offline.
+- **Design:** `manifest.webmanifest` (name, short name, icons 192 and 512 px plus a maskable one, `display:
+  standalone`, start URL keeps the query). A hand-written service worker, no library: on install it caches the
+  built app shell (the file list comes from the Vite build manifest), serves it cache first, and drops old caches on
+  activate. It never caches `/ws` or `/healthz`. The cache name holds the build hash, so a new deploy replaces it on
+  the next visit. The page asks `navigator.storage.persist()` once and shows a line in the status if storage is not
+  persisted. On iOS Safari, a one time hint says to use Share, then Add to Home Screen.
+- **Files likely touched:** new `packages/client/public/manifest.webmanifest`, icons, new `packages/client/src/sw.ts`,
+  `packages/client/vite.config.ts`, `packages/client/index.html`, `packages/client/src/main.ts`, new
+  `e2e/install.e2e.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** `install.e2e.ts` against the built page served by the relay (B13): the manifest parses
+  with the right fields; after a first load the service worker is active; with the context offline, a reload shows
+  the editor and the last text (B20); after a new build with a changed file, the next visit serves the new file.
+- **Done when:** the test passes, Lighthouse's installability check passes (result in the PR), and the by-hand list
+  gets "add to home screen on iPhone and Android, open with flight mode on, type, turn flight mode off, the other
+  screen shows it".
+- **Depends on:** B13, B17, B20.
+- **Risk:** a service worker that serves an old app shell forever is the classic mistake. The cache name per build
+  and the test for a new build are the guard. A service worker only runs on `https` or `localhost`.
+- **Out of scope:** push notifications, background sync, a store app.
