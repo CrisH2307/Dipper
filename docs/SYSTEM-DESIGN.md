@@ -415,14 +415,14 @@ for the MVP.
 ### 6.9 How other editors do it
 
 Checked on 2026-12-14 against public docs, forum answers and papers. Dipper uses no CRDT library (`AGENTS.md`), so
-this is only to test the plan's choices. "Not checked" marks what was not read in full.
+this is only to test the plan's choices. "Not confirmed" marks a claim no primary source settled.
 
 | Topic | Others | What it changes in this plan |
 | --- | --- | --- |
 | Undo scope | Yjs's `UndoManager` undoes only changes from origins it tracks (local edits), and merges edits made within `captureTimeout`, 500 ms by default, into one step. `stopCapturing()` starts a new step ([Yjs docs][yjs-undo]) | Same scope as 6.8. B12 uses the same 500 ms and starts a new entry when the caret moves |
 | Undo and memory | Yjs keeps deleted items that an undo step may restore out of garbage collection, so a long undo list keeps the document larger until reload ([Yjs forum][yjs-undo-gc]) | Dipper's undo keeps its own copy of deleted text, so the cost is in the undo list. B11 caps the list at 500 entries |
-| Undo with others editing | History is not linear when people edit at the same time, so undo and redo are harder to define than in a one person editor. A PaPoC 2024 paper derives rules from what users expect ([Stewen and Kleppmann][undo-paper]) | Read only the abstract. Its rules are for a register, not text. B11 adds a test for redo after a remote edit |
-| Deleted text | Yjs drops the content of deleted items by default and keeps only their IDs and length. Restoring old versions needs garbage collection turned off (Yjs forum threads, not checked in full) ([Yjs forum][yjs-gc]) | This is option B in 6.4, as a default in a widely used editor. Version history needs the old text, which the archive in 6.2 keeps |
+| Undo with others editing | A PaPoC 2024 paper tested Google Sheets, Google Slides, Excel and PowerPoint Online, Figma and Miro. All but Miro undo only the user's own last action. Its rules: undo takes back your own last action, n undos then n redos return to the same state, and a new local action clears the redo list ([Stewen and Kleppmann][undo-paper]) | 6.8 and B11 follow all three rules. The paper's algorithm is for a single value, not text, so Dipper keeps its own design for text |
+| Deleted text | Yjs has a garbage collection switch on each document. Its docs say to turn it off "to be able to restore old content" ([Y.Doc docs][yjs-doc]). A team that turned it off to keep version snapshots reported a cost in disk, memory and network ([Yjs forum][yjs-gc]). Whether it is on by default, and exactly what it drops, is not confirmed: the docs do not say, and the forum post only says "I believe" | Supports 6.4: dropping old content and keeping old versions pull against each other. Dipper keeps old text in the archive (6.2), so option B can stay a separate choice that B7 measures |
 | Full history | Automerge keeps the whole history in a compressed column format ([format spec][am-format]) | The archive in 6.2 is JSON at about 205 bytes per op. Compressing it belongs with B8 (future) |
 | Tombstones in memory | Eg-walker keeps per character state, tombstones included, only while merging concurrent edits, and drops it at a version every replica has seen. Steady state memory is 1 to 2 orders of magnitude below the best CRDT ([Gentle and Kleppmann][egwalker]) | Background only: the eg-walker stretch is not started unless Cris asks. It confirms 6.4: removing tombstones needs a version every replica has seen |
 
@@ -430,6 +430,7 @@ this is only to test the plan's choices. "Not checked" marks what was not read i
 [yjs-undo-gc]: https://discuss.yjs.dev/t/undo-manager-disables-gc-makes-doc-size-grow-unbounded/3797
 [undo-paper]: https://arxiv.org/abs/2404.11308
 [yjs-gc]: https://discuss.yjs.dev/t/garbage-collection-and-version-snapshotting/1839
+[yjs-doc]: https://docs.yjs.dev/api/y.doc
 [am-format]: https://automerge.org/automerge-binary-format-spec/
 [egwalker]: https://arxiv.org/abs/2409.14252
 

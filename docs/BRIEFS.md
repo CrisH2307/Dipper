@@ -195,9 +195,9 @@ Not scheduled (Cris, 2026-12-14): the MVP runs on one machine. Build this when D
   (`docs/SYSTEM-DESIGN.md`, section 6.4, option B).
 - **Design:** a benchmark only. On automerge-paper and friendsforever, report: share of items that are tombstones,
   share of runs that are all deleted, snapshot bytes with and without the deleted characters' text, store heap with
-  and without it. Also search the code for any read of a deleted item's `content` and list each place. Yjs drops the
-  text of deleted items by default (`docs/SYSTEM-DESIGN.md`, section 6.9), so option B is a known choice; the open
-  question is only what it saves here.
+  and without it. Also search the code for any read of a deleted item's `content` and list each place. Yjs can drop
+  old content of deleted items and says to turn that off to restore old versions (`docs/SYSTEM-DESIGN.md`, section
+  6.9), so option B is a known choice; the open question is what it saves here.
 - **Files likely touched:** a new script under `packages/core/bench/`, a `bench:tombstones` entry in `package.json`,
   `docs/BENCHMARKS.md`.
 - **Test that proves it:** the script exits with 0 on both traces in under a minute, and two runs give the same
