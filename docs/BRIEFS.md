@@ -8,7 +8,8 @@ The briefs are numbered in the order they were written, not the order to build t
 
 - **Phase 1, finish the MVP:** B10, B11, B12, B2, B1.
 - **Phase 2, harden storage:** B7, B3, B9, B4, B5.
-- **Phase 3, online for friends (proposed, waits for Cris):** B13, B6, B14, B15, B16. Plan in `docs/DEPLOYMENT.md`.
+- **Phase 3, online for friends, free (proposed, waits for Cris):** step 1 on Cris's Mac: B13, B6, B14, B15, B16.
+  Step 2 on Cloudflare's free plan: B22, B23. Plan in `docs/DEPLOYMENT.md`.
 - **Phase 4, phones (proposed, waits for Cris):** B17, B18, B19, B20, B21.
 - **Future, kept and not scheduled:** B8. Start one only when Cris asks.
 
@@ -383,7 +384,7 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 - **Test that proves it:** `static.test.ts` against a temp folder: `/` gives `index.html` with `text/html`, an asset
   gives its type and the long cache header, `/../package.json`, `/%2e%2e/package.json` and `/assets/../../x` all give
   404, `/healthz` gives 200, and 503 once `DATA_DIR` is made read only. A socket on `/ws` gets a `welcome`; a socket
-  on `/other` is refused. `config.test.ts`: an `https:` page on `dipper.fly.dev` gives `wss://dipper.fly.dev/ws`, a
+  on `/other` is refused. `config.test.ts`: an `https:` page on `dipper.example.com` gives `wss://dipper.example.com/ws`, a
   dev page gives today's address, `?relay=` still wins.
 - **Done when:** the tests pass, `npm run e2e` passes unchanged, and `npm run build:client` then `STATIC_DIR=...
   npm run dev:server` serves a page that edits with a second tab (steps in the PR).
@@ -402,8 +403,9 @@ above moves from future into phase 3, after B13. The relay must never listen on 
   environment variable: 200 sockets in all, 20 per client address, 50 messages a second per socket with a burst of
   200 (token bucket, clock injected for tests). Over a limit at upgrade: refuse with HTTP 503 (all) or 429 (per
   address). Over the message rate: close with 1008 and a reason. The client address is the socket's remote address,
-  or the `Fly-Client-IP` header only when `DIPPER_TRUST_PROXY=fly`, because anyone can send that header to a relay
-  that is not behind Fly. The client already retries with backoff, so a closed socket comes back slowly.
+  or a header named in `DIPPER_TRUST_PROXY` only when that is set, because anyone can send such a header to a relay
+  that is not behind that proxy. Behind Funnel all sockets may come from the Mac itself, so the per-address limit
+  can be turned off there and the totals still apply. The client already retries with backoff, so a closed socket comes back slowly.
 - **Files likely touched:** `packages/server/src/server.ts`, new `packages/server/src/limits.ts`, new
   `packages/server/test/limits.test.ts`, `packages/server/src/main.ts`, `docs/DESIGN.md`.
 - **Test that proves it:** with a limit of 2 per address, the third socket is refused and the first two still work.
@@ -436,39 +438,39 @@ above moves from future into phase 3, after B13. The relay must never listen on 
   replace B2, which catches the other direction.
 - **Out of scope:** any change to the client.
 
-## B16. Container, Fly config, logs and the runbook
+## B16. Share from Cris's Mac, with logs and a runbook
 
-- **Branch:** `chore/deploy-config`
-- **Goal:** Cris can deploy Dipper to Fly.io with a few commands, and see what it does in its logs (FR14, NFR19,
-  NFR20, NFR22). The agent writes the files and checks them locally; Cris runs the first deploy with his own account.
-- **Design:** `docs/DEPLOYMENT.md`, sections 3.4 and 5. A two stage `Dockerfile` on the Node 22 slim image: stage
-  one runs `npm ci` and `npm run build:client`; stage two copies the server, its production dependencies and the
-  built client, runs as the `node` user, sets `STATIC_DIR`, `DATA_DIR=/data`, `PORT=8080`, `HOST=0.0.0.0`.
-  `.dockerignore` keeps out `node_modules`, `data`, test results and `.git`. `fly.toml`: one app, primary region
-  (Cris picks, default `yyz`), a `[mounts]` entry for the volume at `/data`, `internal_port = 8080`,
-  `force_https = true`, auto stop off, minimum one Machine, a health check on `/healthz` every 15 s, `kill_signal =
-  "SIGTERM"`. The app name is a placeholder Cris fills in. Logs: one JSON line per event from `main.ts` and
-  `server.ts` (start, socket open and close with document name and room size, refusals with code, store and
-  snapshot failures). Never document text, ops, tokens or keys. A CI job `docker` builds the image on PRs that touch
-  the Dockerfile or server, and does not push it. `docs/DEPLOY.md` is the runbook: install `flyctl`, create the app
-  and the 1 GB volume, make `DIPPER_KEY` on the Mac and set it as a secret, set `DIPPER_ORIGINS`, deploy, make a
-  link with `scripts/make-link.mjs`, read logs, roll back to the last release, pull a copy of `/data`, the restore
-  drill, the monthly bill check and how to scale to zero. Each `fly` command is checked against Fly's docs on the day
-  it is written.
-- **Files likely touched:** new `Dockerfile`, `.dockerignore`, `fly.toml`, `docs/DEPLOY.md`, `.github/workflows/ci.yml`,
-  new `scripts/smoke-container.mjs`, `packages/server/src/main.ts`, `packages/server/src/server.ts`, `README.md`.
-- **Test that proves it:** `scripts/smoke-container.mjs` builds the image, runs it with a temp folder as `/data` and a
-  throwaway key, waits for `/healthz`, opens `/` and checks it is the editor page, opens a socket on `/ws` with a
-  link token made by `make-link.mjs`, sends ops, restarts the container, and checks the ops are still there. Then it
-  greps the container log for the typed text and the token and fails if either is found (NFR22).
-- **Done when:** the smoke script passes locally and in the `docker` CI job. `docs/DEPLOY.md` is complete enough that
-  Cris can follow it without asking. No key, token or app secret is in the repo.
+- **Branch:** `chore/share-from-mac`
+- **Goal:** step 1 of the free plan (`docs/DEPLOYMENT.md`, 3.5). One command builds the page and starts the relay on
+  Cris's Mac, Tailscale Funnel puts it at a fixed `https://` name, and Cris sees what it does in its logs (FR14,
+  NFR19, NFR22). The agent writes the files and checks them locally; Cris turns Funnel on with his own account.
+- **Design:** `docs/DEPLOYMENT.md`, sections 3.5 and 5. A script `npm run share` runs `build:client`, then starts the
+  server with `STATIC_DIR` set to the build, `HOST=127.0.0.1`, `PORT=8787`, `DATA_DIR` from the environment (default
+  a folder in the home directory, never inside the repo) and `DIPPER_PUBLIC=1`. With `DIPPER_PUBLIC=1` the server
+  refuses to start without `DIPPER_KEY` and `DIPPER_ORIGINS`, because behind Funnel it listens on `127.0.0.1` yet is
+  public, so B6's address check alone would not catch it. Logs: one JSON line per event from `main.ts` and
+  `server.ts` (start, socket open and close with document name and room size, refusals with code, store and snapshot
+  failures). Never document text, ops, tokens or keys. `docs/DEPLOY-MAC.md` is the runbook: install Tailscale, turn on
+  MagicDNS and HTTPS, make `DIPPER_KEY` once and keep it in a file outside the repo, set `DIPPER_ORIGINS` to the
+  `ts.net` name, start `npm run share`, turn Funnel on for port 8787, make a link with `scripts/make-link.mjs`, turn
+  Funnel off, copy `DATA_DIR` to a backup folder, and the restore drill. Each `tailscale` command is checked against
+  Tailscale's docs on the day it is written.
+- **Files likely touched:** `package.json` (script), `packages/server/src/main.ts`, `packages/server/src/server.ts`,
+  new `packages/server/src/log.ts`, new `packages/server/test/log.test.ts`, new `scripts/smoke-share.mjs`,
+  `docs/DEPLOY-MAC.md`, `README.md`.
+- **Test that proves it:** `scripts/smoke-share.mjs` runs the share start with a temp `DATA_DIR` and a throwaway key,
+  waits for `/healthz`, opens `/` and checks it is the editor page, opens a socket on `/ws` with a token from
+  `make-link.mjs`, sends ops, restarts the server, and checks the ops are still there. Then it greps the log for the
+  typed text and the token and fails if either is found (NFR22). A test that `DIPPER_PUBLIC=1` with no key exits with
+  a clear message and opens no port.
+- **Done when:** the smoke script passes locally and in CI. `docs/DEPLOY-MAC.md` is complete enough that Cris can
+  follow it without asking. Then, with Cris, one check by hand: a phone on mobile data opens the `ts.net` link and
+  edits with a laptop. That check settles whether WebSockets pass through Funnel, which Tailscale's page does not
+  state. If they do not, stop and report; option C in `docs/DEPLOYMENT.md` 3.3 is the fallback for a test evening.
 - **Depends on:** B6, B13, B14, B15.
-- **Risk:** the first deploy needs Cris's Fly account and a card; the agent never runs `fly` against his account.
-  The image must not carry `data/` or test fixtures. A wrong `HOST` on Fly makes the proxy fail its checks.
-- **What could break:** Node 22 runs the server's `.ts` files directly (`npm run dev:server` does today). Keep the
-  same Node version in the image as in CI.
-- **Out of scope:** a custom domain, deploying from CI, an uptime monitor.
+- **Risk:** the agent never runs `tailscale funnel` or signs in to Cris's account. No key or token in the repo, logs
+  or test output. Funnel is in beta, with bandwidth limits it does not publish.
+- **Out of scope:** Cloudflare (B22, B23), a custom domain, starting at login, an uptime monitor.
 
 ## B17. A page that fits a phone
 
@@ -585,3 +587,59 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 - **Risk:** a service worker that serves an old app shell forever is the classic mistake. The cache name per build
   and the test for a new build are the guard. A service worker only runs on `https` or `localhost`.
 - **Out of scope:** push notifications, background sync, a store app.
+
+## B22. The relay in a Durable Object (phase 3, step 2)
+
+- **Branch:** `feat/edge-relay`
+- **Goal:** prove that today's `Relay` runs for free on Cloudflare: one Durable Object per document, storage in its
+  SQLite, sockets through the hibernation API, all run locally with `wrangler dev`. No account and no deploy in this
+  brief (`docs/DEPLOYMENT.md`, 3.4 and 3.5).
+- **Design:** new workspace `packages/edge`. A Worker serves the built client as static assets and sends `GET /ws`
+  upgrades to the Durable Object named after the document. The object holds one `Relay` with a new
+  `SqlOpLogStores`: an `OpLogStore` on the object's SQL storage, one row per `append` batch, snapshots split into
+  rows small enough for the row size limit (read the limit on Cloudflare's page first). `Connection` wraps a
+  hibernatable WebSocket. After hibernation the object is rebuilt with no sessions in memory, so each socket keeps
+  its agent in its attachment, and `Relay` gets a small `resume(conn, agent)` that restores a session without a
+  second `hello`; tests for `Relay` cover it. The token check and limits come from B6 and B14, moved into shared code
+  where needed. Protocol pings use the runtime's automatic responses so they do not wake the object. Check against
+  Cloudflare's docs, before coding, that the SQL API is synchronous; if it is not, stop and report, because `Relay`
+  expects a synchronous store.
+- **Files likely touched:** new `packages/edge/` (`worker.ts`, `room-object.ts`, `sql-store.ts`, `wrangler.toml`,
+  tests), `packages/server/src/relay.ts` (`resume`), `packages/server/test/relay.test.ts`, root `package.json`,
+  `docs/DESIGN.md`.
+- **Test that proves it:** the existing store contract tests run against `SqlOpLogStores` too. Under `wrangler dev`,
+  two clients edit one document, the object is evicted, a third client joins and gets the same text, and the first
+  two keep editing without a new `hello`. A load script types for 10 minutes at the pace in `docs/DEPLOYMENT.md`
+  2.3 and prints rows written per frame and requests used, which go into `docs/BENCHMARKS.md`.
+- **Done when:** the tests pass, `npm run e2e` passes against `wrangler dev` with `?relay=`, and the measured numbers
+  show a three person, two hour session stays under the free daily limits, or the report says by how much it does
+  not.
+- **Depends on:** B6, B14.
+- **Risk:** sessions after hibernation (the `resume` design). Rows written is the tightest free limit; if one row per
+  batch is too many, report before batching writes, because a batch written later than its ack would break NFR5.
+- **Out of scope:** deploying (B23), a custom domain, many documents per object.
+
+## B23. Deploy to Cloudflare for free, with backups
+
+- **Branch:** `chore/edge-deploy`
+- **Goal:** Dipper always on at a free `workers.dev` name, with a weekly backup Cris runs and a warning before a free
+  limit is reached (FR14, NFR19, NFR20). The agent writes the files; Cris signs up and runs the first deploy.
+- **Design:** `docs/DEPLOYMENT.md`, section 5, step 2. `wrangler.toml` for the free plan only (SQLite-backed objects,
+  no paid feature). `DIPPER_KEY` set with `wrangler secret`, `DIPPER_ORIGINS` the `workers.dev` name. A `GET
+  /backup/<doc>` route guarded by the key returns the newest snapshot and the log after it; `GET /backup` lists the
+  documents. `scripts/backup-edge.mjs` saves every document into a dated folder on the Mac, in the file store's own
+  format, so the Mac relay can open it. The object counts rows written per UTC day and logs a warning line at 80%
+  of 100,000. Client address for B14 from `CF-Connecting-IP`, checked in Cloudflare's docs. `docs/DEPLOY-CLOUDFLARE.md`
+  is the runbook: sign up (if the free signup asks for a card, stop), log in with `wrangler`, set the secret, deploy,
+  make a link, `wrangler tail`, the weekly backup, the restore drill onto the Mac relay, and what happens past a
+  daily limit. Each `wrangler` command is checked against Cloudflare's docs on the day it is written.
+- **Files likely touched:** `packages/edge/`, new `scripts/backup-edge.mjs`, new `docs/DEPLOY-CLOUDFLARE.md`,
+  `README.md`.
+- **Test that proves it:** under `wrangler dev`, the backup route refuses a request with no key or a wrong key, and
+  with the key the script saves documents that the Mac relay then opens with the same text. The rows counter logs the
+  warning in a test with a small limit. Logs hold no text or token (same grep as B16).
+- **Done when:** the tests pass and the runbook is complete enough for Cris to follow without asking.
+- **Depends on:** B22, B16.
+- **Risk:** the agent never runs `wrangler deploy` or logs in to Cris's account. The backup route is the one way to
+  read every document, so it must refuse anything but the key, compared in constant time.
+- **Out of scope:** Workers Paid, a custom domain, backups by schedule in the cloud.
