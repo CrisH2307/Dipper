@@ -2,10 +2,11 @@
 
 This is the plan to put Dipper on the internet, so that Cris and his friends can edit one document together from
 laptops and phones, the way the Google Docs phone app works. It follows `docs/SYSTEM-DESIGN.md` and does not repeat it.
-The briefs, one per PR, are B13 to B21 in `docs/BRIEFS.md`, plus B6, which moves from future into this plan.
+The briefs, one per PR, are B13 to B23 in `docs/BRIEFS.md`, plus B6, which moves from future into this plan.
+Hosting is free only, with no card on file, as Cris asked on 2026-12-14.
 
-State read on `qa` at `0492666` and the `docs/system-design` branch at `8ef38a5`. Prices were read on the providers'
-own pages on 2026-12-14. A line marked **(guess)** was not checked against a source.
+State read on `qa` at `0492666` and the `docs/system-design` branch at `8ef38a5`. Free plans and prices were read on the
+providers' own pages on 2026-12-14. A line marked **(guess)** was not checked against a source.
 
 ## 1. Goal and scope
 
@@ -19,7 +20,7 @@ IndexedDB, both editors. What is missing is everything between "works on my mach
 | --- | --- | --- |
 | The relay binds `127.0.0.1` and has no auth (NFR9) | `packages/server/src/server.ts` | B6 signed links, moved from future into phase 3 |
 | The page guesses the relay at `ws://<host>:8787` | `packages/client/src/config.ts` | B13: one port, the relay at `/ws` on the page's own origin |
-| No health check, no container, no host | nothing exists | B13, B16 |
+| No health check, no way to share it, no host | nothing exists | B13, B16 (Mac), B22 and B23 (Cloudflare) |
 | Dead phone sockets stay open on the relay, so a friend's caret stays after their phone sleeps | B2 out of scope | B15 |
 | No limit on sockets or messages | B6 out of scope | B14 |
 | The page is laid out for a laptop, undo is keys only, input from phone keyboards that compose (Vietnamese Telex, Chinese, Japanese) is untested | client | B17 to B19 |
@@ -27,7 +28,7 @@ IndexedDB, both editors. What is missing is everything between "works on my mach
 | Not installable, no icon, no offline app shell | client | B21 |
 
 Out of scope for now: an App Store or Play Store app, push notifications, accounts (FR13), version history (FR12),
-more than one relay. They are listed in section 7.
+more than one relay. They are listed in section 6.4.
 
 ## 2. Requirements
 
@@ -35,7 +36,7 @@ more than one relay. They are listed in section 7.
 
 | ID | Requirement | Brief |
 | --- | --- | --- |
-| FR14 | Open Dipper from a public `https://` address with a link, on a laptop or a phone, with nothing installed. | B13, B16 |
+| FR14 | Open Dipper from a public `https://` address with a link, on a laptop or a phone, with nothing installed. | B13, B16, then B22 and B23 |
 | FR9 | (Moved from future.) A document opens only with a link that grants it, read or write. Someone who guesses a document name gets nothing. | B6 |
 | FR15 | Cris makes a link for a document with one command and sends it to a friend. | B6 (`scripts/make-link.mjs`) |
 | FR16 | On a phone, type, select, see others' edits and carets, and undo and redo with on-screen buttons. | B17, B18 |
@@ -48,14 +49,14 @@ more than one relay. They are listed in section 7.
 
 | ID | Requirement | Target | How it is checked |
 | --- | --- | --- | --- |
-| NFR13 | Cost | Under the monthly ceiling Cris sets (proposed: 5 USD a month) | Provider bill, checked monthly. Section 5.5 |
+| NFR13 | Cost | $0, and no card on file anywhere (Cris, 2026-12-14) | No paid plan in any runbook. Section 5.5 |
 | NFR14 | An edit shows on a friend's screen soon, over the internet | Under 300 ms at p95 when both are in the Toronto area and the relay is near them **(guess target)** | B10 run against the deployed address |
 | NFR15 | A phone back from sleep or another app is live again | Under 2 s after the page is visible, with signal | B18 tests with fake events, then by hand on one iPhone and one Android phone |
 | NFR16 | First open on a phone | Page usable in under 3 s on a 4G connection **(guess target)**. Opens from cache after the first visit (B21) | Lighthouse mobile run, recorded in `docs/BENCHMARKS.md` |
 | NFR17 | Phones and browsers | iOS Safari 17 or newer, Chrome on Android (newest two), plus desktop Chrome, Firefox and Safari | Playwright mobile projects (B17) plus a by-hand check list per release |
 | NFR18 | Layout | Works from 360 px wide. Buttons at least 44 by 44 px. No sideways scrolling | B17 e2e test |
-| NFR19 | Data safety | An acked op survives a relay crash (NFR5, already met). A lost disk loses at most one day of edits | Daily volume snapshots (section 5.3) and a restore drill before friends use it |
-| NFR20 | Availability | Best effort, one machine. A deploy or restart heals by itself in under 10 s of client retry (NFR10) | `/healthz` check by the host, plus the existing client retry |
+| NFR19 | Data safety | An acked op survives a relay crash (NFR5, already met). A lost disk or a lost account loses at most one week of edits | Backups in section 5.3 and a restore drill before friends use it |
+| NFR20 | Availability | Step 1: while Cris's Mac is on. Step 2: always, within Cloudflare's free daily limits. A restart heals by itself in under 10 s of client retry (NFR10) | `/healthz`, plus the existing client retry |
 | NFR21 | Abuse | No one person can open more than 20 sockets or send more than 50 messages a second per socket. At most 200 sockets in all | B14 tests |
 | NFR22 | Privacy in logs | Logs hold no document text, no token and no key. They hold document names, counts and error codes | B16 test greps the log of a test run |
 
@@ -72,61 +73,82 @@ year, and B5 (cut the log) caps growth later.
 
 ## 3. Hosting
 
+Cris's rule (2026-12-14): **free first, nothing to pay now, and no plan with a card on file that could be charged.**
+Every option below was read on the provider's own pages on 2026-12-14. Paid hosting moves to the future list
+(section 6.4).
+
 ### 3.1 What the relay needs from a host
 
-- A process that runs all the time, with long-lived WebSockets. That rules out pay-per-request functions, and hosts
-  that stop a service after a few idle minutes.
-- A little disk that survives restarts and deploys (`DATA_DIR`: logs and snapshots). The relay writes with `fsync`
-  and acks only after (NFR5), so the disk must be a real attached disk, not a temporary file system.
-- Exactly one machine. The relay keeps a document's room in one process (`docs/SYSTEM-DESIGN.md`, 6.6), so two
-  machines would split a document. No autoscaling.
+- Long-lived WebSockets, and a home for each open document's room. The relay keeps a document's room in one place
+  (`docs/SYSTEM-DESIGN.md`, 6.6), so two machines must never serve one document at once.
+- Storage that survives restarts and deploys, for logs and snapshots. The relay acks an op only after it is stored
+  (NFR5), so a temporary file system that is wiped on restart is not enough.
 - TLS in front, so pages can use `wss://`. A page served over `https://` may only open `wss://` sockets
   (`config.ts` already follows this).
-- Close to Toronto, for latency.
+- Free with no card, per Cris's rule.
 
-### 3.2 One service or two
+### 3.2 One address for the page and the relay
 
-| Option | For | Against |
-| --- | --- | --- |
-| A. One service (chosen): the relay process also serves the built web app and `/healthz`, and takes WebSockets on `/ws` | One deploy, one address, one TLS certificate, no cross-origin rules, the page finds the relay with no setting. One thing to back up and watch | About 60 lines of static file serving in `server.ts`, which must refuse paths outside the build folder |
-| B. Static host for the page (for example Cloudflare Pages or GitHub Pages) plus a relay elsewhere | Page served from a CDN, the relay does less | Two deploys and two addresses, the relay address baked into the build, `Origin` allow list across two hosts |
+The page, `/healthz` and the WebSocket on `/ws` share one origin (B13). One address, one certificate, no
+cross-origin rules, the page finds the relay with no setting. Both free paths below fit this: on the Mac the relay
+serves the built page itself, and on Cloudflare the Worker serves the page as static assets. `?relay=` keeps
+working, so the page can move to another host later with no code change.
 
-At this size the CDN buys nothing a phone would notice, and option A halves the moving parts. If the page ever needs a
-CDN, B13's design keeps `?relay=` working, so the page can move out without a code change.
+### 3.3 Free options compared (read on 2026-12-14)
 
-### 3.3 Hosts compared (prices on 2026-12-14)
-
-| Host | What Dipper would use | Price per month | Disk that persists | Notes |
+| Option | Card at signup | WebSockets | Storage that lasts | What breaks |
 | --- | --- | --- | --- | --- |
-| **Fly.io (chosen)** | One Machine, `shared-cpu-1x`, 256 MB, one 1 GB volume | $2.19 machine + $0.15 volume = about **$2.34**, in its cheapest regions (Ashburn, Secaucus). Outbound data $0.02 per GB in North America. Shared IPv4 and IPv6 free | Yes, volumes ($0.15 per GB) | Runs a Docker image, TLS and `*.fly.dev` name free, WebSockets through its proxy. Free plan: $5 of usage a month once a card is added, up to 3 Machines, which would cover this. Toronto region price not shown on the page |
-| Railway | One service with a volume | $5 Hobby subscription, which includes $5 of usage. RAM $10 per GB a month, so about $2.50 for 256 MB **(computed)** plus CPU use | Yes, $0.15 per GB, up to 5 GB on Hobby | Fine too. Costs about twice Fly for this size, and usage billing is harder to predict |
-| DigitalOcean droplet | Smallest Basic droplet, run the container with Caddy for TLS | $4 (512 MiB, 10 GiB SSD, 500 GiB transfer) or $6 (1 GiB) | Yes, the droplet's own disk | Toronto is one of its locations (price there not shown). A whole server to patch, firewall and back up yourself. Backups +20% weekly |
-| Render | Web service with a disk | $7 (512 MB) + $0.25 per GB disk | Paid only | The free web service sleeps after 15 idle minutes and cannot attach a disk, so it would lose the log on every restart. Unusable on the free tier |
-| Hetzner Cloud | CX23 | $6.49 (Germany or Finland) | Yes | Cheap but far from Toronto. Its US locations start at CPX11, $20.49 |
-| Cris's Mac plus a tunnel | `npm run dev` style relay on the Mac, a Cloudflare Tunnel in front | $0 | The Mac's disk | Only up while the Mac is awake. Cloudflare's quick tunnels are "intended for testing and development only" and get a random name each run. Good for one evening's test, not for friends |
+| **A. Cris's Mac, shared with Tailscale Funnel** | Not needed for Funnel itself; Tailscale's page says Funnel "is available for all plans". The free plan's card rule was not read | Not stated on Tailscale's page **(unchecked)**. Funnel passes the TCP stream through, and people run WebSocket apps on it, but B16 must prove it on day one | Yes, the Mac's own disk, with today's file store and no code change | Only up while the Mac is awake and online. Funnel is "in beta", with bandwidth limits that are not given. Ports 443, 8443 or 10000 only. A fixed name like `https://<mac>.<tailnet>.ts.net` |
+| **B. Cloudflare Workers with Durable Objects** | Not stated on the pricing page **(unchecked)**. If signup asks for a card, stop and tell Cris | Yes, with the hibernation API, so an idle document costs nothing | Yes, SQLite inside each Durable Object. 5 GB per free account. The limits page says 10 GB per object in its table and 1 GB on the Free plan in its FAQ; plan for 1 GB | Daily free limits, reset at 00:00 UTC (7 PM in Toronto): 100,000 requests, 13,000 GB-s of run time, 5 million rows read, 100,000 rows written. Over a limit, "operations may fail" until the reset. Needs a port of the relay (B22, B23). Free `*.workers.dev` name |
+| C. Cris's Mac with a Cloudflare quick tunnel | No account at all | Yes | The Mac's disk | Cloudflare calls quick tunnels "intended for testing and development only". A new random name every run, so every link breaks on restart |
+| D. Render free web service | Not needed ("No credit card is required") | Not stated for the free tier | **No.** The free service has no disk, and its free Postgres is deleted 30 days after creation plus a 14 day grace | Sleeps after 15 idle minutes, about a minute to wake, 750 hours a month. Every sleep wipes the log: unusable for Dipper |
+| E. Fly.io free | No card for the first $1 of usage. The $5 a month allowance needs a card | Yes | Yes, volumes | One Machine and volume cost about $2.34 a month (section 6.4), so $1 runs out in under two weeks. Not free |
+| F. Oracle Cloud Always Free | **Yes, a card is required** "for account setup and identity verification" | Yes, a whole VM | Yes, block volume | Breaks Cris's no-card rule. An account idle 30 days may be suspended. Free shapes are often "out of host capacity" |
+| G. GitHub Pages | Not needed | No, static files only | No | Could host the page, but not the relay. Not needed: A and B serve the page themselves |
 
-Sources: [Fly.io pricing](https://docs.fly.io/about/pricing), [Railway plans](https://docs.railway.com/pricing/plans.md),
-[DigitalOcean droplet pricing](https://digitalocean.com/pricing/droplets),
-[Render pricing](https://render.com/pricing.md) and [Render free tier](https://render.com/docs/free),
-[Hetzner price adjustment](https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/),
-[Cloudflare quick tunnels](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/index.md).
+Sources: [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel),
+[Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/),
+[Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/),
+[Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/),
+[Cloudflare quick tunnels](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/index.md),
+[Render free tier](https://render.com/articles/platforms-with-a-real-free-tier-for-developers-in-2026),
+[Fly.io pricing](https://docs.fly.io/about/pricing),
+[Oracle Free Tier FAQ](https://www.oracle.com/cloud/free/faq/).
 
-### 3.4 Recommendation
+### 3.4 Do the Cloudflare free limits fit? **(computed from the guesses in 2.3)**
 
-**Fly.io, one `shared-cpu-1x` 256 MB Machine with a 1 GB volume, in Toronto (`yyz`) if the region is offered for
-volumes, otherwise Ashburn (`iad`).** Expected cost: about $2.40 a month, likely covered by Fly's $5 monthly usage on
-the free plan with a card. Why:
+- **Rows written, 100,000 a day.** This is the tight one. The relay appends one batch per `ops` frame
+  (`relay.ts`, `room.log.append(fresh)`), and the client sends about one frame per keystroke burst. If B22 writes
+  one row per batch, three friends typing hard for two hours at 2 frames a second each is about 43,000 rows. Ten
+  people for a whole evening could pass the limit. Whether SQLite index entries count as extra rows was not read
+  **(unchecked)**, so the B22 spike measures rows per frame.
+- **Requests, 100,000 a day.** A WebSocket open is one request. Incoming messages count 20 to 1 for billing; whether
+  the free daily limit counts them the same way is not stated **(unchecked)**. Even at 1 to 1, 43,000 frames fit.
+- **Run time, 13,000 GB-s a day.** With the hibernation API an idle document is not billed. Without it, a phone that
+  leaves a tab open keeps the object running all day. The memory each object is billed at was not read
+  **(unchecked)**, so B22 must use hibernation.
+- **Storage, 1 GB per object.** A friends' document is far below that (2.3).
 
-- It is the cheapest host that has every item in 3.1: always on, a real disk, WebSockets, TLS and a name for free.
-- It runs a plain Docker image, so moving to a droplet later is a `docker run` and a copy of `/data`, nothing more.
-- No server to patch.
+### 3.5 Recommendation: two free steps
 
-Against it: one Machine on one disk is a single point of failure (NFR20 accepts that). A Fly volume lives on one
-physical server **(guess, check in Fly's volume docs at setup)**. Daily snapshots cover a lost disk (NFR19).
+**Step 1, now: Cris's Mac with Tailscale Funnel (option A).** It is the simplest free path that keeps snapshots
+safe: today's relay and file store, unchanged, on a real disk, behind a fixed `https://` name. The work is B13, B6,
+B14, B15 and a small B16 (a start script and a runbook). Friends can edit whenever Cris's Mac is on. Good for
+trying Dipper with friends and learning what phones need.
 
-Fly's pricing page says a stopped Machine is still billed for its root file system, and a volume is billed while
-detached. Auto stop is left off, so a friend never waits for a cold start; at $2.19 a month it is not worth the
-saving.
+**Step 2, later, when friends want it on when Cris's Mac is off: Cloudflare Workers with Durable Objects (option
+B).** Always on, free within the limits in 3.4, storage that lasts, no machine to look after. It needs a port: one
+Durable Object per document runs the existing `Relay` with a SQLite store (B22), then a deploy with a backup
+script (B23). The port looks small because `relay.ts` and `snapshot.ts` import only `@dipper/core` and the store
+types, none of `packages/core` imports `node:` modules, and the store interface is synchronous, like the Durable
+Object SQL API **(the last point is from memory of Cloudflare's docs, check in B22)**. The real work is a relay that
+wakes up after hibernation with no sessions in memory (B22, risk).
+
+Not chosen: C changes its address every run, D wipes the log on every sleep, E is not free past $1, F needs a card,
+G cannot run the relay.
+
+When Cris is ready to pay, section 6.4 has the paid path. Both steps keep it open: the Mac runs the same server a
+container would, and Workers Paid starts at $5 a month with the same code as step 2.
 
 ## 4. Phones
 
@@ -183,51 +205,54 @@ screen web app). [MagicBell, PWA iOS limitations](https://www.magicbell.com/blog
 
 ### 5.1 Name, TLS and secure WebSockets
 
-Start with Fly's free `<app>.fly.dev` name and certificate. The page is `https://<app>.fly.dev/?doc=...#t=...` and
-it opens `wss://<app>.fly.dev/ws` on its own origin (B13). Fly's proxy ends TLS and forwards to the Machine's
-internal port. A custom domain is optional and later: about 10 to 20 USD a year **(guess)**, and Fly issues its
-certificate.
+- **Step 1 (Mac).** Funnel gives a fixed name, `https://<mac>.<tailnet>.ts.net`, with a certificate it sets up by
+  itself (it needs MagicDNS and HTTPS on in the tailnet). The page is `https://<name>/?doc=...#t=...` and opens
+  `wss://<name>/ws` on its own origin (B13). The relay still listens on `127.0.0.1`; Funnel forwards to it.
+- **Step 2 (Cloudflare).** A free `<worker>.<account>.workers.dev` name with Cloudflare's certificate. Same page
+  and `/ws` paths.
+- A custom domain is optional and later, about 10 to 20 USD a year **(guess)**, so it is in the future list.
 
 ### 5.2 Configuration and secrets
 
-| Variable | Value on Fly | Secret |
-| --- | --- | --- |
-| `PORT` | `8080` | no |
-| `HOST` | `0.0.0.0` (B6 refuses this without a key, which is the point) | no |
-| `DATA_DIR` | `/data`, the volume's mount | no |
-| `DIPPER_KEY` | 32 random bytes, base64url, made once on Cris's Mac | yes, `fly secrets set` only, never in the repo |
-| `DIPPER_ORIGINS` | `https://<app>.fly.dev` | no |
-| `DIPPER_TRUST_PROXY` | `fly`, so B14 reads the client address from Fly's `Fly-Client-IP` header and nowhere else | no |
+| Variable | Step 1, Mac | Step 2, Cloudflare | Secret |
+| --- | --- | --- | --- |
+| `PORT`, `HOST` | `8787`, `127.0.0.1` (Funnel forwards to it) | not used | no |
+| `DATA_DIR` | a folder in Cris's home, outside the repo | not used, storage is in each Durable Object | no |
+| `STATIC_DIR` | the built client | not used, Workers static assets | no |
+| `DIPPER_KEY` | 32 random bytes, base64url, made once on the Mac, kept in a file outside the repo | the same kind of key, set with `wrangler secret` | yes |
+| `DIPPER_ORIGINS` | `https://<mac>.<tailnet>.ts.net` | `https://<worker>.<account>.workers.dev` | no |
+| `DIPPER_PUBLIC` | `1`: the start script refuses to run without `DIPPER_KEY` (B16) | always on | no |
+
+Behind Funnel the relay sees every socket come from the Mac itself **(guess, Funnel's page does not say what
+address the backend sees)**, so B14's per-address limit is off there and only the totals apply. On Cloudflare, the
+client address comes from the `CF-Connecting-IP` header **(from memory of Cloudflare's docs, check in B23)**.
 
 ### 5.3 Backups and restore
 
-- The volume holds every document's log and snapshots. **(guess, check in Fly's volume docs at setup)** Fly takes
-  daily snapshots of volumes and keeps them for a few days; its pricing page says the first 10 GB of volume
-  snapshots each month are free.
-- Once a week, Cris pulls a copy of `/data` to his Mac (the runbook in B16 gives the command). A copy taken while the
-  relay runs can end in half a log line. The loader already ignores a torn last line (`file-store.test.ts`), so the
-  copy is still good.
-- Before friends use it: one restore drill. Restore last night's snapshot to a new volume, start a Machine on it,
-  open a document, compare its text with the live one. Written as a check list in the runbook.
+- **Step 1 (Mac).** `DATA_DIR` holds every log and snapshot on the Mac's disk. Time Machine, if Cris uses it, already
+  copies it. The runbook (B16) adds a one-line copy to a second folder, to run by hand or daily. A copy taken while
+  the relay runs can end in half a log line; the loader already ignores a torn last line (`file-store.test.ts`).
+- **Step 2 (Cloudflare).** B23 adds a route, guarded by `DIPPER_KEY`, that returns one document's newest snapshot
+  and the log after it, and `scripts/backup-edge.mjs`, which Cris runs weekly to save every document to his Mac.
+  Whether Cloudflare keeps its own copies of Durable Object storage on the free plan was not read **(unchecked)**.
+- Before friends use either: one restore drill. Start a fresh relay from the backup, open a document, compare its
+  text with the live one. Written as a check list in the runbook.
 
 ### 5.4 Logs and health
 
 - `/healthz` (B13) answers `200` with `{"ok":true}` when the server is listening and `DATA_DIR` is writable, and
-  `503` otherwise. Fly checks it every 15 s and restarts the Machine when it fails.
+  `503` otherwise.
 - One JSON line per event on stdout (B16): start, socket open and close (with document name and count, never text),
-  refusals with their error code, store failures, snapshot failures. `fly logs` shows them. No log storage is paid
-  for.
-- **(guess)** No uptime monitor at first. If friends rely on it, a free external check on `/healthz` is a later
-  step.
+  refusals with their error code, store failures, snapshot failures. On the Mac they go to the terminal or a log
+  file; on Cloudflare, `wrangler tail` shows them.
+- On Cloudflare, B23 logs a warning line when a day's rows written pass 80% of the free 100,000, so a limit is seen
+  before writes fail.
 
-### 5.5 Cost ceiling
+### 5.5 Cost
 
-- One Machine, fixed size, no autoscaling: the machine part of the bill cannot grow by itself.
-- The two parts that can grow are outbound data ($0.02 per GB) and volume size. B14's limits and the 1 GB volume
-  bound both. A doubled volume costs $0.15 more.
-- **(guess)** Fly's pricing page shows no hard spending cap. The runbook says to check the bill on the first day of
-  each month and what to do if it passes the ceiling: scale to zero with `fly scale count 0`, which stops the page
-  but keeps the volume.
+- $0. Neither step has a card on file, so neither can charge Cris. The worst case on Cloudflare's free plan is that
+  writes fail for the rest of the day, until 7 PM in Toronto, not a bill.
+- The Mac uses its own power and Cris's home upload. At the load in 2.3 that is tens of KB a second at most.
 
 ## 6. Build plan
 
@@ -235,7 +260,7 @@ Same rules as `docs/BRIEFS.md`: one brief per PR into `qa`, test first, a done c
 working, nothing starts before Cris approves it. Phase 1 (B10, B11, B12, B2, B1) comes first: B2 is needed for phones
 and B12 for the undo buttons. Phase 2 (storage) can run before or after phases 3 and 4; none of them depends on it.
 
-### 6.1 Phase 3: online for friends
+### 6.1 Phase 3: online for friends, free
 
 | Order | Brief | Branch | What a person gets | Size |
 | --- | --- | --- | --- | --- |
@@ -243,9 +268,17 @@ and B12 for the undo buttons. Phase 2 (storage) can run before or after phases 3
 | 2 | B6 | `feat/join-token` | A document opens only with a link. Cris makes links with one command | Small to medium |
 | 3 | B14 | `feat/relay-limits` | Nothing visible. One person cannot flood the relay | Small |
 | 4 | B15 | `fix/drop-dead-sockets` | A friend whose phone died stops showing a caret within a minute | Small |
-| 5 | B16 | `chore/deploy-config` | A Docker image, Fly config, JSON logs and a runbook. Cris runs the first deploy himself | Small |
+| 5 | B16 | `chore/share-from-mac` | One command shares Dipper from Cris's Mac at a fixed `https://` name. JSON logs and a runbook | Small |
 
-End of phase 3: a friend opens a link from anywhere on a laptop and edits with Cris. This is the deploy MVP.
+End of step 1: a friend opens a link from anywhere on a laptop or phone and edits with Cris, while Cris's Mac is on.
+This is the deploy MVP, at $0.
+
+| Order | Brief | Branch | What a person gets | Size |
+| --- | --- | --- | --- | --- |
+| 6 | B22 | `feat/edge-relay` | Nothing visible yet. The relay runs in a Durable Object with SQLite, locally with `wrangler dev`, and a measured rows-per-frame number | Medium |
+| 7 | B23 | `chore/edge-deploy` | Dipper always on at a free `workers.dev` name, a weekly backup script, a runbook. Cris runs the first deploy | Small to medium |
+
+End of step 2: always on, still $0, within the daily limits in 3.4.
 
 ### 6.2 Phase 4: phones
 
@@ -257,18 +290,30 @@ End of phase 3: a friend opens a link from anywhere on a laptop and edits with C
 | 4 | B20 | `feat/local-doc-copy` | A document opened before shows its text with no signal | Medium |
 | 5 | B21 | `feat/installable-app` | Add to Home Screen: own icon, full screen, opens offline | Small |
 
-End of phase 4: the Google Docs phone app use case, in the browser, with no store.
+Phase 4 needs only step 1 of phase 3, so it can run before B22 and B23. End of phase 4: the Google Docs phone app
+use case, in the browser, with no store.
 
 ### 6.3 Dependencies
 
 - B18 needs B2 (silent link) and B12 (undo keys) from phase 1, and B17.
 - B6 needs B13. B14 and B15 need B13. B16 needs B6, B14 and B15.
+- B22 needs B6 and B14 (it reuses the token check and the limits). B23 needs B22 and B16 (logs and runbook style).
 - B19 and B21 need B17. B21 needs B20, since opening offline is only useful with the local copy.
 
 B6, B2 and B4 each raise the protocol version (rule in `docs/BRIEFS.md`).
 
 ### 6.4 Future, kept and not scheduled
 
+- **Paid hosting, when Cris wants it.** Two paths were priced on 2026-12-14. Workers Paid has "a minimum charge of
+  $5 USD per month" and runs step 2's code unchanged with higher limits. Or Fly.io: one `shared-cpu-1x` 256 MB
+  Machine ($2.19) and a 1 GB volume ($0.15), about $2.34 a month in its cheapest regions, running today's Node
+  server in a Docker image; that would need a brief for a `Dockerfile`, `fly.toml` and a container smoke test.
+  Others read the same day: Railway $5 Hobby, DigitalOcean $4 droplet, Render $7 plus $0.25 per GB disk, Hetzner
+  from $6.49 in Europe only. Sources: [Fly.io pricing](https://docs.fly.io/about/pricing),
+  [Railway plans](https://docs.railway.com/pricing/plans.md),
+  [DigitalOcean droplet pricing](https://digitalocean.com/pricing/droplets),
+  [Render pricing](https://render.com/pricing.md),
+  [Hetzner price adjustment](https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/).
 - An App Store and Play Store app with Capacitor, and push notifications when someone edits a document.
 - A custom domain.
 - Accounts (FR13) and per person access, replacing shared links.
@@ -278,7 +323,12 @@ B6, B2 and B4 each raise the protocol version (rule in `docs/BRIEFS.md`).
 
 ## 7. Open questions for Cris
 
-1. **Monthly budget.** Proposed ceiling: 5 USD a month, which the Fly plan fits with room to spare.
-2. **Who must reach it.** Proposed: friends anywhere on the internet, not only on Cris's home Wi-Fi. That is why B6
-   moves from future into phase 3. If home Wi-Fi only is enough, phase 3 shrinks to running the relay on the Mac.
-3. **Store app.** Proposed: no App Store or Play Store for now; phones use the web app and Add to Home Screen.
+1. **Free path.** Proposed: step 1 on your Mac with Tailscale Funnel now, step 2 on Cloudflare's free plan later
+   for always on. If friends only ever edit while you are online, step 2 can wait for good.
+2. **Who must reach it.** Proposed, still waiting for your yes: friends anywhere on the internet, not only on your
+   home Wi-Fi. That is why B6 moves into phase 3. If home Wi-Fi only is enough, B16 shrinks to running the relay on
+   the home network with no Funnel.
+3. **Store app.** Proposed, still waiting for your yes: no App Store or Play Store for now; phones use the web app
+   and Add to Home Screen.
+
+Budget is settled: $0, no card on file (2026-12-14).
