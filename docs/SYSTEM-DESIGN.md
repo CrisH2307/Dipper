@@ -623,6 +623,62 @@ state, and a load that reads little more than the text ([Gentle and Kleppmann][e
 record `pos` and `parents` next to the origins (`packages/core/src/types.ts`), so the op format would not change.
 It is a large change to the core and is not needed for NFR24.
 
+### 6.14 One language for now
+
+Cris asked on 2026-12-21 whether Rust, Go or Ruby beside TypeScript would give better code and a lighter process.
+The decision is TypeScript only, for these reasons. The sources are in `docs/research/bottlenecks.md`, section 3.
+
+| Part | Dipper measures | What is needed |
+| --- | --- | --- |
+| Apply one op in the core | About 1.4 microseconds | One frame, 16 ms |
+| Relay, check and log ops | About 250,000 ops per second on one core, not profiled | 500 per second for 100 fast typists |
+| Memory of a loaded document | 79.3 MB for automerge-paper | Too high, but from the data layout: Yjs holds that document in 3.3 MB in plain JavaScript (their number) |
+
+- **Rust compiled to WebAssembly.** Nothing is short of CPU, and what is too large comes from the layout, which
+  TypeScript can fix (B8). In two separate benchmarks the Rust and WebAssembly port of Yjs runs about 6 times
+  slower than Yjs when edits arrive one at a time, because every keystroke crosses the boundary. The bundle would
+  gain 1 to 3 MB (Automerge 1.7 MB and Loro 2.9 MB before compression, against 84 KB for Yjs), which works against
+  the phone target (NFR16). The fuzzer and the oracle would need a second home.
+- **Go for the relay.** The relay builds snapshots with the same core code as the browser (section 4). A Go relay
+  needs a second implementation of the merge that agrees with the first in every case, or a redesign. Step 2 of
+  hosting is Cloudflare Workers, where Go runs only through WebAssembly.
+- **Ruby.** Nothing in Dipper would get faster or simpler.
+
+**When to look again.** (1) After B8 and B28, a document at the NFR24 target still misses its memory or load
+target, and a profile shows the time in the core and not in JSON or the DOM. (2) B27 still misses NFR23 after B30
+to B32, and a profile shows the time in Node's socket handling. (3) A native app must share one core with the web.
+
+Code quality comes from the rules in NFR27, the fuzzer and tests written first. A language change does not add to
+those.
+
+### 6.15 A document as a container (future, design note only)
+
+Comments, a whiteboard and coding sessions (FR24 to FR26) are not planned. This note exists so that nothing built
+before them has to be undone.
+
+**What each needs.**
+
+- **Whiteboard.** Real products do not merge shapes with a text CRDT. Figma keeps a tree of objects, each a map of
+  properties, and the last writer wins per property with the server as the authority. Excalidraw lets the last
+  writer win per shape, with a version number and a "deleted" flag. In both, text inside a box is one whole value,
+  so two people editing one box lose one edit. Dipper could do better there: one small text CRDT per box.
+- **Coding sessions.** Code is plain text, so the text CRDT is already the right tool. New: several files in one
+  session. Running the code is a sandbox service with its own security design and no part of the merge.
+- **Comments.** A comment points at a range. The stable way is to anchor both ends to character IDs, as carets do
+  (FR5). Tombstones are what keep such anchors valid after the text around them is deleted, so collecting
+  tombstones (6.4, option C) would break comments.
+- **Access.** A merge rule cannot enforce who may write. The relay checks every op (6.5).
+
+**The one structural point.** Today a document is exactly one text. The op, the snapshot, the relay's flags and
+the presence state all assume it. All three features need the same thing: one document holds several objects, and
+each op says which object it is for. Already general: IDs `(agent, seq)`, the Lamport counter, version vectors, the
+causal check, the log store interface, undo by ID.
+
+**Decision.** Build none of it now. Reserve the shape: an op and a snapshot may later carry an object ID and a
+kind, and "the one text" is the default when they are absent. The log and the snapshot already carry a format
+version, so this can be added with a format bump. The cheapest moment is inside B8, which changes the op format
+anyway. B8's design must say how an object ID would fit, and must not build it.
+
 ## 7. Comparison with the Google Docs design Cris shared
 
 The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper differs and why:
