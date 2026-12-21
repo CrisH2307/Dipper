@@ -147,6 +147,20 @@ describe('undo and redo on one replica', () => {
     expect(doc.text()).toBe('ac')
   })
 
+  it('puts text back after a character that an earlier undo brought back', () => {
+    const doc = new Doc('ann')
+    const undo = new UndoManager(doc)
+    doc.insert(0, 'apqs')
+    remove(doc, undo, 2, 1)
+    remove(doc, undo, 1, 2)
+    expect(doc.text()).toBe('a')
+    undo.undo()
+    expect(doc.text()).toBe('aps')
+    // The "q" was deleted from behind the old "p". It belongs behind the new "p", not at the end.
+    undo.undo()
+    expect(doc.text()).toBe('apqs')
+  })
+
   it('walks back through every state and forward again, on 200 seeds', () => {
     for (let seed = 0; seed < 200; seed++) {
       const rand = mulberry32(seed)
