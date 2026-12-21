@@ -437,7 +437,7 @@ Cassandra or a CDN. They answer traffic and features Dipper does not have.
 | Client away longer than the base | Today the full log covers it | B4 and B5 |
 | Snapshot file corrupt or mismatched | Treated as no snapshot and rebuilt from the log | After B5, a corrupt base is data loss: back it up |
 | Frame from a client over 1 MiB | The relay closes the socket | Clients batch far below this. The limit is only on frames the relay reads |
-| Welcome for a huge document | Sent as one frame | Later: split the welcome. Not urgent: 1.92 MB for automerge-paper |
+| Welcome for a huge document | Sent as one frame | B29: send it in parts. 1.92 MB for automerge-paper today, about 18 MB at the NFR24 target |
 | Two tabs as one agent | Refused with `agent-in-use`. Each page load makes a new agent | None |
 
 ### 6.8 Undo and redo
@@ -565,6 +565,63 @@ documents and no delete (FR21 to FR23).
   signed links, only a link with the role `owner` may delete (B6 gains that role).
 - **A tab that was offline** and comes back to a deleted document gets `gone`. The page says so and keeps its
   unsent edits in the queue, so a restore does not lose them.
+
+### 6.12 Up to 100 people in one document
+
+**Where the design stands** (read in `relay.ts` and `sync.ts` at `0492666`):
+
+- The relay sends each `ops` message to every other person in the room the moment it arrives. The frame is encoded
+  once. Messages from different senders are not merged into one frame.
+- A tab sends its typed ops once per microtask, so about one message per keystroke. It sends its caret the same
+  way whenever the caret changes, with no limit per second.
+- The relay writes each message to disk and syncs before it acks (NFR5).
+
+So frames out grow with people times people. Worst case, as arithmetic and not as a measurement:
+
+| People typing at once | Messages in per second | Frames out per second, ops only | With caret updates too |
+| --- | --- | --- | --- |
+| 10 | 50 | 450 | about 900 |
+| 100 | 500 | 49,500 | about 99,000 |
+
+The causal check is not the limit: about 250,000 ops per second on one core (3.3). What nobody measured is the
+number of socket writes per second in one Node process, and one disk sync per message. B27 measures both with 10,
+50 and 100 simulated clients.
+
+**Three fixes, built only if B27 misses NFR23.** Each is its own small brief.
+
+| Brief | Fix | Cost |
+| --- | --- | --- |
+| B30 | Batch the fan out: collect what arrives within a short window (20 to 50 ms) and send one frame per person. Frames out stop growing with the number of typists: 100 people at 20 frames a second is 2,000 frames | Up to one window of delay, well inside 200 ms |
+| B31 | Limit caret updates to about 10 a second per person, sent in the same batch | A caret can trail by 100 ms |
+| B32 | Group the disk sync: one sync for all messages of a window, then ack them all | An ack arrives up to one window later. NFR5 still holds, because the ack still follows the sync |
+
+**Free hosting.** On Cris's Mac there is no daily quota. On Cloudflare's free plan the limit is messages per day,
+not people at once (`docs/DEPLOYMENT.md`, 3.4). B32 is what keeps rows written per day low there.
+
+**Why not more relays.** One relay per document is the pattern real products use: Figma's server is the authority
+for a file, and tldraw runs one room per document on Cloudflare Durable Objects (`docs/research/bottlenecks.md`).
+Section 6.6 stays a written plan.
+
+### 6.13 Very large documents
+
+**Target (NFR24).** 1,000,000 characters with a history of about 5,000,000 ops, usable in under 2 s. The largest
+measured document today is automerge-paper: 104,852 characters, 259,778 ops, 255 ms to open from its snapshot.
+
+The merge is not what stands in the way: 2,000 remote edits into a 400,000 character text take 13 ms in the editor
+binding (`docs/BENCHMARKS.md`). Three things do, in this order:
+
+1. **The size of everything stored and sent** (6.10, rows 1 and 2). B8 moves from future into phase 2. It is
+   designed after B28, the yardstick benchmark, so that it has a target taken from Yjs and Loro on the same
+   machine.
+2. **The join message** (6.10, row 3). B29 sends the snapshot in parts and lets the page draw between parts.
+3. **What the relay reads on open** (NFR7). Already planned: B9, then B5.
+
+**Stretch, a design note only if Cris asks: keep no CRDT structure between merges.** Eg-walker keeps the plain
+text and the ops as they were typed, builds the CRDT structure only to merge edits that happened at the same time,
+and then drops it. The paper measures 1 to 2 orders of magnitude less memory than the best CRDTs in the steady
+state, and a load that reads little more than the text ([Gentle and Kleppmann][egwalker]). Dipper's ops already
+record `pos` and `parents` next to the origins (`packages/core/src/types.ts`), so the op format would not change.
+It is a large change to the core and is not needed for NFR24.
 
 ## 7. Comparison with the Google Docs design Cris shared
 
