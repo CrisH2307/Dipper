@@ -82,6 +82,7 @@ Other commands:
 | `npm run fuzz` | The convergence fuzzer: 10,000 seeded runs for each ordering rule. |
 | `npm run bench` | Replays real editing traces and prints the timings. Takes about 13 minutes. |
 | `npm run bench:order` | Times a document that receives its ops in order, reversed and shuffled. |
+| `npm run bench:undo` | Times one undo and one redo of a paste and of a cut. |
 | `npm run bench:editor` | Times the CodeMirror binding on large documents, without a browser. |
 | `npm run bench:relay` | Times the relay and its file store under one large paste, and a join afterwards. |
 | `npm run typecheck` | Type checks core, client, server and the browser tests. |
