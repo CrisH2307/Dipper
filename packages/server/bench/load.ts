@@ -16,11 +16,18 @@
  * A typing client also sends its caret with every character, as the page does.
  *
  * Both clocks are one clock: the sender notes when it made an op, each other
- * client notes when its `Doc` applied it. The script exits 0 only if every
- * client of every case ends with the same text, so it is also a convergence
- * test under load. It asserts no delay limit, since that depends on the machine.
+ * client notes when its `Doc` applied it. After the measured time the typing
+ * stops and the script waits until every client holds every op, however far
+ * behind this process is. It exits 0 only if every client of every case then
+ * has the same text and every op was timed at every other client, so it is
+ * also a convergence test under load. It asserts no delay limit, since that
+ * depends on the machine.
  *
- *   node packages/server/bench/load.ts [--cases 10,50,100,worst] [--seconds 60] [--warmup 10]
+ * In the worst case every client receives what 99 others type, in one
+ * process. That process, not the relay, falls behind first. The report says
+ * so when it happens: its delays then measure this script.
+ *
+ *   node packages/server/bench/load.ts [--cases 10,50,100,worst] [--seconds 60] [--warmup 10] [--settle 600]
  */
 import { fork } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -179,11 +186,17 @@ const folderBytes = (dir: string): number => {
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 const waitFor = async (what: string, ok: () => boolean, limitMs = 60_000): Promise<void> => {
+  if (!(await reached(ok, limitMs))) throw new Error(`timed out waiting for ${what}`)
+}
+
+/** True once `ok` holds, false when it still does not after `limitMs`. */
+const reached = async (ok: () => boolean, limitMs: number): Promise<boolean> => {
   const deadline = performance.now() + limitMs
   while (!ok()) {
-    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    if (performance.now() > deadline) return false
     await sleep(10)
   }
+  return true
 }
 
 // ----- one case -----
@@ -212,6 +225,10 @@ interface Result {
   readonly relayLoop: LoopStats
   readonly clientLoop: LoopStats
   readonly logBytes: number
+  /** Every client held every op before the wait ran out. */
+  readonly settled: boolean
+  /** Seconds from the end of typing until every client held every op. */
+  readonly catchUpSeconds: number
   readonly sameText: boolean
   readonly length: number
   readonly relayErrors: number
@@ -225,7 +242,7 @@ interface Person {
   caret: Id | null
 }
 
-const runCase = async (test: Case, seconds: number, warmup: number): Promise<Result> => {
+const runCase = async (test: Case, seconds: number, warmup: number, settle: number): Promise<Result> => {
   const dataDir = mkdtempSync(join(tmpdir(), 'dipper-load-'))
   const relay = await RelayProcess.start(dataDir)
   const rand = mulberry32(test.clients * 31 + test.typists)
@@ -333,17 +350,15 @@ const runCase = async (test: Case, seconds: number, warmup: number): Promise<Res
     const opsFramesOut = opsFrames
     for (const timer of timers) clearTimeout(timer)
 
-    // Everything sent must arrive everywhere before the texts are compared.
+    // Everything sent must arrive everywhere before the texts are compared. A process that fell behind
+    // while the clients typed needs time for this, and a delivery is timed only when it is applied.
     const total = (doc: Doc): number => Object.values(doc.version()).reduce((sum, seq) => sum + seq, 0)
-    let settled = true
-    try {
-      await waitFor('every client to hold every op', () => {
-        const want = Math.max(...people.map((p) => total(p.doc)))
-        return people.every((p) => p.sync.pending === 0 && p.doc.pendingCount === 0 && total(p.doc) === want)
-      })
-    } catch {
-      settled = false
-    }
+    const typingEnded = performance.now()
+    const settled = await reached(() => {
+      const want = Math.max(...people.map((p) => total(p.doc)))
+      return people.every((p) => p.sync.pending === 0 && p.doc.pendingCount === 0 && total(p.doc) === want)
+    }, settle * 1000)
+    const catchUpSeconds = (performance.now() - typingEnded) / 1000
     const logBytes = folderBytes(dataDir) - bytesBefore
     const text = people[0]!.doc.text()
     return {
@@ -362,7 +377,9 @@ const runCase = async (test: Case, seconds: number, warmup: number): Promise<Res
       relayLoop: relayStats.loop,
       clientLoop: loopStats(clientLoop),
       logBytes,
-      sameText: settled && people.every((p) => p.doc.text() === text),
+      settled,
+      catchUpSeconds,
+      sameText: people.every((p) => p.doc.text() === text),
       length: people[0]!.doc.length,
       relayErrors: relay.errors.length,
     }
@@ -392,10 +409,13 @@ const main = async (): Promise<void> => {
       cases: { type: 'string', default: '10,50,100,worst' },
       seconds: { type: 'string', default: '60' },
       warmup: { type: 'string', default: '10' },
+      // How long to wait, after the typing stops, for every client to hold every op.
+      settle: { type: 'string', default: '600' },
     },
   })
   const seconds = Number(values.seconds)
   const warmup = Number(values.warmup)
+  const settle = Number(values.settle)
   const tests = values.cases.split(',').map((key) => {
     const test = CASES[key]
     if (test === undefined) throw new Error(`unknown case ${key}: use ${Object.keys(CASES).join(', ')}`)
@@ -408,7 +428,7 @@ const main = async (): Promise<void> => {
   const results: Result[] = []
   for (const test of tests) {
     process.stderr.write(`running: ${test.name}\n`)
-    results.push(await runCase(test, seconds, warmup))
+    results.push(await runCase(test, seconds, warmup, settle))
   }
 
   const ms = (n: number): string => n.toFixed(1)
@@ -416,12 +436,12 @@ const main = async (): Promise<void> => {
   // The histogram records the 10 ms timer plus the delay, so the timer is taken off again.
   const loop = (stats: LoopStats): string => `${ms(Math.max(0, stats.meanMs - LOOP_RESOLUTION_MS))} / ${ms(Math.max(0, stats.p99Ms - LOOP_RESOLUTION_MS))} / ${ms(Math.max(0, stats.maxMs - LOOP_RESOLUTION_MS))}`
 
-  console.log('| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Of those, ops frames | Relay CPU | Relay loop delay mean / p99 / max | Client loop delay mean / p99 / max | Log bytes | Same text |')
-  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+  console.log('| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Of those, ops frames | Relay CPU | Relay loop delay mean / p99 / max | Client loop delay mean / p99 / max | Log bytes | Catch up | Same text |')
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const r of results) {
     const cpu = `${Math.round(r.relayCpuMs).toLocaleString('en-US')} ms (${Math.round((r.relayCpuMs / (seconds * 1000)) * 100)}% of one core)`
     console.log(
-      `| ${r.name} | ${ms(r.p50)} ms | ${ms(r.p95)} ms | ${ms(r.max)} ms | ${perSecond(r.opsIn)} | ${perSecond(r.framesOut)} | ${perSecond(r.opsFramesOut)} | ${cpu} | ${loop(r.relayLoop)} ms | ${loop(r.clientLoop)} ms | ${r.logBytes.toLocaleString('en-US')} | ${r.sameText ? 'yes' : 'NO'} |`,
+      `| ${r.name} | ${ms(r.p50)} ms | ${ms(r.p95)} ms | ${ms(r.max)} ms | ${perSecond(r.opsIn)} | ${perSecond(r.framesOut)} | ${perSecond(r.opsFramesOut)} | ${cpu} | ${loop(r.relayLoop)} ms | ${loop(r.clientLoop)} ms | ${r.logBytes.toLocaleString('en-US')} | ${r.settled ? `${ms(r.catchUpSeconds)} s` : `not in ${settle} s`} | ${r.sameText ? 'yes' : 'NO'} |`,
     )
   }
   console.log('')
@@ -429,9 +449,24 @@ const main = async (): Promise<void> => {
     console.log(`${r.name}: ${r.opsIn} ops typed, ${r.delivered} of ${r.expected} deliveries timed, text of ${r.length} characters, ${r.relayErrors} relay errors`)
   }
 
-  const failed = results.filter((r) => !r.sameText || r.delivered !== r.expected || r.relayErrors > 0)
-  if (failed.length > 0) {
-    console.error(`\nFAILED: ${failed.map((r) => r.name).join('; ')}`)
+  // A process that is this late, or needs this long to catch up, was itself the slow part.
+  for (const r of results) {
+    const late = r.clientLoop.meanMs - LOOP_RESOLUTION_MS
+    if (late < 10 && r.catchUpSeconds < 2) continue
+    console.log(
+      `\nNote, ${r.name}: the process that plays the clients fell behind. Its event loop ran ${ms(late)} ms late on average, and it needed ${ms(r.catchUpSeconds)} s after the typing stopped to apply what was left. The delays in this row measure this script, not the relay.`,
+    )
+  }
+
+  const problems: string[] = []
+  for (const r of results) {
+    if (!r.settled) problems.push(`${r.name}: after ${settle} s some clients still lacked ops (${r.delivered} of ${r.expected} deliveries). Nothing shows them lost: try a longer --settle`)
+    else if (!r.sameText) problems.push(`${r.name}: every client holds every op, but the texts differ`)
+    else if (r.delivered !== r.expected) problems.push(`${r.name}: ${r.delivered} of ${r.expected} deliveries were timed`)
+    if (r.relayErrors > 0) problems.push(`${r.name}: the relay reported ${r.relayErrors} errors`)
+  }
+  if (problems.length > 0) {
+    console.error(`\nFAILED:\n${problems.map((p) => `- ${p}`).join('\n')}`)
     process.exit(1)
   }
   process.exit(0)
