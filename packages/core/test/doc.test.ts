@@ -246,3 +246,19 @@ describe('RGA ordering', () => {
     expect(['abcxyz', 'xyzabc']).toContain(a.text())
   })
 })
+
+describe('isVisible', () => {
+  it('is true for a character in the text and false once it is deleted', () => {
+    const d = new Doc('ann')
+    const [a, b] = d.insert(0, 'ab')
+    expect(d.isVisible(a!.id)).toBe(true)
+    d.delete(0, 1)
+    expect(d.isVisible(a!.id)).toBe(false)
+    expect(d.isVisible(b!.id)).toBe(true)
+  })
+
+  it('is false for a character that has not arrived', () => {
+    const d = new Doc('ann')
+    expect(d.isVisible({ agent: 'bob', seq: 0 })).toBe(false)
+  })
+})
