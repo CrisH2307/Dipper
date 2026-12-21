@@ -266,7 +266,6 @@ for document records (6.11), for access (6.5) and for "this op is saved" (NFR5).
 The interview sentence: text is available under partition and strongly eventually consistent, with a CRDT.
 Document records and permissions go through one authority and are strongly consistent.
 
-
 ### 6.2 Cut the op log after a snapshot
 
 **Problem.** The log only grows. The snapshot is only a cache, so nothing below it is ever dropped. On
@@ -705,28 +704,45 @@ risk. Every PR leaves the app working. Start no brief before Cris approves it.
 | Order | Brief | Branch | What a person gets | Size |
 | --- | --- | --- | --- | --- |
 | 1 | B10 | `chore/latency-e2e` | Nothing new. A baseline: how fast a keystroke shows, here and in another tab | Small |
-| 2 | B11 | `feat/undo-core` | Nothing visible yet. Undo and redo exist in the core, tested | Small |
-| 3 | B12 | `feat/undo-keys` | Ctrl+Z and Ctrl+Shift+Z work in both editors | Small |
-| 4 | B2 | `fix/silent-link` | A tab that lost its link notices within 30 s and reconnects | Small |
-| 5 | B1 | `fix/snapshot-retry-wait` | A full disk no longer slows the relay down | Small |
+| 2 | B27 | `chore/load-test` | Nothing new. Numbers for 10, 50 and 100 people in one document | Small |
+| 3 | B11 | `feat/undo-core` | Nothing visible yet. Undo and redo exist in the core, tested | Small |
+| 4 | B12 | `feat/undo-keys` | Ctrl+Z and Ctrl+Shift+Z work in both editors | Small |
+| 5 | B24 | `feat/doc-title` | A document has a title that anyone in it can rename. The link stays the same | Small to medium |
+| 6 | B25 | `feat/doc-list` | A start page: the documents opened on this device, and New document | Small |
+| 7 | B26 | `feat/doc-delete` | The owner can delete a document. It can be restored on the relay | Small |
+| 8 | B2 | `fix/silent-link` | A tab that lost its link notices within 30 s and reconnects | Small |
+| 9 | B1 | `fix/snapshot-retry-wait` | A full disk no longer slows the relay down | Small |
+| 10 | B33 | `docs/code-map` | Nothing visible. A one page code map, and a test that the core imports nothing from the other packages | Small |
 
-End of phase 1: the MVP sentence holds, a person can undo a mistake, and the latency targets have numbers.
+End of phase 1: the MVP sentence holds, a person can undo a mistake, create, find, rename and delete a document,
+and the latency and load targets have numbers.
+
+Held ready, built only if B27 misses NFR23 (section 6.12): B30 `feat/fanout-batch`, B31 `feat/caret-rate`, B32
+`feat/group-sync`. Each is small. B32 is needed anyway before B22, because of the daily limits on Cloudflare's free
+plan (`docs/DEPLOYMENT.md`, 3.4).
 
 ### 8.2 Phase 2: harden storage
 
 | Order | Brief | Branch | What a person gets | Size |
 | --- | --- | --- | --- | --- |
-| 6 | B7 | `chore/bench-tombstones` | Nothing visible. Numbers to decide on tombstone text | Small |
-| 7 | B3 | `chore/relay-flags-from-snapshot` | Nothing visible. The relay can open from a snapshot | Small |
-| 8 | B9 | `feat/snapshot-by-size` | Nothing visible. Snapshots keep pace with the log | Small |
-| 9 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
-| 10 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
+| 1 | B7 | `chore/bench-tombstones` | Nothing visible. Numbers to decide on tombstone text | Small |
+| 2 | B28 | `chore/bench-yardstick` | Nothing visible. Dipper next to Yjs and Loro on one machine: time, memory, file size, bytes per op | Small |
+| 3 | B3 | `chore/relay-flags-from-snapshot` | Nothing visible. The relay can open from a snapshot | Small |
+| 4 | B9 | `feat/snapshot-by-size` | Nothing visible. Snapshots keep pace with the log | Small |
+| 5 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
+| 6 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
+| 7 | B8 | `docs/compact-ops-design`, then `feat/compact-ops` | Nothing visible. Ops and the log shrink toward the sizes B28 measured for the libraries. Design first, code after Cris's yes | Large |
+| 8 | B29 | `feat/welcome-parts` | A very large document opens in parts and the page stays usable while it loads | Medium |
+
+End of phase 2: a document can live for years and reach the size in NFR24, and Dipper's numbers stand next to the
+libraries' numbers from the same machine.
 
 ### 8.2a Phases 3 and 4: online, then phones
 
 Planned in `docs/DEPLOYMENT.md`, section 6, with briefs B13 to B23 and B6 in `docs/BRIEFS.md`. Hosting is free
 only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris's answers of 2026-12-21 are in
-`docs/DEPLOYMENT.md`, section 7. Phase 1 comes first, since B2 and B12 feed the phone work.
+`docs/DEPLOYMENT.md`, section 7. Phase 1 comes first, since B2 and B12 feed the phone work, and B24 and B26 add the
+messages that B6 must guard.
 
 ### 8.3 Future, kept and not scheduled
 
@@ -734,18 +750,26 @@ only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris'
 | --- | --- | --- |
 | Section 6.5, option A | Accounts (FR13) | A project of its own. Comes after signed links |
 | Section 6.2, archive | Version history (FR12) | The archive keeps it possible. Needs its own design |
-| B8 | Compact ops, design only | The largest change. Best after B5 |
-| Section 6.6 | Many relays, more than about 10 people per document | One relay is enough for the MVP target (Cris, 2026-12-14) |
-| Section 6.4, option C | Collect tombstones | Trades a correctness guarantee for memory |
+| Section 6.6 | Many relays | One relay per document is enough for the 100 people target (6.12) |
+| Section 6.4, option C | Collect tombstones | Trades a correctness guarantee for memory, and would break comment anchors (6.15) |
+| Section 6.15 | Comments (FR24), a whiteboard (FR25), coding sessions (FR26) | Each needs a document that holds several objects. B8 reserves the shape and builds none of it |
+| Open question | File sharing | Cris has not said yet whether it means sharing by link (FR9, planned) or attaching files (not planned) |
+| Section 6.13 | No CRDT structure between merges, the eg-walker idea | A large change to the core. Not needed for NFR24. A design note only if Cris asks |
+| Section 6.14 | A second language | Nothing is short of CPU. Three written triggers say when to look again |
+| `docs/DEPLOYMENT.md`, 3.4 | Regular heavy use by 100 people on free hosting | Cloudflare's free plan limits messages per day. A paid plan or Cris's Mac lifts it |
 
 ### 8.4 Dependencies and risks
 
-- B12 needs B11. B5 needs B3, B4 and B9. Nothing else depends on another brief.
+- B12 needs B11. B25 and B26 need B24. B5 needs B3, B4 and B9. B8 needs B5 and B28. B29 needs B8. B30, B31 and B32
+  need B27. Nothing else in phases 1 and 2 depends on another brief.
 - B1 and B9 both change when a snapshot is taken (`takeSnapshot`, `snapshotDue`). Whichever merges second rebases on
   the first and keeps both tests.
-- B2, B4 and B6 each raise the protocol version. Whichever merges later raises it again from what is on `qa`. Undo
-  (B11, B12) does not touch the protocol.
-- Highest risk: B4 (start over) and B5 (the first change that moves stored data). Both have fuzz tests as their guard.
+- B2, B4, B6, B24, B26, B29 and the code part of B8 each raise the protocol version. Whichever merges later raises
+  it again from what is on `qa`. Undo (B11, B12) does not touch the protocol.
+- B6 (phase 3) must guard the messages that B24 and B26 add: a reader may not rename, and only an owner link may
+  delete (6.11).
+- Highest risk: B4 (start over), B5 (the first change that moves stored data) and B8 (the op format, the log and the
+  wire at once). All three have fuzz tests as their guard, and B8 is designed on paper first.
 
 ### 8.5 Requirements and the brief behind each
 
@@ -753,9 +777,12 @@ only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris'
 | --- | --- | --- |
 | FR1 to FR8 | Built (M1 to M6) | None |
 | FR11 undo and redo | B11, B12 | Keeping the undo list across a reload. Future |
+| FR21 title and rename | B24 | A rename while offline. Not planned: the relay decides (6.11) |
+| FR22 document list | B25 | The list is per device until accounts exist (FR13) |
+| FR23 delete | B26 | Removing the files of a deleted document is done by hand |
 | FR10 start over | B4 | None |
 | FR9 | B6, phase 3 (8.2a) | None |
-| FR12, FR13 | Future (8.3) | Not scheduled on purpose |
+| FR12, FR13, FR24 to FR26 | Future (8.3) | Not scheduled on purpose |
 | NFR1, NFR5, NFR8, NFR11 | Met today | None |
 | NFR2, NFR3 latency | B10 | None after B10 |
 | NFR4 no lost edits | Met | A tab killed within milliseconds of a keystroke. Accepted limit |
@@ -764,7 +791,12 @@ only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris'
 | NFR9 access | B6, B14, phase 3 | None |
 | NFR10 heal by itself | B2 (client side), B15 (relay side) | None |
 | NFR12 undo speed | B11 measures it | None |
-| Section 6.7 | B1, B2, B4, B5 | Splitting a large welcome into parts. No brief. Not urgent: 1.92 MB for automerge-paper |
+| NFR23 people per document | B27 measures it. B30, B31, B32 if it misses | Free hosting limits messages per day (`docs/DEPLOYMENT.md`, 3.4) |
+| NFR24 very large documents | B8, B29, with B9 and B5 | The target is checked with a generated document, since no real trace is that large |
+| NFR25 memory of an open tab | B28 sets the target, B8 meets it | None after B8, if the target is met |
+| NFR26 one authority | B24, B26, B6 | None |
+| NFR27 easy to change | B33 | The notes per algorithm are kept up by each brief (`docs/BRIEFS.md`, rules) |
+| Section 6.7 | B1, B2, B4, B5, B29 | None |
 
 ## 9. Decisions and open questions
 
@@ -785,3 +817,20 @@ Second round, 2026-12-14:
 
 Third round, settled: $0 with no card on file (2026-12-14); free hosting, friends anywhere and no store app
 (2026-12-21). See `docs/DEPLOYMENT.md`, section 7.
+
+Fourth round, 2026-12-21, after Cris listed his requirements and the research in `docs/research/bottlenecks.md`:
+
+9. Documents get a title apart from the ID, a list on the device, a rename and a delete by the owner, in phase 1
+   (FR21 to FR23, section 6.11).
+10. People per document: 10 is the MVP promise, measured. 100 is the next target, with a load test at 10, 50 and
+    100 (NFR23, B27). This replaces item 3.
+11. "Massive" means 1,000,000 characters, usable in under 2 s (NFR24). Compact ops (B8) move into phase 2. This
+    replaces item 4.
+12. Consistency is written as strong eventual consistency for text, with the relay as the one authority for
+    document records and access (NFR1, NFR26, section 6.1).
+13. Offline editing stays as built (FR4).
+14. The core stays written from scratch. Libraries appear only in a yardstick benchmark (B28), which needs one line
+    changed in `AGENTS.md` when that brief is approved.
+15. TypeScript only for now. Section 6.14 says when to look again.
+
+Open: what "file sharing" means (section 2).
