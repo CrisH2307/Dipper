@@ -324,16 +324,29 @@ const runCase = async (test: Case, seconds: number, warmup: number, settle: numb
       person.sync.setPresence({ head: caret, anchor: caret })
     }
     // Each client starts at its own point of the interval, so the load is even and not in bursts.
-    const every = (ms: number, run: () => void): void => {
-      timers.push(
-        setTimeout(() => {
-          run()
-          timers.push(setInterval(run, ms))
-        }, rand() * ms),
-      )
+    // `run` gets the number of intervals that have passed since it last ran. A timer that fires late
+    // would otherwise type less than asked, and a busy machine would quietly test a lighter load.
+    let stopped = false
+    const every = (ms: number, run: (times: number) => void): void => {
+      let due = performance.now() + rand() * ms
+      const tick = (): void => {
+        if (stopped) return
+        // A timer can fire a moment early. Then nothing is due yet, and it is set again.
+        const times = Math.floor((performance.now() - due) / ms) + 1
+        if (times > 0) {
+          due += times * ms
+          run(times)
+        }
+        timers.push(setTimeout(tick, Math.max(1, due - performance.now())))
+      }
+      timers.push(setTimeout(tick, due - performance.now()))
     }
     const typing = new Set(typists)
-    for (const person of typists) every(TYPE_EVERY_MS, () => type(person))
+    for (const person of typists) {
+      every(TYPE_EVERY_MS, (times) => {
+        for (let n = 0; n < times; n++) type(person)
+      })
+    }
     for (const person of people) if (!typing.has(person)) every(CARET_EVERY_MS, () => moveCaret(person))
 
     await sleep(warmup * 1000)
@@ -348,6 +361,7 @@ const runCase = async (test: Case, seconds: number, warmup: number, settle: numb
     const relayStats = await relay.stopWindow()
     const framesOut = frames
     const opsFramesOut = opsFrames
+    stopped = true
     for (const timer of timers) clearTimeout(timer)
 
     // Everything sent must arrive everywhere before the texts are compared. A process that fell behind
