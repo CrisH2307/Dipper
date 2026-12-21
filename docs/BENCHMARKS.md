@@ -297,6 +297,44 @@ The editing traces did not change, since nothing records unless asked. Tree stor
 
 What this does not show: the time in a browser, where the editor also redraws. That is measured with the keys (B12). The undo lists were empty apart from the one action. With many large entries in the lists, undo of a delete also makes one pass over every ID they hold.
 
+## Load: 10, 50 and 100 people in one document
+
+Added with brief B27 (2026-12-21). Run with `npm run bench:load`, which takes about 5 minutes. The script starts the real relay in its own process on a temporary data folder, and every client in a second process: a real `Doc`, `SyncClient` and offline queue each, on a real WebSocket over the loopback address. Each case has 10 s of warm up and 60 s measured.
+
+- In the first three cases one tenth of the clients type 5 characters a second at their own caret, spread over the text. Every other client moves its caret once a second. A typing client also sends its caret with every character, as the page does.
+- The last case is the worst case: 100 clients, all typing, all carets put at one place at the start.
+- **Delay** is from the moment a client makes an op to the moment the `Doc` of another client has applied it. One process holds all clients, so it is one clock.
+- **Frames out** counts every message the clients received: ops, carets and acks.
+- **Relay CPU** is `process.cpuUsage()` of the relay process over the 60 s. **Loop delay** is `perf_hooks.monitorEventLoopDelay`, how late the event loop of a process ran, given as mean / 99th percentile / max.
+
+Machine: `Intel(R) Xeon(R) Processor @ 2.30GHz`, 4 cores, a virtual machine, Linux 6.18.44, ext4 on a virtual disk, Node v22.24.0. First of two runs:
+
+| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Relay CPU | Relay loop delay | Client process loop delay | Log bytes | Same text |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 people, 1 typing | 0.9 ms | 1.3 ms | 2.5 ms | 5 | 176 | 435 ms (1% of one core) | 0.1 / 0.7 / 1.2 ms | 0.1 / 0.7 / 2.2 ms | 68,700 | yes |
+| 50 people, 5 typing | 1.0 ms | 1.8 ms | 4.7 ms | 25 | 4,678 | 1,999 ms (3%) | 0.1 / 0.9 / 8.1 ms | 0.1 / 0.9 / 1.2 ms | 485,971 | yes |
+| 100 people, 10 typing | 1.6 ms | 3.0 ms | 13.6 ms | 50 | 18,850 | 5,515 ms (9%) | 0.1 / 1.2 / 18.4 ms | 0.1 / 1.2 / 4.0 ms | 1,045,893 | yes |
+| 100 people, all typing at one place | 245.8 ms | 536.1 ms | 3,088.5 ms | 212 | 41,736 | 11,035 ms (18%) | 1.9 / 58.2 / 171.0 ms | 361.8 / 742.4 / 2,577.9 ms | 30,945,018 | yes |
+
+The second run gave p95 delays of 1.9, 2.5, 3.4 and 631.2 ms, and relay CPU of 1%, 4%, 11% and 18% of one core. Every op reached every other client in every case of both runs (for example 296,802 of 296,802 deliveries with 100 people and 10 typing).
+
+Does NFR23 hold (p95 under 200 ms with 100 present and 10 typing)?
+
+- **10 people, 1 typing:** yes. p95 1.3 and 1.9 ms.
+- **50 people, 5 typing:** yes. p95 1.8 and 2.5 ms.
+- **100 people, 10 typing:** yes, on one machine. p95 3.0 and 3.4 ms, the slowest single delivery 13.6 and 17.9 ms. The relay used about a tenth of one core. So the numbers do not ask for B30, B31 or B32.
+- **100 people, all typing at one place:** not an NFR23 case, and the delay in this row is not the relay's. The process that plays the 100 clients could not keep up: it made 212 and 178 ops a second of the 500 asked for, and its own event loop ran 362 and 560 ms late on average. The relay used 18% of one core in both runs and its own loop was 2 ms late on average. All 100 clients still ended with the same text.
+
+What the worst case did show, in the core and not in the relay: an op gets larger when more people type at the same time. The log grew by 229 bytes per op with 1 person typing, 349 with 10, and about 2,440 to 2,660 with 100. An op lists its causal parents, and that list has one entry for each person who typed since this client last typed. A separate check with fully concurrent typing gave 1, 10 and 100 parents per op and 177, 407 and 2,712 bytes of JSON. In one process that plays 100 clients, every client parses every one of those ops, which is what made that process fall behind. A real tab parses only its own share. This is recorded in `docs/SYSTEM-DESIGN.md`, section 6.10, row 5, and it belongs with compact ops (B8).
+
+What these numbers do not show:
+
+- Relay and clients share one machine and talk over the loopback address. The numbers are a floor for the relay, not a promise over the internet. NFR3 allows 200 ms in total, and a real network takes most of that.
+- No browser. A tab also redraws its editor for every remote change.
+- The disk is a virtual disk in a data center. The relay syncs the log once per message, and a sync can cost more on other disks.
+- Clients only insert single characters, never delete or paste.
+- One document. Many documents on one relay were not measured.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):
