@@ -663,3 +663,101 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 - **Risk:** the agent never runs `wrangler deploy` or logs in to Cris's account. The backup route is the one way to
   read every document, so it must refuse anything but the key, compared in constant time.
 - **Out of scope:** Workers Paid, a custom domain, backups by schedule in the cloud.
+
+## Documents, load and large documents (Cris's requirements, 2026-12-21)
+
+The requirements (FR21 to FR23, NFR23 to NFR27) and the designs are in `docs/SYSTEM-DESIGN.md`, sections 6.10 to
+6.15. The research behind them is `docs/research/bottlenecks.md`. B24 to B26 and B33 join phase 1, B27 runs right
+after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they are needed.
+
+## B24. A title for each document
+
+- **Branch:** `feat/doc-title`
+- **Goal:** FR21. A document has a title in any language, apart from its ID. Anyone who may write can rename it,
+  everyone in the document sees the new title at once, and no link changes.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.11. The ID is what `?doc=` carries today and never changes. The
+  relay keeps one record per document next to the log: `<data>/<doc>.meta.json` with `{format, id, title, createdAt,
+  updatedAt, deletedAt}`, written as a temp file, synced and renamed, like a snapshot. The time comes in as an
+  argument from `main.ts`, so `Relay` itself has no clock. The stores get two methods for the record (read, write)
+  on the `OpLogStore` side, with the memory store keeping it in a map. `welcome` gains `meta: {title}`. A new message
+  `meta` goes both ways: a client sends `{t: 'meta', title}`, the relay checks it (1 to 200 characters after
+  trimming, no line breaks), saves it and sends `meta` to everyone in the room, the sender included. The last rename
+  to reach the relay wins: the relay is the one authority (NFR26), so there is no merge rule. A document with no
+  record shows "Untitled". The page shows the title above the editor as a field that can be edited, sends `meta` on
+  Enter or blur, shows the title in the tab, and disables the field while not live. Protocol version goes up by one.
+- **Files likely touched:** `packages/core/src/protocol.ts`, `packages/server/src/store/types.ts`,
+  `packages/server/src/store/file.ts`, `packages/server/src/store/memory.ts`, `packages/server/src/relay.ts`,
+  `packages/server/src/main.ts`, `packages/client/src/sync.ts`, `packages/client/src/main.ts`,
+  `packages/client/index.html`, tests beside each, `e2e/editor.e2e.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** written first. Store contract: a record saved is read back the same after a reopen, and
+  a torn temp file leaves the old record. Relay: a `meta` from one client reaches the other and the sender; a title
+  of 0 or 201 characters, or with a line break, is refused with `bad-message` and nothing is saved; a client that
+  joins later gets the title in `welcome`; two renames in a row leave the second. e2e: tab A renames, tab B shows
+  the new title, a reload of both still shows it, and the address of neither tab changed.
+- **Done when:** the tests pass with `npm run build`, `npm run typecheck`, `npm test` and `npm run e2e`. A relay
+  started on an old data folder opens every document as "Untitled" with no error.
+- **Depends on:** nothing. Before B25 and B26.
+- **Risk:** the first stored file that is not the log or a snapshot. A crash between the temp file and the rename
+  must leave the old title, which the store test covers. Raises the protocol version (see the rules above).
+- **What could break:** a title is text typed by a person and shown to others. Set it with `textContent`, never as
+  HTML.
+- **Out of scope:** renaming while offline, titles inside the CRDT document, a title in the link.
+
+## B25. A start page with the documents on this device
+
+- **Branch:** `feat/doc-list`
+- **Goal:** FR22. Opening Dipper with no `?doc=` shows the documents opened on this device, newest first, and a New
+  document button.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.11. A new IndexedDB store keeps one row per document: `{id, title,
+  lastOpened, link}`, where `link` is the address the document was opened with, so a signed link still opens it
+  later (B6). The row is written when a document goes live and on every `meta`. With no `?doc=` the page shows the
+  list in place of the editor: title, ID in small print, last opened, and a way to remove a row from the list
+  (that is not a delete). New document makes a random ID of 16 characters from `a` to `z` and `2` to `7` with
+  `crypto.getRandomValues`, in the client and not in the core, and opens `?doc=<id>`. Today a missing `?doc=` opens
+  the document `demo` (`config.ts`). After this brief it opens the start page, and the README and the dev script
+  point at `?doc=demo` where they relied on the default.
+- **Files likely touched:** `packages/client/src/config.ts`, `packages/client/src/indexeddb-storage.ts`, new
+  `packages/client/src/doc-list.ts`, `packages/client/src/main.ts`, `packages/client/index.html`,
+  `packages/client/src/style.css`, new `packages/client/test/doc-list.test.ts`, `e2e/pages.e2e.ts`, `e2e/helpers.ts`,
+  `README.md`, `scripts/dev.mjs`.
+- **Test that proves it:** written first. Unit: opening three documents gives three rows, newest first; opening one
+  again moves it to the top and makes no second row; a `meta` updates the row's title; a new ID passes
+  `isValidDocName` and 1,000 new IDs are all different. e2e: the start page lists a document opened before with its
+  title, a click opens it, New document opens an empty document whose ID is not `demo`.
+- **Done when:** the tests pass, every existing e2e test still passes (those that relied on the default name now
+  pass `?doc=`), and the start page works with the relay stopped, since the list is local.
+- **Depends on:** B24, for the titles.
+- **Risk:** a signed link kept in IndexedDB is a secret at rest on the device. It is already in the browser history
+  (B6, Risk). Say so in `docs/DESIGN.md`. Removing a row removes the stored link.
+- **Out of scope:** a list from the relay, search, folders, a list per person (needs accounts, FR13).
+
+## B26. Delete a document
+
+- **Branch:** `feat/doc-delete`
+- **Goal:** FR23. The owner deletes a document. Nobody can open it after that. Nothing is removed from disk, so a
+  mistake can be undone on the relay's machine.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.11. A new message `{t: 'delete'}` from a client. The relay sets
+  `deletedAt` in the record (B24), sends every session in the room the error `gone`, closes them and unloads the
+  room. Every later `hello` for that ID gets `gone`. A new script `scripts/restore-doc.mjs <id>` clears `deletedAt`
+  in the data folder and prints what it did; it refuses to run on an ID with no record. With no key set the relay
+  listens only on `127.0.0.1`, so whoever can send `delete` is Cris. The page puts Delete on the start page row and
+  in the document, behind a confirm that names the title. A tab that gets `gone` stops retrying, says the document
+  was deleted, and keeps its unsent ops in the queue. Protocol version goes up by one (a new message and a new error
+  code).
+- **Files likely touched:** `packages/core/src/protocol.ts`, `packages/server/src/relay.ts`,
+  `packages/server/src/store/file.ts`, `packages/server/src/store/memory.ts`, new `scripts/restore-doc.mjs`,
+  `packages/client/src/sync.ts`, `packages/client/src/status.ts`, `packages/client/src/doc-list.ts`,
+  `packages/client/src/main.ts`, tests beside each, `e2e/pages.e2e.ts`, `README.md`.
+- **Test that proves it:** written first. Relay: after `delete`, both sessions get `gone` and are closed, a new
+  `hello` gets `gone`, the log, snapshot and record files are still on disk, and `ops` sent after the delete are not
+  logged. After the restore script, a `hello` gets a `welcome` with the same text and title. Client: on `gone` the
+  sync client does not schedule a retry and the queue still holds the unsent ops. e2e: tab A deletes, tab B shows
+  the deleted notice, the start page of tab A no longer lists the document.
+- **Done when:** the tests pass, and the README says how to delete and how to restore.
+- **Depends on:** B24. B6 (phase 3) guards the two new messages: with a key set, only a link with the role `owner`
+  may send `delete`, and a reader may send neither `delete` nor `meta`.
+- **Risk:** a delete is the one message that takes a document away from everyone. It must be refused from a reader
+  once B6 exists; until then the relay is local only. The confirm must name the title, so a person does not delete
+  the wrong row.
+- **Out of scope:** removing files, a trash view, restoring from the page, delete on the Cloudflare relay (B22 adds
+  the same message there).
