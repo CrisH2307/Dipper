@@ -378,3 +378,23 @@ Not proven, not done:
 - A text with several hundred thousand emoji, edited near its start, was not measured. Each edit shifts every pair after it.
 - No browser number. The large paste test in CI has no emoji in its text.
 - The textarea editor still reads its text from the start for every remote op. It is the fallback editor and was left alone.
+
+## Undo and redo in the core (2026-12-21)
+
+Brief B11, the first of phase 1. The logic for FR11 with no keys yet: nothing changes for a person until B12.
+
+- `packages/core/src/undo.ts`: `UndoManager` wraps one `Doc`. `record(ops, removed)` takes one local action, `undo()` and `redo()` make new ops by ID and return them. At most 500 actions are kept.
+- `Doc.isVisible(id)` is new. `SimNetwork.send` is public now, so a test can queue ops it made itself.
+- Found while testing: a character that undo brings back has a new ID, and older entries of the list still named the old one. The list now replaces the old ID when the character comes back (`docs/DESIGN.md`, "Undo").
+- `npm run bench:undo` is new.
+
+Numbers (`docs/BENCHMARKS.md`, "Undo and redo"): undo of a 10,000 character paste took 10.2 to 10.8 ms in three runs, under the 16 ms of NFR12. The editing traces did not change.
+
+Checked: `npm run build` and `npm run typecheck` pass. `npm test`: 40 files, 567 tests pass, 26 of them new. `npm run fuzz`: 10,000 seeds pass for both orderings. `npm run bench` ran to the end.
+
+Not proven, not done:
+
+- No editor calls it. The keys, the grouping of typed characters and the time in a browser are B12.
+- With other replicas editing, where text comes back is a choice, not a proof: after the nearest visible character to its left. The tests check that replicas converge and that undo only touches its own characters, not that the place is the one a person expects in every case.
+- Undo of a cut of 10,000 characters took 12.3 to 12.9 ms, close to one frame on this machine. At 50,000 characters undo is over a frame, as the plain paste is.
+- Also in this PR, docs only: Cris's answer on what "file sharing" means is in `docs/SYSTEM-DESIGN.md`, sections 2, 8.3 and 9.

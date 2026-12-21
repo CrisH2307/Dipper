@@ -378,6 +378,48 @@ Building is synchronous, so it blocks the relay's event loop for that long: 33 m
 - Caret drawing is tested at the state level in Node. How it looks in a browser has not been checked.
 - Presence has no names, only the first six characters of the replica ID.
 
+## Undo
+
+Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md`, section 6.8. This section says how `packages/core/src/undo.ts` does it. No editor uses it yet. The keys come with brief B12.
+
+**The interface.** `UndoManager` wraps one `Doc`. The caller gives it each local action with `record(ops, removed)`: the ops that `Doc.insert` and `Doc.delete` returned, and for deleted text one `{ anchor, text }` per run, read before the delete (`Doc.anchorAt(pos)` and the text itself). `undo()` and `redo()` change the `Doc` and return the new ops, which the caller sends like any local edit. One `record` call is one step, so a replace (a delete and an insert) is undone by one key press.
+
+**Why the caller passes the deleted text.** A delete op names an ID, not a character. The manager could read the character from the tombstone, but then undo would break on the day tombstones stop keeping their text (`docs/SYSTEM-DESIGN.md`, section 6.4, option B). The editor has the text at hand when it deletes.
+
+**The two rules.** Undo of an insert deletes each of its characters that is still visible, found by ID. Characters that sit next to each other go in one `Doc.delete` call. Undo of a delete inserts the same text again at `Doc.posOfAnchor(anchor)`: right after the anchor character, or where the anchor was if it is deleted now. What an undo did is filed in the redo list in the same form, so redo is the same two rules run on that entry.
+
+**A character that comes back is a new character.** Undo of a delete cannot make the old item visible again, since a delete is final in this CRDT. It inserts a new item with a new ID. Two things in the lists can still name the old ID, and both were found by the property test on one replica:
+
+- An older insert step lists it. Type "abc", delete "b", undo the delete, undo the typing. The second undo must also remove the new "b".
+- A deleted run is anchored on it. From "apqs" delete "q", then delete "ps", then undo both. The "q" must come back behind the new "p", not behind the new "s".
+
+| Option | For | Against |
+| --- | --- | --- |
+| Leave the old IDs | Nothing to build | Both cases above end with the wrong text |
+| Keep a table from old ID to new ID and look every ID up | No pass over the lists | The table grows for the whole session and is never emptied |
+| Replace the old ID in the lists when the character comes back (chosen) | The lists always hold live IDs. No extra state | One pass over every ID in both lists for each undo of a delete |
+
+**What it guarantees.**
+
+- Every op from `undo()` and `redo()` is made by `Doc.insert` or `Doc.delete`, so it carries this replica's next seq and the relay takes it as an ordinary op.
+- A delete made by undo or redo targets a character of this replica that is visible. It never removes what another agent inserted.
+- `record` refuses the ops of another agent, so a remote edit can never be in the list.
+- On one replica with no remote edits, n undos walk back through the exact n earlier texts and n redos walk forward again.
+- With remote edits there is no earlier text to return to. Text comes back after the nearest visible character to the left of where it was.
+- A new `record` clears the redo list. Undo and redo do not.
+- An action whose text is already gone still counts as one step and returns no ops.
+
+**Cost.** Undo makes one op per character, so it takes about as long as the edit it takes back (`docs/BENCHMARKS.md`, "Undo and redo"). An entry holds one ID and one character per inserted character, and for a delete its text, its IDs and one anchor per run. Each list keeps at most 500 entries (`UNDO_LIMIT`) and drops the oldest. The cap counts actions, not characters: one very large paste is still one entry.
+
+**Tests.** `packages/core/test/undo.test.ts`, 24 tests. The eight cases of brief B11, the two cases above, a walk back and forward through every state on 200 seeds on one replica, and 300 seeds of a random network with two to four replicas where undo and redo are steps like any edit. That last test checks that all replicas converge, that each undo op has the next seq of its agent, and that each delete made by undo targets a visible character of its own agent.
+
+**Limits.**
+
+- No grouping. Each `record` is one step, so typing "hello" key by key is five steps until B12 groups typed runs.
+- The lists live in memory. A reload clears them.
+- The manager is tied to one `Doc`. A client that starts over on a new `Doc` (B4) needs a new manager and loses its list.
+- Undo of a very large action is slow in step with its size: about 60 ms for 50,000 characters on the test machine. Compact ops (B8) are the fix, not anything in undo.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

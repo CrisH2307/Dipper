@@ -72,8 +72,9 @@ Future, kept as requirements, not scheduled:
 | FR25 | A whiteboard: draw boxes and write in them, to brainstorm together. | Section 6.15 |
 | FR26 | A coding session: several files, edited together. | Section 6.15 |
 
-Open question for Cris: "file sharing" in his list of 2026-12-21. Sharing a document by link is FR9 and FR15.
-Attaching files inside a document is not planned anywhere. It gets a requirement when he says which one he means.
+"File sharing" in his list of 2026-12-21: Cris answered the same day that it means giving other people access to a
+document and editing it together, not attaching files. Editing together is built (FR3). Access by link is FR9 (B6)
+and FR15. Attaching files inside a document is not asked for and not planned.
 
 Offline editing was in the same list as a future item. It is already built (FR4), and it stays: with a CRDT it is
 the same code path as a slow network (Cris, 2026-12-21).
@@ -97,7 +98,7 @@ the same code path as a slow network (Cris, 2026-12-21).
 | NFR9 | Nobody without a link can read or write a document. | Every `hello` carries a valid token | Future. For the MVP the relay binds `127.0.0.1`, so it is safe on one machine and needs no auth |
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed (B2) |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
-| NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Not built (B11, B12) |
+| NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Core built (B11): undo of a 10,000 character paste is under 16 ms in Node (`docs/BENCHMARKS.md`, "Undo and redo"). The keys and the time in a browser come with B12 |
 | NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Not measured. The relay benchmark has one sender and the browser test two tabs. B27 measures 10, 50 and 100 (section 6.12) |
 | NFR24 | A very large document opens fast. | 1,000,000 characters with a history of about 5,000,000 ops: usable in under 2 s | Not met by design: the join message is one frame of about 18 bytes per character. B8, then B29 (section 6.13) |
 | NFR25 | A tab that stays open does not grow without limit. | Memory target set after B28, from the yardstick | Not met: one object per op, about 300 bytes each (`docs/BENCHMARKS.md`). B8 |
@@ -464,6 +465,8 @@ edit in the wrong place. That is why both editors cancel undo today (`docs/DESIG
 - Undo is local by design: the ops it makes are normal ops, so the relay, the protocol and the other tabs need no
   change.
 - A reload clears the list, as in most web editors. Keeping it across a reload is future work.
+- A character that undo brings back is a new item with a new ID, since a delete is final. The list replaces the old
+  ID with the new one wherever it still names it (`docs/DESIGN.md`, "Undo").
 
 Options considered: (A) the editor's own history, rejected above; (B) undo as new ops by ID (chosen); (C) a selective
 undo in the CRDT that hides an op from every replica, which changes the merge rules and the log format, far too big
@@ -753,7 +756,7 @@ messages that B6 must guard.
 | Section 6.6 | Many relays | One relay per document is enough for the 100 people target (6.12) |
 | Section 6.4, option C | Collect tombstones | Trades a correctness guarantee for memory, and would break comment anchors (6.15) |
 | Section 6.15 | Comments (FR24), a whiteboard (FR25), coding sessions (FR26) | Each needs a document that holds several objects. B8 reserves the shape and builds none of it |
-| Open question | File sharing | Cris has not said yet whether it means sharing by link (FR9, planned) or attaching files (not planned) |
+| B6, section 6.5 | File sharing | Cris's answer of 2026-12-21: it means giving people access to a document. That is the signed link of FR9, in phase 3 |
 | Section 6.13 | No CRDT structure between merges, the eg-walker idea | A large change to the core. Not needed for NFR24. A design note only if Cris asks |
 | Section 6.14 | A second language | Nothing is short of CPU. Three written triggers say when to look again |
 | `docs/DEPLOYMENT.md`, 3.4 | Regular heavy use by 100 people on free hosting | Cloudflare's free plan limits messages per day. A paid plan or Cris's Mac lifts it |
@@ -833,4 +836,5 @@ Fourth round, 2026-12-21, after Cris listed his requirements and the research in
     changed in `AGENTS.md` when that brief is approved.
 15. TypeScript only for now. Section 6.14 says when to look again.
 
-Open: what "file sharing" means (section 2).
+16. "File sharing" means giving other people access to a document and editing it together, not attaching files.
+    It is covered by FR3 (built) and FR9 (B6). Nothing new to build for it.
