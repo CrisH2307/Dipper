@@ -421,8 +421,8 @@ Build this only when one relay is not enough (section 3.3 says that is far away)
 4. **Hot documents.** One relay per document caps a document at what one relay can fan out. If a document ever has
    thousands of readers, readers move to a pub/sub tier and only writers talk to the owner.
 
-What this does not need: an API gateway, a document metadata database, Cassandra or a CDN. They answer traffic and
-features Dipper does not have.
+What this does not need: an API gateway, a document metadata database (6.11 uses one small file per document),
+Cassandra or a CDN. They answer traffic and features Dipper does not have.
 
 ### 6.7 Failure cases
 
@@ -528,6 +528,44 @@ Speed is not on the list. The core applies an op in about 1.4 microseconds, and 
 a second. That is also why the core stays from scratch (Cris, 2026-12-21): a library would shrink rows 1 and 2 and
 fix none of the limits around the merge (fan out, presence, disk, the join message).
 
+### 6.11 Document records: ID, title, list and delete
+
+**Problem.** A document is known only by its name in `?doc=`. The name is also the file name on disk and the room
+name, so it cannot hold spaces or most languages, and renaming it would break every link. There is no list of
+documents and no delete (FR21 to FR23).
+
+**Options.**
+
+| Option | For | Against |
+| --- | --- | --- |
+| A. The name stays the ID and the title (today) | Nothing to build | No real titles. A rename breaks links and moves files |
+| B. A stable ID plus a small record on the relay. The relay decides (chosen) | Rename is free. One authority, so no merge rule and no clock in the core (NFR26) | The first metadata in Dipper. A rename needs a connection |
+| C. The title lives inside the CRDT document as a second object | A rename works offline | Needs a document that holds several objects (6.15), which is not built |
+
+**Choice: B.** A title changes rarely and needs one answer, which is the case for a single authority (6.1).
+
+- **ID.** What `?doc=` carries today, under the same rule (`isValidDocName`). It never changes. New document makes a
+  random ID in the page: 16 characters from `crypto.getRandomValues`. The core is not involved, so it stays free
+  of randomness (NFR11). Names typed by hand keep working as IDs.
+- **Record.** One file per document, `<data>/<doc>.meta.json`: `{format, id, title, createdAt, updatedAt,
+  deletedAt}`. Written as a temp file, synced, renamed. The server passes the time in as an argument, as it does
+  for everything else. A document with no record yet has the title "Untitled".
+- **Title.** 1 to 200 characters after trimming, no line breaks, any language.
+- **Protocol.** `welcome` carries `meta: {title}`. A new message `meta` goes both ways: a client sends
+  `{t: 'meta', title}`, the relay saves it and sends `meta` to everyone in the room, the sender included. The last
+  rename to reach the relay wins. With signed links (B6), a reader may not rename.
+- **List.** The relay cannot answer "which documents exist": a link is the only proof of access, and a list would
+  give away IDs (FR9). So the list is "documents opened on this device", kept in the browser: `{id, title,
+  lastOpened, link}`, updated on every open and every `meta`. The page with no `?doc=` shows it, newest first, with
+  New document. A list per person comes with accounts (FR13).
+- **Delete.** A new message `delete`. The relay sets `deletedAt`, sends everyone in the room the error `gone`,
+  closes the room, and answers every later `hello` for that ID with `gone`. The files stay on disk, so a mistake
+  can be undone: `scripts/restore-doc.mjs <id>` clears `deletedAt` on the relay's machine. Removing the files is
+  done by hand. On one machine with no key, anyone who can reach the relay may delete, which is only Cris. With
+  signed links, only a link with the role `owner` may delete (B6 gains that role).
+- **A tab that was offline** and comes back to a deleted document gets `gone`. The page says so and keeps its
+  unsent edits in the queue, so a restore does not lose them.
+
 ## 7. Comparison with the Google Docs design Cris shared
 
 The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper differs and why:
@@ -540,7 +578,7 @@ The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper 
 | Object storage and CDN for the full document | Snapshot file next to the log | Same idea on one machine. Object storage in the many relays plan (6.6) |
 | Compaction worker through a queue when the room empties | Snapshot on last leave, plus a growth rule while ops arrive, in process | One process needs no queue. The log cut is the missing half (6.2) |
 | Consistent hashing on document ID | One relay, plan only | Needed for correctness in OT, only for efficiency here (6.1) |
-| API gateway, document service | None | One service with one job. No metadata to serve yet |
+| API gateway, document service | None. One small record per document, kept by the relay (6.11) | One service with one job. A title and a delete flag do not need a service |
 | Not in their design | Offline queue, presence anchored to characters, causal buffer, convergence fuzzer | These are the parts that show the CRDT works |
 
 ## 8. Build plan
