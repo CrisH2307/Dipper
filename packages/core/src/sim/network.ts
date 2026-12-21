@@ -116,7 +116,8 @@ export class SimNetwork {
     return a !== b && a >= 0 && b >= 0 && a < this.size && b < this.size
   }
 
-  private send(from: number, ops: readonly Op[]): void {
+  /** Queue ops made on replica `from` to every replica it has a link to. `step` does this for the edits it makes. */
+  send(from: number, ops: readonly Op[]): void {
     for (let to = 0; to < this.size; to++) {
       if (to === from || !this.up[from]![to]) continue
       this.queues[from]![to]!.push(...ops)
