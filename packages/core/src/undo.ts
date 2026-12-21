@@ -98,6 +98,7 @@ export class UndoManager {
     for (const op of ops) {
       if (op.id.agent !== this.doc.agent) throw new Error(`only local ops can be recorded, and ${idKey(op.id)} is not`)
       if (op.kind === 'ins') {
+        if (left > 0) throw new RangeError('the removed text does not match the delete ops')
         if (inserted === null) {
           inserted = { ids: [], chars: [] }
           entry.push({ kind: 'ins', ...inserted })

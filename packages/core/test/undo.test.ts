@@ -226,6 +226,16 @@ describe('what can be recorded', () => {
     expect(undo.canUndo).toBe(false)
   })
 
+  it('refuses a removed run with an insert in the middle of its deletes', () => {
+    const doc = new Doc('ann')
+    const undo = new UndoManager(doc)
+    doc.insert(0, 'abc')
+    const removed = [{ anchor: doc.anchorAt(0), text: 'ab' }]
+    const ops = [...doc.delete(0, 1), ...doc.insert(0, 'x'), ...doc.delete(1, 1)]
+    expect(() => undo.record(ops, removed)).toThrow(RangeError)
+    expect(undo.canUndo).toBe(false)
+  })
+
   it('ignores an action with no ops', () => {
     const doc = new Doc('ann')
     const undo = new UndoManager(doc)
