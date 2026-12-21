@@ -239,6 +239,34 @@ The interview point: in the OT design, consistent hashing on the document ID is 
 exactly one server must order every edit. In Dipper it is only for efficiency. Two relays that both accept edits for
 one document still converge once they exchange ops, because the merge does not depend on order.
 
+**Which consistency, in plain words.** Cris asked on 2026-12-21 for availability and strong consistency. The CAP
+theorem says a system cannot have strong consistency, availability and tolerance of a broken network all at once
+([Shapiro et al.][crdt-paper]). A person typing with no signal is a broken network. Dipper lets that person keep
+typing, so the text cannot be strongly consistent in the strict sense. No algorithm gets around this.
+
+What the CRDT gives is strong eventual consistency (NFR1). The same paper defines it: replicas "that have delivered
+the same updates have equivalent state". In practice:
+
+- Screens that have received the same edits show the same text, with no round of agreement.
+- No accepted edit is lost or overwritten, and nobody sees a "pick a version" dialog.
+- Typing never waits for the network.
+
+What it does not give: two screens can differ for as long as the network delay, or until an offline person
+reconnects. The order of two pieces typed at the same spot follows a fixed rule and not the wall clock. A rule
+about the whole document, such as a size limit or a unique title, cannot be enforced by the merge.
+
+This meets the goal behind the request, which was no conflicts and no lost edits. Google Docs gives its editors
+the same kind of promise, with one server choosing the order: each editor applies its own change at once and
+transforms the incoming ones, and once all changes have arrived "everyone will be looking at the same version"
+([Google, 2010][gdocs-ot]).
+
+Dipper is strongly consistent where one answer is needed and writes are rare. The relay is the single authority
+for document records (6.11), for access (6.5) and for "this op is saved" (NFR5). That is NFR26.
+
+The interview sentence: text is available under partition and strongly eventually consistent, with a CRDT.
+Document records and permissions go through one authority and are strongly consistent.
+
+
 ### 6.2 Cut the op log after a snapshot
 
 **Problem.** The log only grows. The snapshot is only a cache, so nothing below it is ever dropped. On
@@ -463,6 +491,12 @@ this is only to test the plan's choices. "Not confirmed" marks a claim no primar
 [yjs-doc]: https://docs.yjs.dev/api/y.doc
 [am-format]: https://automerge.org/automerge-binary-format-spec/
 [egwalker]: https://arxiv.org/abs/2409.14252
+[fugue]: https://arxiv.org/abs/2305.00583
+[move-list]: https://www.cl.cam.ac.uk/research/dtg/www/files/publications/public/mk428/list-move-papoc20.pdf
+[peritext]: https://inkandswitch.com/peritext/
+[crdt-paper]: https://www.cs.tufts.edu/~nr/cs257/archive/marc-shapiro/CRDTs_SSS-2011.pdf
+[gdocs-ot]: https://drive.googleblog.com/2010/09/whats-different-about-new-google-docs_22.html
+[gdocs-limit]: https://support.google.com/a/users/answer/9305685?hl=en
 
 No brief was weaker than these on log cut and start over. Undo had two gaps, a grouping window and a size cap, both
 now in B11 and B12.
