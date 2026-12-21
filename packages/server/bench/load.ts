@@ -1,0 +1,441 @@
+/**
+ * Load test: how long an edit takes to reach the others, and what the relay
+ * spends, with 10, 50 and 100 people in one document (NFR23).
+ *
+ * Two processes on one machine. This one holds every client: a real `Doc`,
+ * `SyncClient` and offline queue each, on the platform WebSocket. It starts a
+ * second process that runs the real relay (`startServer`) on a temporary data
+ * folder, unchanged, and only adds what cannot be read from outside: its CPU
+ * time and its event loop delay.
+ *
+ * Cases:
+ *   10, 50, 100   one tenth of the clients type 5 characters a second at their own caret,
+ *                 spread over the text. Every client moves its caret once a second.
+ *   worst         100 clients, all typing, all carets put at one place at the start.
+ *
+ * A typing client also sends its caret with every character, as the page does.
+ *
+ * Both clocks are one clock: the sender notes when it made an op, each other
+ * client notes when its `Doc` applied it. The script exits 0 only if every
+ * client of every case ends with the same text, so it is also a convergence
+ * test under load. It asserts no delay limit, since that depends on the machine.
+ *
+ *   node packages/server/bench/load.ts [--cases 10,50,100,worst] [--seconds 60] [--warmup 10]
+ */
+import { fork } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import os, { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
+import type { IntervalHistogram } from 'node:perf_hooks'
+import { parseArgs } from 'node:util'
+import { Doc, mulberry32, randInt } from '@dipper/core'
+import type { Id } from '@dipper/core'
+import { MemoryQueueStorage, OfflineQueue } from '../../client/src/offline-queue.ts'
+import { SyncClient, platformSocket } from '../../client/src/sync.ts'
+import type { SocketFactory } from '../../client/src/sync.ts'
+import { startServer } from '../src/server.ts'
+
+const DOC = 'load'
+const TYPE_EVERY_MS = 200
+const CARET_EVERY_MS = 1000
+const SEED_TEXT = 2000
+/** The timer the event loop delay is measured with. The histogram holds the delay on top of it. */
+const LOOP_RESOLUTION_MS = 10
+
+// ----- the relay process -----
+
+interface LoopStats {
+  readonly meanMs: number
+  readonly p99Ms: number
+  readonly maxMs: number
+}
+
+type ToRelay = { readonly t: 'start' } | { readonly t: 'stop' } | { readonly t: 'close' }
+type FromRelay =
+  | { readonly t: 'ready'; readonly port: number }
+  | { readonly t: 'stats'; readonly cpuMs: number; readonly loop: LoopStats }
+  | { readonly t: 'error'; readonly message: string }
+
+const loopStats = (histogram: IntervalHistogram): LoopStats => ({
+  meanMs: histogram.mean / 1e6,
+  p99Ms: histogram.percentile(99) / 1e6,
+  maxMs: histogram.max / 1e6,
+})
+
+/** Runs in the child: the real relay, plus answers to `start` and `stop` with what it spent in between. */
+const runRelay = async (dataDir: string): Promise<void> => {
+  const send = (message: FromRelay): void => void process.send!(message)
+  const server = await startServer({ port: 0, dataDir, onError: (error) => send({ t: 'error', message: String(error) }) })
+  const loop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
+  loop.enable()
+  let cpu = process.cpuUsage()
+  process.on('message', (message: ToRelay) => {
+    if (message.t === 'start') {
+      loop.reset()
+      cpu = process.cpuUsage()
+    } else if (message.t === 'stop') {
+      const used = process.cpuUsage(cpu)
+      send({ t: 'stats', cpuMs: (used.user + used.system) / 1000, loop: loopStats(loop) })
+    } else {
+      void server.close().then(() => process.exit(0))
+    }
+  })
+  send({ t: 'ready', port: server.port })
+}
+
+/** The parent's handle on the relay process. */
+class RelayProcess {
+  private readonly child: ChildProcess
+  private waiting: ((message: FromRelay) => void) | null = null
+  readonly errors: string[] = []
+  port = 0
+
+  private constructor(child: ChildProcess) {
+    this.child = child
+    child.on('message', (message: FromRelay) => {
+      if (message.t === 'error') {
+        this.errors.push(message.message)
+        return
+      }
+      const waiting = this.waiting
+      this.waiting = null
+      waiting?.(message)
+    })
+  }
+
+  static async start(dataDir: string): Promise<RelayProcess> {
+    const relay = new RelayProcess(fork(import.meta.filename, ['--relay', dataDir]))
+    const ready = await relay.next()
+    if (ready.t !== 'ready') throw new Error('the relay process did not start')
+    relay.port = ready.port
+    return relay
+  }
+
+  private next(): Promise<FromRelay> {
+    return new Promise((resolve, reject) => {
+      this.waiting = resolve
+      this.child.once('exit', (code) => reject(new Error(`the relay process ended with code ${code}`)))
+    })
+  }
+
+  startWindow(): void {
+    this.child.send({ t: 'start' } satisfies ToRelay)
+  }
+
+  async stopWindow(): Promise<{ cpuMs: number; loop: LoopStats }> {
+    const answer = this.next()
+    this.child.send({ t: 'stop' } satisfies ToRelay)
+    const stats = await answer
+    if (stats.t !== 'stats') throw new Error('the relay process sent no stats')
+    return stats
+  }
+
+  close(): Promise<void> {
+    return new Promise((resolve) => {
+      this.child.removeAllListeners('exit')
+      this.child.once('exit', () => resolve())
+      this.child.send({ t: 'close' } satisfies ToRelay)
+    })
+  }
+}
+
+// ----- measuring -----
+
+/** Delays in steps of 0.1 ms up to 60 s. A case can make millions of samples, so they are counted, not kept. */
+class Delays {
+  private readonly buckets = new Uint32Array(600_001)
+  count = 0
+  max = 0
+
+  add(ms: number): void {
+    this.buckets[Math.min(this.buckets.length - 1, Math.max(0, Math.round(ms * 10)))]!++
+    this.count++
+    if (ms > this.max) this.max = ms
+  }
+
+  percentile(p: number): number {
+    if (this.count === 0) return Number.NaN
+    const rank = Math.ceil((p / 100) * this.count)
+    let seen = 0
+    for (let i = 0; i < this.buckets.length; i++) {
+      seen += this.buckets[i]!
+      if (seen >= rank) return i / 10
+    }
+    return this.max
+  }
+}
+
+const folderBytes = (dir: string): number => {
+  let bytes = 0
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    bytes += entry.isDirectory() ? folderBytes(path) : statSync(path).size
+  }
+  return bytes
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+const waitFor = async (what: string, ok: () => boolean, limitMs = 60_000): Promise<void> => {
+  const deadline = performance.now() + limitMs
+  while (!ok()) {
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await sleep(10)
+  }
+}
+
+// ----- one case -----
+
+interface Case {
+  readonly name: string
+  readonly clients: number
+  readonly typists: number
+  /** True: every typist starts at the same place. False: typists start spread over the text. */
+  readonly onePlace: boolean
+}
+
+interface Result {
+  readonly name: string
+  readonly clients: number
+  readonly typists: number
+  readonly opsIn: number
+  readonly delivered: number
+  readonly expected: number
+  readonly p50: number
+  readonly p95: number
+  readonly max: number
+  readonly framesOut: number
+  readonly opsFramesOut: number
+  readonly relayCpuMs: number
+  readonly relayLoop: LoopStats
+  readonly clientLoop: LoopStats
+  readonly logBytes: number
+  readonly sameText: boolean
+  readonly length: number
+  readonly relayErrors: number
+}
+
+interface Person {
+  readonly doc: Doc
+  readonly sync: SyncClient
+  readonly queue: OfflineQueue
+  /** The caret, as the ID of the character to its left. */
+  caret: Id | null
+}
+
+const runCase = async (test: Case, seconds: number, warmup: number): Promise<Result> => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dipper-load-'))
+  const relay = await RelayProcess.start(dataDir)
+  const rand = mulberry32(test.clients * 31 + test.typists)
+  const timers: Array<ReturnType<typeof setTimeout>> = []
+  const people: Person[] = []
+  const delays = new Delays()
+  // Send time of each op made in the measured window, by typist and then by seq.
+  const sentAt = new Map<string, number[]>()
+  let measuring = false
+  let frames = 0
+  let opsFrames = 0
+  let opsIn = 0
+
+  const counted: SocketFactory = (url, handlers) =>
+    platformSocket(url, {
+      ...handlers,
+      message: (data) => {
+        if (measuring) {
+          frames++
+          // The tag is near the start of a frame, so this reads a few dozen characters.
+          if (data.startsWith('"t":"ops"', data.indexOf('"t":'))) opsFrames++
+        }
+        handlers.message(data)
+      },
+    })
+
+  const addClient = async (index: number): Promise<Person> => {
+    const doc = new Doc(`c${String(index).padStart(3, '0')}`)
+    const queue = new OfflineQueue(new MemoryQueueStorage())
+    await queue.restore(doc)
+    const sync = new SyncClient({
+      url: `ws://127.0.0.1:${relay.port}`,
+      docName: DOC,
+      doc,
+      createSocket: counted,
+      onAcked: (version) => queue.acked(version),
+    })
+    doc.onChange((change) => {
+      if (change.kind !== 'ins' || change.local) return
+      const at = sentAt.get(change.op.id.agent)?.[change.op.id.seq]
+      if (at !== undefined) delays.add(performance.now() - at)
+    })
+    sync.start()
+    const person: Person = { doc, sync, queue, caret: null }
+    people.push(person)
+    return person
+  }
+
+  try {
+    // The first client writes the text everyone starts from.
+    const first = await addClient(0)
+    await waitFor('the first client to be live', () => first.sync.status === 'live')
+    first.doc.insert(0, `${'the quick brown fox jumps over the lazy dog '.repeat(Math.ceil(SEED_TEXT / 44)).slice(0, SEED_TEXT - 1)}\n`)
+    await waitFor('the relay to hold the starting text', () => first.sync.pending === 0)
+    for (let i = 1; i < test.clients; i++) await addClient(i)
+    await waitFor('every client to be live with the starting text', () => people.every((p) => p.sync.status === 'live' && p.doc.length === SEED_TEXT))
+
+    // Typists are spread over the client list. Their carets are spread over the text, or all in the middle.
+    const typists = people.filter((_, i) => i % Math.round(test.clients / test.typists) === 0).slice(0, test.typists)
+    typists.forEach((person, i) => {
+      const pos = test.onePlace ? SEED_TEXT / 2 : Math.floor(((i + 1) * SEED_TEXT) / (typists.length + 1))
+      person.caret = person.doc.anchorAt(pos)
+      sentAt.set(person.doc.agent, [])
+    })
+
+    const type = (person: Person): void => {
+      const { doc } = person
+      const pos = doc.posOfAnchor(person.caret) ?? doc.length
+      const now = performance.now()
+      const [op] = doc.insert(pos, String.fromCharCode(97 + randInt(rand, 26)))
+      person.caret = op!.id
+      person.sync.setPresence({ head: person.caret, anchor: person.caret })
+      if (!measuring) return
+      sentAt.get(doc.agent)![op!.id.seq] = now
+      opsIn++
+    }
+    const moveCaret = (person: Person): void => {
+      const caret = person.doc.anchorAt(randInt(rand, person.doc.length + 1))
+      person.sync.setPresence({ head: caret, anchor: caret })
+    }
+    // Each client starts at its own point of the interval, so the load is even and not in bursts.
+    const every = (ms: number, run: () => void): void => {
+      timers.push(
+        setTimeout(() => {
+          run()
+          timers.push(setInterval(run, ms))
+        }, rand() * ms),
+      )
+    }
+    const typing = new Set(typists)
+    for (const person of typists) every(TYPE_EVERY_MS, () => type(person))
+    for (const person of people) if (!typing.has(person)) every(CARET_EVERY_MS, () => moveCaret(person))
+
+    await sleep(warmup * 1000)
+    const clientLoop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
+    const bytesBefore = folderBytes(dataDir)
+    relay.startWindow()
+    clientLoop.enable()
+    measuring = true
+    await sleep(seconds * 1000)
+    measuring = false
+    clientLoop.disable()
+    const relayStats = await relay.stopWindow()
+    const framesOut = frames
+    const opsFramesOut = opsFrames
+    for (const timer of timers) clearTimeout(timer)
+
+    // Everything sent must arrive everywhere before the texts are compared.
+    const total = (doc: Doc): number => Object.values(doc.version()).reduce((sum, seq) => sum + seq, 0)
+    let settled = true
+    try {
+      await waitFor('every client to hold every op', () => {
+        const want = Math.max(...people.map((p) => total(p.doc)))
+        return people.every((p) => p.sync.pending === 0 && p.doc.pendingCount === 0 && total(p.doc) === want)
+      })
+    } catch {
+      settled = false
+    }
+    const logBytes = folderBytes(dataDir) - bytesBefore
+    const text = people[0]!.doc.text()
+    return {
+      name: test.name,
+      clients: test.clients,
+      typists: typists.length,
+      opsIn,
+      delivered: delays.count,
+      expected: opsIn * (test.clients - 1),
+      p50: delays.percentile(50),
+      p95: delays.percentile(95),
+      max: delays.max,
+      framesOut,
+      opsFramesOut,
+      relayCpuMs: relayStats.cpuMs,
+      relayLoop: relayStats.loop,
+      clientLoop: loopStats(clientLoop),
+      logBytes,
+      sameText: settled && people.every((p) => p.doc.text() === text),
+      length: people[0]!.doc.length,
+      relayErrors: relay.errors.length,
+    }
+  } finally {
+    for (const timer of timers) clearTimeout(timer)
+    for (const person of people) {
+      person.sync.stop()
+      person.queue.detach()
+    }
+    await relay.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+}
+
+// ----- the report -----
+
+const CASES: Record<string, Case> = {
+  '10': { name: '10 people, 1 typing', clients: 10, typists: 1, onePlace: false },
+  '50': { name: '50 people, 5 typing', clients: 50, typists: 5, onePlace: false },
+  '100': { name: '100 people, 10 typing', clients: 100, typists: 10, onePlace: false },
+  worst: { name: '100 people, all typing at one place', clients: 100, typists: 100, onePlace: true },
+}
+
+const main = async (): Promise<void> => {
+  const { values } = parseArgs({
+    options: {
+      cases: { type: 'string', default: '10,50,100,worst' },
+      seconds: { type: 'string', default: '60' },
+      warmup: { type: 'string', default: '10' },
+    },
+  })
+  const seconds = Number(values.seconds)
+  const warmup = Number(values.warmup)
+  const tests = values.cases.split(',').map((key) => {
+    const test = CASES[key]
+    if (test === undefined) throw new Error(`unknown case ${key}: use ${Object.keys(CASES).join(', ')}`)
+    return test
+  })
+
+  console.log(`Node ${process.version}, ${os.cpus()[0]?.model ?? 'unknown CPU'}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}`)
+  console.log(`Each case: ${warmup} s warm up, then ${seconds} s measured. Relay and clients on this one machine.\n`)
+
+  const results: Result[] = []
+  for (const test of tests) {
+    process.stderr.write(`running: ${test.name}\n`)
+    results.push(await runCase(test, seconds, warmup))
+  }
+
+  const ms = (n: number): string => n.toFixed(1)
+  const perSecond = (n: number): string => Math.round(n / seconds).toLocaleString('en-US')
+  // The histogram records the 10 ms timer plus the delay, so the timer is taken off again.
+  const loop = (stats: LoopStats): string => `${ms(Math.max(0, stats.meanMs - LOOP_RESOLUTION_MS))} / ${ms(Math.max(0, stats.p99Ms - LOOP_RESOLUTION_MS))} / ${ms(Math.max(0, stats.maxMs - LOOP_RESOLUTION_MS))}`
+
+  console.log('| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Of those, ops frames | Relay CPU | Relay loop delay mean / p99 / max | Client loop delay mean / p99 / max | Log bytes | Same text |')
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+  for (const r of results) {
+    const cpu = `${Math.round(r.relayCpuMs).toLocaleString('en-US')} ms (${Math.round((r.relayCpuMs / (seconds * 1000)) * 100)}% of one core)`
+    console.log(
+      `| ${r.name} | ${ms(r.p50)} ms | ${ms(r.p95)} ms | ${ms(r.max)} ms | ${perSecond(r.opsIn)} | ${perSecond(r.framesOut)} | ${perSecond(r.opsFramesOut)} | ${cpu} | ${loop(r.relayLoop)} ms | ${loop(r.clientLoop)} ms | ${r.logBytes.toLocaleString('en-US')} | ${r.sameText ? 'yes' : 'NO'} |`,
+    )
+  }
+  console.log('')
+  for (const r of results) {
+    console.log(`${r.name}: ${r.opsIn} ops typed, ${r.delivered} of ${r.expected} deliveries timed, text of ${r.length} characters, ${r.relayErrors} relay errors`)
+  }
+
+  const failed = results.filter((r) => !r.sameText || r.delivered !== r.expected || r.relayErrors > 0)
+  if (failed.length > 0) {
+    console.error(`\nFAILED: ${failed.map((r) => r.name).join('; ')}`)
+    process.exit(1)
+  }
+  process.exit(0)
+}
+
+const relayDir = process.argv[2] === '--relay' ? process.argv[3] : undefined
+await (relayDir === undefined ? main() : runRelay(relayDir))
