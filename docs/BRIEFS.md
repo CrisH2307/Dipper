@@ -6,12 +6,14 @@ done list, open the PR. Every PR must leave the app working.
 
 The briefs are numbered in the order they were written, not the order to build them. Build order, by phase:
 
-- **Phase 1, finish the MVP:** B10, B11, B12, B2, B1.
-- **Phase 2, harden storage:** B7, B3, B9, B4, B5.
+- **Phase 1, finish the MVP:** B10, B27, B11, B12, B24, B25, B26, B2, B1, B33.
+- **Phase 2, harden storage:** B7, B28, B3, B9, B4, B5, B8, B29.
+- **Held, built only when their brief says so:** B30, B31, B32. B27 decides for all three, and B32 is also needed
+  before B22.
 - **Phase 3, online for friends, free (Cris's answers, 2026-12-21):** step 1 on Cris's Mac: B13, B6, B14, B15, B16.
   Step 2 on Cloudflare's free plan: B22, B23. Plan in `docs/DEPLOYMENT.md`.
 - **Phase 4, phones, web app with no store (Cris's answers, 2026-12-21):** B17, B18, B19, B20, B21.
-- **Future, kept and not scheduled:** B8. Start one only when Cris asks.
+- **Future, kept and not scheduled:** designs only, in `docs/SYSTEM-DESIGN.md`, section 8.3. No brief yet.
 
 Start no brief before Cris approves it.
 
@@ -27,8 +29,10 @@ Start no brief before Cris approves it.
 - Record each choice with a short "why" in `docs/DESIGN.md` and each number in `docs/BENCHMARKS.md`. Add a line to
   `docs/PROGRESS.md`.
 - No new dependency without Cris's yes.
-- B2, B4 and B6 each raise the protocol version. Raise it by one from what is on `qa` when the branch is cut, and
-  again on rebase if another of them merged first. A number is never reused.
+- B2, B4, B6, B24, B26, B29 and the code part of B8 each raise the protocol version. Raise it by one from what is
+  on `qa` when the branch is cut, and again on rebase if another of them merged first. A number is never reused.
+- A brief that adds or changes an algorithm in the core adds or updates its note in `docs/DESIGN.md`: what it
+  guarantees, its cost in time and memory, and the test that proves it (NFR27).
 - Order and dependencies are in `docs/SYSTEM-DESIGN.md`, sections 8.1 to 8.4. Each brief also says what it needs
   first.
 
@@ -175,7 +179,9 @@ must not listen on a public address without it. Build it after B13.
 - **Design:** `docs/SYSTEM-DESIGN.md`, section 6.5. Token is `payload.signature`, both base64url, payload
   `{doc, role, exp}`, signature HMAC-SHA256 with the key from `DIPPER_KEY`, checked with `node:crypto`
   (`timingSafeEqual`). Sent in `hello`. The page reads it from the URL fragment `#t=`. New error code `forbidden`.
-  Readers may not send `ops`. The upgrade checks `Origin` against `DIPPER_ORIGINS`. No key set: today's behaviour,
+  Readers may not send `ops`, and once B24 and B26 exist, not `meta` or `delete` either. A third role, `owner`, may
+  do everything a writer may and is the only one that may send `delete` (`docs/SYSTEM-DESIGN.md`, section 6.11).
+  The upgrade checks `Origin` against `DIPPER_ORIGINS`. No key set: today's behaviour,
   and starting on an address other than `127.0.0.1` without a key is refused. Protocol version goes up by one.
 - **Files likely touched:** new `packages/server/src/auth.ts`, `packages/server/src/server.ts`,
   `packages/server/src/main.ts`, `packages/server/src/relay.ts`, `packages/core/src/protocol.ts`,
@@ -200,7 +206,9 @@ must not listen on a public address without it. Build it after B13.
   (`docs/SYSTEM-DESIGN.md`, section 6.4, option B).
 - **Design:** a benchmark only. On automerge-paper and friendsforever, report: share of items that are tombstones,
   share of runs that are all deleted, snapshot bytes with and without the deleted characters' text, store heap with
-  and without it. Also search the code for any read of a deleted item's `content` and list each place. Yjs can drop
+  and without it. Also search the code for any read of a deleted item's `content` and list each place. Also record
+  how many agents the version vector of each trace holds and the bytes of a `hello` that carries it
+  (`docs/SYSTEM-DESIGN.md`, section 6.10, row 6). Yjs can drop
   old content of deleted items and says to turn that off to restore old versions (`docs/SYSTEM-DESIGN.md`, section
   6.9), so option B is a known choice; the open question is what it saves here.
 - **Files likely touched:** a new script under `packages/core/bench/`, a `bench:tombstones` entry in `package.json`,
@@ -213,24 +221,33 @@ must not listen on a public address without it. Build it after B13.
 - **Risk:** low. It changes no shipped code.
 - **Out of scope:** changing the snapshot format.
 
-## B8. Compact ops on the wire and in the log (future, design only)
+## B8. Compact ops on the wire, in the log and in memory (phase 2, design first)
 
-Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
+Moved from future into phase 2 (Cris, 2026-12-21). It is the largest measured gap between Dipper and the libraries
+(`docs/SYSTEM-DESIGN.md`, sections 6.10 and 6.13). Two PRs: the design, then the code after Cris's yes.
 
-- **Branch:** `feat/compact-ops`
-- **Goal:** one op per character costs about 205 bytes each in the log and on the wire. Decide how to send and store
-  typed runs as one op, the way the snapshot stores runs.
-- **Design:** this brief writes the design, not the code. A new section in `docs/DESIGN.md` that answers: the run
-  rule (it must be the same `canJoin` rule the tree store uses), how the relay's causal check accepts a run, how an
-  old log still loads, what the protocol version change is, and the test plan for the code PR that follows.
-- **Files likely touched:** `docs/DESIGN.md` only.
-- **Test that proves it:** none. It is a design.
-- **Done when:** the section answers all five points and Cris says yes to it. Then a new code brief is written from
-  it.
-- **Depends on:** Cris's yes to designing it at all (`docs/SYSTEM-DESIGN.md`, section 9). Best after B5, so the log
-  format changes once at a time.
-- **Risk:** it touches the core, the protocol, the relay and the log format at once. It is the largest win for disk
-  and bandwidth, and also the largest change.
+- **Branch:** `docs/compact-ops-design` for the design, then `feat/compact-ops` for the code.
+- **Goal:** one op per character costs about 205 bytes in the log and on the wire, and about 300 bytes in the memory
+  of a tab. Decide how to send, store and keep a typed run as one op, the way the snapshot stores runs, and reach
+  the two targets B28 proposes (bytes per op on the wire, heap for automerge-paper).
+- **Design:** the first PR writes the design, not the code. A new section in `docs/DESIGN.md` that answers: the run
+  rule (it must be the same `canJoin` rule the tree store uses), how a run of deletes is written, how the relay's
+  causal check accepts a run, how `Doc` keeps its log as runs so that a tab holds no object per character, how an
+  old log and an old archive still load, what the protocol version change is, how the undo list (B11) and the
+  start over path (B4) see runs, how an object ID and a kind would later fit into an op and a snapshot without
+  building them (`docs/SYSTEM-DESIGN.md`, section 6.15), and the test plan for the code PR. JSON stays the format
+  in this brief; a binary form is a later question that the numbers decide.
+- **Files likely touched:** `docs/DESIGN.md` only, in the first PR.
+- **Test that proves it:** none for the design. The test plan it writes must include: the fuzzer runs with runs on,
+  a log written before the change loads to the same document after it, and the B28 script shows the two targets
+  are met.
+- **Done when:** the section answers every point and Cris says yes to it. Then a code brief is written from it and
+  takes the number B34.
+- **Depends on:** B28, for the targets. Best after B5, so the log format changes once at a time.
+- **Risk:** it touches the core, the protocol, the relay and the log format at once. It is the largest win for disk,
+  bandwidth and memory, and also the largest change. That is why the design is its own PR.
+- **Out of scope:** a binary format, compression of the archive, keeping no CRDT structure between merges
+  (`docs/SYSTEM-DESIGN.md`, section 6.13, a design note only if Cris asks).
 
 ## B9. Take a snapshot by log bytes, not op count
 
@@ -614,9 +631,12 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 - **Done when:** the tests pass, `npm run e2e` passes against `wrangler dev` with `?relay=`, and the measured numbers
   show a three person, two hour session stays under the free daily limits, or the report says by how much it does
   not.
-- **Depends on:** B6, B14.
-- **Risk:** sessions after hibernation (the `resume` design). Rows written is the tightest free limit; if one row per
-  batch is too many, report before batching writes, because a batch written later than its ack would break NFR5.
+- **Depends on:** B6, B14, B32. Also carries `meta`, `delete` and the document record from B24 and B26 into the
+  object, with the record in the same SQLite.
+- **Risk:** sessions after hibernation (the `resume` design). Rows written is the tightest free limit. B32 already
+  writes one batch per window and acks only after the write, so NFR5 holds; the open question for this brief is
+  which window keeps a busy evening under 100,000 rows (`docs/DEPLOYMENT.md`, 3.4), and whether an index entry
+  counts as a second row.
 - **Out of scope:** deploying (B23), a custom domain, many documents per object.
 
 ## B23. Deploy to Cloudflare for free, with backups
@@ -643,3 +663,282 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 - **Risk:** the agent never runs `wrangler deploy` or logs in to Cris's account. The backup route is the one way to
   read every document, so it must refuse anything but the key, compared in constant time.
 - **Out of scope:** Workers Paid, a custom domain, backups by schedule in the cloud.
+
+## Documents, load and large documents (Cris's requirements, 2026-12-21)
+
+The requirements (FR21 to FR23, NFR23 to NFR27) and the designs are in `docs/SYSTEM-DESIGN.md`, sections 6.10 to
+6.15. The research behind them is `docs/research/bottlenecks.md`. B24 to B26 and B33 join phase 1, B27 runs right
+after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they are needed.
+
+## B24. A title for each document
+
+- **Branch:** `feat/doc-title`
+- **Goal:** FR21. A document has a title in any language, apart from its ID. Anyone who may write can rename it,
+  everyone in the document sees the new title at once, and no link changes.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.11. The ID is what `?doc=` carries today and never changes. The
+  relay keeps one record per document next to the log: `<data>/<doc>.meta.json` with `{format, id, title, createdAt,
+  updatedAt, deletedAt}`, written as a temp file, synced and renamed, like a snapshot. The time comes in as an
+  argument from `main.ts`, so `Relay` itself has no clock. The stores get two methods for the record (read, write)
+  on the `OpLogStore` side, with the memory store keeping it in a map. `welcome` gains `meta: {title}`. A new message
+  `meta` goes both ways: a client sends `{t: 'meta', title}`, the relay checks it (1 to 200 characters after
+  trimming, no line breaks), saves it and sends `meta` to everyone in the room, the sender included. The last rename
+  to reach the relay wins: the relay is the one authority (NFR26), so there is no merge rule. A document with no
+  record shows "Untitled". The page shows the title above the editor as a field that can be edited, sends `meta` on
+  Enter or blur, shows the title in the tab, and disables the field while not live. Protocol version goes up by one.
+- **Files likely touched:** `packages/core/src/protocol.ts`, `packages/server/src/store/types.ts`,
+  `packages/server/src/store/file.ts`, `packages/server/src/store/memory.ts`, `packages/server/src/relay.ts`,
+  `packages/server/src/main.ts`, `packages/client/src/sync.ts`, `packages/client/src/main.ts`,
+  `packages/client/index.html`, tests beside each, `e2e/editor.e2e.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** written first. Store contract: a record saved is read back the same after a reopen, and
+  a torn temp file leaves the old record. Relay: a `meta` from one client reaches the other and the sender; a title
+  of 0 or 201 characters, or with a line break, is refused with `bad-message` and nothing is saved; a client that
+  joins later gets the title in `welcome`; two renames in a row leave the second. e2e: tab A renames, tab B shows
+  the new title, a reload of both still shows it, and the address of neither tab changed.
+- **Done when:** the tests pass with `npm run build`, `npm run typecheck`, `npm test` and `npm run e2e`. A relay
+  started on an old data folder opens every document as "Untitled" with no error.
+- **Depends on:** nothing. Before B25 and B26.
+- **Risk:** the first stored file that is not the log or a snapshot. A crash between the temp file and the rename
+  must leave the old title, which the store test covers. Raises the protocol version (see the rules above).
+- **What could break:** a title is text typed by a person and shown to others. Set it with `textContent`, never as
+  HTML.
+- **Out of scope:** renaming while offline, titles inside the CRDT document, a title in the link.
+
+## B25. A start page with the documents on this device
+
+- **Branch:** `feat/doc-list`
+- **Goal:** FR22. Opening Dipper with no `?doc=` shows the documents opened on this device, newest first, and a New
+  document button.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.11. A new IndexedDB store keeps one row per document: `{id, title,
+  lastOpened, link}`, where `link` is the address the document was opened with, so a signed link still opens it
+  later (B6). The row is written when a document goes live and on every `meta`. With no `?doc=` the page shows the
+  list in place of the editor: title, ID in small print, last opened, and a way to remove a row from the list
+  (that is not a delete). New document makes a random ID of 16 characters from `a` to `z` and `2` to `7` with
+  `crypto.getRandomValues`, in the client and not in the core, and opens `?doc=<id>`. Today a missing `?doc=` opens
+  the document `demo` (`config.ts`). After this brief it opens the start page, and the README and the dev script
+  point at `?doc=demo` where they relied on the default.
+- **Files likely touched:** `packages/client/src/config.ts`, `packages/client/src/indexeddb-storage.ts`, new
+  `packages/client/src/doc-list.ts`, `packages/client/src/main.ts`, `packages/client/index.html`,
+  `packages/client/src/style.css`, new `packages/client/test/doc-list.test.ts`, `e2e/pages.e2e.ts`, `e2e/helpers.ts`,
+  `README.md`, `scripts/dev.mjs`.
+- **Test that proves it:** written first. Unit: opening three documents gives three rows, newest first; opening one
+  again moves it to the top and makes no second row; a `meta` updates the row's title; a new ID passes
+  `isValidDocName` and 1,000 new IDs are all different. e2e: the start page lists a document opened before with its
+  title, a click opens it, New document opens an empty document whose ID is not `demo`.
+- **Done when:** the tests pass, every existing e2e test still passes (those that relied on the default name now
+  pass `?doc=`), and the start page works with the relay stopped, since the list is local.
+- **Depends on:** B24, for the titles.
+- **Risk:** a signed link kept in IndexedDB is a secret at rest on the device. It is already in the browser history
+  (B6, Risk). Say so in `docs/DESIGN.md`. Removing a row removes the stored link.
+- **Out of scope:** a list from the relay, search, folders, a list per person (needs accounts, FR13).
+
+## B26. Delete a document
+
+- **Branch:** `feat/doc-delete`
+- **Goal:** FR23. The owner deletes a document. Nobody can open it after that. Nothing is removed from disk, so a
+  mistake can be undone on the relay's machine.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.11. A new message `{t: 'delete'}` from a client. The relay sets
+  `deletedAt` in the record (B24), sends every session in the room the error `gone`, closes them and unloads the
+  room. Every later `hello` for that ID gets `gone`. A new script `scripts/restore-doc.mjs <id>` clears `deletedAt`
+  in the data folder and prints what it did; it refuses to run on an ID with no record. With no key set the relay
+  listens only on `127.0.0.1`, so whoever can send `delete` is Cris. The page puts Delete on the start page row and
+  in the document, behind a confirm that names the title. A tab that gets `gone` stops retrying, says the document
+  was deleted, and keeps its unsent ops in the queue. Protocol version goes up by one (a new message and a new error
+  code).
+- **Files likely touched:** `packages/core/src/protocol.ts`, `packages/server/src/relay.ts`,
+  `packages/server/src/store/file.ts`, `packages/server/src/store/memory.ts`, new `scripts/restore-doc.mjs`,
+  `packages/client/src/sync.ts`, `packages/client/src/status.ts`, `packages/client/src/doc-list.ts`,
+  `packages/client/src/main.ts`, tests beside each, `e2e/pages.e2e.ts`, `README.md`.
+- **Test that proves it:** written first. Relay: after `delete`, both sessions get `gone` and are closed, a new
+  `hello` gets `gone`, the log, snapshot and record files are still on disk, and `ops` sent after the delete are not
+  logged. After the restore script, a `hello` gets a `welcome` with the same text and title. Client: on `gone` the
+  sync client does not schedule a retry and the queue still holds the unsent ops. e2e: tab A deletes, tab B shows
+  the deleted notice, the start page of tab A no longer lists the document.
+- **Done when:** the tests pass, and the README says how to delete and how to restore.
+- **Depends on:** B24. B6 (phase 3) guards the two new messages: with a key set, only a link with the role `owner`
+  may send `delete`, and a reader may send neither `delete` nor `meta`.
+- **Risk:** a delete is the one message that takes a document away from everyone. It must be refused from a reader
+  once B6 exists; until then the relay is local only. The confirm must name the title, so a person does not delete
+  the wrong row.
+- **Out of scope:** removing files, a trash view, restoring from the page, delete on the Cloudflare relay (B22 adds
+  the same message there).
+
+## B27. Load test: 10, 50 and 100 people in one document
+
+- **Branch:** `chore/load-test`
+- **Goal:** NFR23 is a target with no measurement. Measure how long an edit takes to reach the others, and what the
+  relay spends, with 10, 50 and 100 clients in one document, so that B30 to B32 are built only if the numbers ask
+  for them.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.12. A Node script starts the real relay process on a temp data
+  folder and N clients in one second process, each a real `SyncClient` with the platform WebSocket and the
+  memory queue storage, the way `packages/server/test/integration.test.ts` wires them. All clocks are on one
+  machine. Each run lasts 60 s after a 10 s warm up. Cases: N of 10, 50 and 100, each with one tenth of the clients
+  typing 5 characters a second at their own caret and every client moving its caret once a second; then the worst
+  case, N of 100 with all 100 typing at one position. Each op carries nothing extra: the sender notes the send time
+  by op ID, each receiver notes when `Doc` applied it, and the script joins the two. Report per case: delay p50, p95
+  and max from send to applied at another client, ops per second in, frames per second out, relay CPU time from
+  `process.cpuUsage()` of the relay process, event loop delay from `perf_hooks.monitorEventLoopDelay`, log bytes
+  written, and whether all clients ended with the same text. The relay is not changed.
+- **Files likely touched:** new `packages/server/bench/load.ts`, a `bench:load` entry in `package.json`,
+  `docs/BENCHMARKS.md`, the NFR23 row in `docs/SYSTEM-DESIGN.md`.
+- **Test that proves it:** the script exits 0 only if every client in every case ends with the same text, so it is
+  also a convergence test under load. It asserts no delay limit, because the limit depends on the machine.
+- **Done when:** `npm run bench:load` runs to the end twice. `docs/BENCHMARKS.md` has the table with the machine and
+  the Node version, and one line per case that says whether NFR23 holds (p95 under 200 ms with 100 present and 10
+  typing). If it does not hold, the PR says which of B30, B31 and B32 the numbers point at, and why.
+- **Depends on:** nothing. Right after B10.
+- **Risk:** 100 clients in the load script share CPU with the relay on one machine, so the numbers are a floor for
+  the relay, not a promise for the internet. Say so next to the table. It changes no shipped code.
+- **What could break:** a client that types at a caret another client just moved makes the same edits collide in
+  one spot. That is the worst case on purpose. If it is slow in the core, not in the relay, record it against
+  `docs/SYSTEM-DESIGN.md`, 6.10, row 5 and do not fix it here.
+- **Out of scope:** browsers, a real network, more than one document, any change to the relay.
+
+## B28. Yardstick: Dipper next to Yjs and Loro on one machine
+
+- **Branch:** `chore/bench-yardstick`
+- **Goal:** every comparison with a library in `docs/` uses numbers from other people's machines
+  (`docs/research/bottlenecks.md`). Measure Dipper, Yjs and Loro on the same machine and the same traces, so that
+  B8 has a target and "better" is a number.
+- **Design:** a new private workspace `packages/yardstick` that nothing else imports and the client build never
+  bundles. It depends on `yjs` and `loro-crdt` as development dependencies. This needs two things from Cris before
+  any code: his yes to the two dependencies, and one changed line in `AGENTS.md`: "No CRDT, OT or sync library in
+  shipped code. `packages/yardstick` may use them to compare." The script replays automerge-paper and
+  friendsforever from `packages/core/bench/traces` into each of the three, one edit per transaction, with the
+  repeat counts and warm up of `packages/core/bench/replay.ts`. Report per library and trace: time to apply all
+  edits, time to load from its own saved form, heap after GC, process resident memory (Loro keeps its data outside
+  the JavaScript heap), saved size, saved size after gzip, and average bytes per edit of the update sent to a peer.
+  Record the exact versions. Check that all three end with the same text as the trace.
+- **Files likely touched:** new `packages/yardstick/` (`package.json`, `run.ts`, `README.md`), a `bench:yardstick`
+  entry in the root `package.json`, `package-lock.json`, `AGENTS.md` (the one line), `docs/BENCHMARKS.md`.
+- **Test that proves it:** the script exits 0 only when the three final texts are equal for each trace. A test in
+  `packages/client` or the build check shows that no file under `packages/client/dist` contains the string `yjs` or
+  `loro`.
+- **Done when:** the table is in `docs/BENCHMARKS.md` with machine, Node version and library versions, next to the
+  "Yardsticks" section it replaces. The PR proposes the two numbers B8 must reach: bytes per op on the wire and
+  heap for automerge-paper, each as a multiple of the best library here.
+- **Depends on:** Cris's yes to the dependencies and the `AGENTS.md` line. Nothing in the code.
+- **Risk:** an unfair race. Use each library the way its own documentation says, apply edits one at a time for all
+  three, and write down every setting. Do not tune Dipper for the benchmark.
+- **Out of scope:** Automerge and Diamond Types (a later row if wanted), any use of a library outside this package.
+
+## B29. Send the join message in parts
+
+- **Branch:** `feat/welcome-parts`
+- **Goal:** NFR24. A very large document must not arrive as one frame that the page parses in one go
+  (`docs/SYSTEM-DESIGN.md`, 6.13 and 6.7).
+- **Design:** the relay sends a `welcome` whose snapshot is larger than a limit (start with 256 KiB, set with
+  `bench:relay`) as a `welcome` without the snapshot but with `parts: n`, followed by `n` messages
+  `{t: 'welcome-part', index, runs}` that each carry whole runs, then the ops after the snapshot as today. The
+  client collects the parts, loads each into the new `Doc` as it arrives, and gives the browser a turn between
+  parts, so the status line can show "loading 3 of 12" and the page stays responsive. It becomes live only after the
+  last part and the ops. A socket that closes between parts starts over from `hello`. Ops that arrive for the room
+  while parts are being sent are held for that session and go out after the last part, in order.
+  Protocol version goes up by one.
+- **Files likely touched:** `packages/core/src/protocol.ts`, `packages/core/src/snapshot.ts` (load runs in steps),
+  `packages/server/src/relay.ts`, `packages/client/src/sync.ts`, `packages/client/src/status.ts`, tests beside each,
+  `packages/server/bench/bulk.ts`, `docs/DESIGN.md`, `docs/BENCHMARKS.md`.
+- **Test that proves it:** written first. Core: a snapshot loaded in k parts gives the same document as loaded
+  whole, for k from 1 to the number of runs, checked on fuzz generated documents. Relay: a join to a large document
+  gets `parts` and exactly that many parts, and an op sent by another client during the parts arrives after them
+  and is applied once. Client: a socket closed after part 2 of 5 ends in a full document after the retry, with no
+  op twice. Bench: a generated document of 1,000,000 characters (a script that types and deletes at random
+  positions from a fixed seed until the text is that long) loads with no single step longer than 50 ms in the client
+  benchmark.
+- **Done when:** the tests and `npm run fuzz` pass, and `docs/BENCHMARKS.md` has the open time for the 1,000,000
+  character document, before and after, with the size of the join message.
+- **Depends on:** B8, so the snapshot format changes once and the parts carry the compact form. B4 if it merged
+  first: `startOver` uses the same path.
+- **Risk:** a half loaded document must never be shown as live or accept local edits. Ordering between the last
+  part and live ops is the sharp edge; the relay test above is the guard. Raises the protocol version.
+- **Out of scope:** loading only the visible part of a document, compression of frames.
+
+## B30. Batch the fan out (held until B27 asks for it)
+
+- **Branch:** `feat/fanout-batch`
+- **Goal:** with many people typing, frames sent grow with people times people (`docs/SYSTEM-DESIGN.md`, 6.12).
+  Make frames out depend on the number of people and a fixed rate, not on the number of typists.
+- **Design:** per room, the relay collects the ops accepted within a window and sends one `ops` frame per session
+  with everything that session did not send itself, in log order. The window is 25 ms to start and is set from the
+  B27 numbers. The timer is injected, as in the client, so tests control time and `Relay` keeps no clock of its own.
+  An empty window sends nothing. Acks are not delayed by this brief. Appending to the log is unchanged. If B32 is
+  in, both share one window (see B32).
+- **Files likely touched:** `packages/server/src/relay.ts`, `packages/server/src/main.ts`,
+  `packages/server/test/relay.test.ts`, `packages/server/test/sync-fuzz.test.ts`, `docs/DESIGN.md`,
+  `docs/BENCHMARKS.md`.
+- **Test that proves it:** written first. Three clients send one op each inside one window: each receives one frame
+  with the two ops it did not send, in log order. With the fake timer never fired, nothing is sent; after it fires,
+  everything is. A session that leaves inside a window gets nothing and breaks nothing. The sync fuzz test passes
+  with windows on.
+- **Done when:** the tests and `npm run fuzz` pass, and `npm run bench:load` shows frames out per second and the
+  p95 delay before and after for the 100 client cases.
+- **Depends on:** B27, and its numbers saying fan out is the limit.
+- **Risk:** adds up to one window to every remote edit. With 25 ms that leaves NFR3 intact. Order inside a frame
+  must stay log order, or the client's causal buffer does extra work.
+- **Out of scope:** presence (B31), disk (B32).
+
+## B31. Limit caret updates (held until B27 asks for it)
+
+- **Branch:** `feat/caret-rate`
+- **Goal:** a tab sends its caret every time it changes, and the relay passes each one to everyone
+  (`docs/SYSTEM-DESIGN.md`, 6.12). With 100 people that is the larger stream.
+- **Design:** client side: at most one presence message per 100 ms, always sending the newest state, and a final
+  one when the caret rests. Relay side: keep only the newest presence per session inside a window and send it with
+  the B30 batch if B30 is in, or alone if it is not. The heartbeat and the timeout are unchanged.
+- **Files likely touched:** `packages/client/src/sync.ts`, `packages/client/test/sync.test.ts`,
+  `packages/server/src/relay.ts`, `packages/server/test/presence.test.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** written first, with fake timers. Twenty caret moves in 100 ms send one message, and it
+  holds the last position. A caret that stops is sent within 100 ms. A person who leaves still clears their caret
+  for the others at once.
+- **Done when:** the tests pass and `npm run bench:load` shows presence frames per second before and after.
+- **Depends on:** B27. Works with or without B30.
+- **Risk:** a caret that trails by up to 100 ms. The last position must never be dropped, or a caret stays in the
+  wrong place until the next heartbeat.
+- **Out of scope:** showing 100 carets well in the editor (a design question for the page, not for the relay).
+
+## B32. Group the disk sync (held until B27 or B22 asks for it)
+
+- **Branch:** `feat/group-sync`
+- **Goal:** the relay syncs the log once per `ops` message (NFR5). With many typists that is many syncs per second,
+  and on Cloudflare's free plan each one is a row written against a daily limit (`docs/DEPLOYMENT.md`, 3.4).
+- **Design:** per room, appends that arrive within a window go to the store as one batch, with one sync. Only
+  after that sync returns are the acks sent and the ops passed on to the others, in that order, as today. So an op
+  is never acked and never shown to anyone before it is on disk, and NFR5 holds as written. The relay's causal check
+  still runs when each message arrives, so later messages in the window may build on earlier ones. The window is
+  25 ms on the Node relay and uses the injected timer. If B30 is in, both share one window: sync, then acks, then
+  one frame per session. The store interface gains nothing: a batch is already what `append` takes.
+- **Files likely touched:** `packages/server/src/relay.ts`, `packages/server/test/relay.test.ts`,
+  `packages/server/test/file-store.test.ts`, `packages/server/test/sync-fuzz.test.ts`, `docs/DESIGN.md`,
+  `docs/BENCHMARKS.md`.
+- **Test that proves it:** written first. Five messages inside one window cause one `append` and one sync, and five
+  acks after it, none before, and no other session receives any of the five before the sync. A store that throws
+  on that append sends no ack for any of the five and drops the room, as today. A crash test: ops that were in an
+  open window when the relay stopped are resent by their senders after it restarts and end up in the log once.
+- **Done when:** the tests and `npm run fuzz` pass, and `npm run bench:load` shows syncs per second and the p95
+  delay before and after.
+- **Depends on:** B27. Needed before B22 whatever B27 says.
+- **Risk:** this touches the one promise the relay makes about data, so the crash test is the guard. Every edit
+  reaches the others up to one window later.
+- **Out of scope:** writing less per op (B8).
+
+## B33. A code map and a one way dependency check
+
+- **Branch:** `docs/code-map`
+- **Goal:** NFR27. A person new to the code finds in one page which package owns what, and the rule that keeps the
+  core independent is checked by a test instead of by habit.
+- **Design:** new `docs/CODE-MAP.md`, one page: the three packages, what each owns, the public interfaces between
+  them (`Doc`, `ItemStore`, `Integrate`, `OpLogStore`, the wire messages), where each requirement's code lives, and
+  the path of one keystroke through the files. No design reasons there: those stay in `docs/DESIGN.md`, and the page
+  links to them. A test reads the import lines of every file under `packages/core/src` and fails on any import that
+  is not a relative path. A second test fails on any import of `@dipper/client` under `packages/server/src`. First
+  find out whether `tsc -b` already makes such an import fail, and say so in the PR. The page also lists, per core
+  algorithm, where its note in `docs/DESIGN.md` is (what it guarantees, its cost, its test), and names the ones
+  that have no such note yet.
+- **Files likely touched:** new `docs/CODE-MAP.md`, new `packages/core/test/imports.test.ts`, a second small test
+  in `packages/server/test`, `README.md` (a link).
+- **Test that proves it:** the import tests pass today, and fail when a line `import '@dipper/server'` is added to
+  a core file in a throwaway commit that is not pushed.
+- **Done when:** the tests pass and the page fits on one screen of a reviewer who knows TypeScript and not Dipper.
+- **Depends on:** nothing. Last in phase 1, so the map shows the title, the list and the delete.
+- **Risk:** a map that goes stale. Keep it to names and paths, which a renamed file breaks loudly in review, and
+  keep reasons out of it.
+- **Out of scope:** an audit of code quality, new lint rules, refactoring.

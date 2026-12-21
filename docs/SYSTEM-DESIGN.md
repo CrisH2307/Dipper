@@ -17,19 +17,24 @@ end up with the same text, using a CRDT written from scratch.
 Most of the MVP is built (M1 to M6). One part is missing: a person who types something wrong cannot undo it
 (Ctrl+Z does nothing today, `docs/DESIGN.md`, M5). Undo is now part of the MVP.
 
+Cris's requirements of 2026-12-21 add document handling to the MVP: a title that can be renamed, a list of
+documents, and a delete (FR21 to FR23). They also set two targets that reach past the MVP: up to 100 people in one
+document (NFR23) and documents of 1,000,000 characters (NFR24).
+
 The plan is built in phases, so that coding agents build small things that work first and expand after (section 8).
 Every PR leaves the app working.
 
 | Phase | What | Why now or later |
 | --- | --- | --- |
-| 1. Finish the MVP | Undo and redo of your own edits, noticing a silent link, a wait after a failed snapshot save, measured latency | The simple functions must work well before anything grows |
-| 2. Harden storage | Measure tombstones, snapshot by size, start over, cut the log into an archive | Lets a document live for a long time without slowing down. Keeps history so it can be added later |
+| 1. Finish the MVP | Measured latency and load, undo and redo of your own edits, a title, a document list and a delete, noticing a silent link, a wait after a failed snapshot save, a code map | The simple functions must work well before anything grows |
+| 2. Harden storage | Measure tombstones, a yardstick against the libraries, snapshot by size, start over, cut the log into an archive, compact ops, a join message in parts | Lets a document live for a long time and grow to 1,000,000 characters without slowing down. Keeps history so it can be added later |
 | 3. Online for friends, free | One port, signed links (B6, moved from future), limits, dead socket drop, sharing from Cris's Mac, then Cloudflare's free plan | Friends reach it from anywhere. Plan in `docs/DEPLOYMENT.md` |
 | 4. Phones, no store app | Phone layout, resume after sleep, undo buttons, composing keyboards, a local copy, Add to Home Screen | The Google Docs phone app use case, in the browser. Plan in `docs/DEPLOYMENT.md` |
-| Future | Version history, accounts, compact ops, many relays, more than about 10 people per document, a store app | Kept as written requirements and designs. Not scheduled until Cris asks |
+| Future | Version history, accounts, comments, a whiteboard, coding sessions, many relays, a store app | Kept as written requirements and designs. Not scheduled until Cris asks |
 
-Out of scope, and why: rich text, images and comments (a different data model), and the eg-walker stretch (not
-started unless Cris asks).
+Out of scope, and why: rich text and images (a different data model), and the eg-walker stretch (not started
+unless Cris asks). Comments, a whiteboard and coding sessions are future requirements (FR24 to FR26). Section 6.15
+says what they need, so that nothing built now blocks them.
 
 ## 2. Functional requirements
 
@@ -51,6 +56,9 @@ To build next:
 | ID | Requirement | Phase | Brief |
 | --- | --- | --- | --- |
 | FR11 | Undo and redo your own edits with Ctrl+Z and Ctrl+Shift+Z (Cmd on a Mac). Undo never takes back what someone else typed. | 1 | B11, B12 |
+| FR21 | A document has a title in any language, apart from its ID. Renaming it changes no link. Everyone in the document sees the new title. | 1 | B24, section 6.11 |
+| FR22 | A start page lists the documents opened on this device, newest first, and has a New document button. | 1 | B25, section 6.11 |
+| FR23 | The owner can delete a document. Nobody can open it after that. It can be restored on the relay. | 1 | B26, section 6.11 |
 | FR10 | A client that was away for a long time still syncs, keeping its own unsent edits. | 2 | B4 |
 
 Future, kept as requirements, not scheduled:
@@ -60,6 +68,15 @@ Future, kept as requirements, not scheduled:
 | FR9 | Open a document only with a link that grants it. A link grants read or write. | B6, section 6.5 |
 | FR12 | Version history: see the document as it was at an earlier time. | Section 6.2 keeps the old log in an archive so this stays possible |
 | FR13 | User accounts: sign in, and give a person access to a document. | Section 6.5, option A |
+| FR24 | Comments on a range of text. | Section 6.15 |
+| FR25 | A whiteboard: draw boxes and write in them, to brainstorm together. | Section 6.15 |
+| FR26 | A coding session: several files, edited together. | Section 6.15 |
+
+Open question for Cris: "file sharing" in his list of 2026-12-21. Sharing a document by link is FR9 and FR15.
+Attaching files inside a document is not planned anywhere. It gets a requirement when he says which one he means.
+
+Offline editing was in the same list as a future item. It is already built (FR4), and it stays: with a CRDT it is
+the same code path as a slow network (Cris, 2026-12-21).
 
 ## 3. Non-functional requirements
 
@@ -69,9 +86,9 @@ Future, kept as requirements, not scheduled:
 
 | ID | Requirement | Target or check | Today |
 | --- | --- | --- | --- |
-| NFR1 | Convergence: after all messages arrive, every replica holds the same items in the same order. | `npm run fuzz`, 10,000 seeds per ordering, on every PR | Met, checked in CI |
+| NFR1 | Strong eventual consistency: replicas that received the same ops hold the same items in the same order, with no round of agreement (section 6.1). | `npm run fuzz`, 10,000 seeds per ordering, on every PR | Met, checked in CI |
 | NFR2 | A keystroke shows in the local editor with no network wait. | Under 16 ms (one frame) per keystroke | Core apply is about 1.4 microseconds per op (357 ms for 259,778 ops, automerge-paper). Browser frame time not measured (B10) |
-| NFR3 | An edit shows in another tab soon. | Under 200 ms at p95 on one network region | Not measured end to end (B10). A 130,000 character paste reaches the other tab's editor about 56 ms after the relay sends it (PR 16) |
+| NFR3 | An edit shows on another person's screen soon. | Under 200 ms at p95, from the key press on one screen to the character on the other, on one network region (Cris, 2026-12-21) | Not measured end to end (B10). A 130,000 character paste reaches the other tab's editor about 56 ms after the relay sends it (PR 16) |
 | NFR4 | No edit is lost by a reload or a dropped link. | Every unacked op is in IndexedDB and is resent | Met, except a tab killed within milliseconds of a keystroke (`docs/DESIGN.md`, M6 limits) |
 | NFR5 | An acked op survives a relay crash. | The relay acks only after the batch is synced to disk | Met (`file-store.test.ts`, torn last line tests) |
 | NFR6 | A new client opens a large document fast. | Under 1 s to parse and load a 100,000 character document | 255 ms for automerge-paper from its snapshot (one run) |
@@ -81,12 +98,22 @@ Future, kept as requirements, not scheduled:
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed (B2) |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
 | NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Not built (B11, B12) |
+| NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Not measured. The relay benchmark has one sender and the browser test two tabs. B27 measures 10, 50 and 100 (section 6.12) |
+| NFR24 | A very large document opens fast. | 1,000,000 characters with a history of about 5,000,000 ops: usable in under 2 s | Not met by design: the join message is one frame of about 18 bytes per character. B8, then B29 (section 6.13) |
+| NFR25 | A tab that stays open does not grow without limit. | Memory target set after B28, from the yardstick | Not met: one object per op, about 300 bytes each (`docs/BENCHMARKS.md`). B8 |
+| NFR26 | One authority for document records and access. | Title, delete and access are decided by the relay that owns the document, never merged | Not built (B24, B26, B6). The relay already decides what is saved (NFR5) |
+| NFR27 | The code stays easy to change. | Dependencies point one way: client and server import the core, the core imports neither. Each core algorithm has a note with what it guarantees, its cost and its test. One page maps the packages | Partly: the core is pure (NFR11) and `docs/DESIGN.md` has the reasons. No check and no map yet (B33) |
 
 ### 3.2 Why these numbers
 
 - 16 ms is one frame at 60 Hz. Local apply is the reason to use a CRDT at all, so it must never wait on the network.
 - 200 ms is about where people notice that a shared cursor lags. One relay hop on one region is far below that, so the
-  budget is mostly for the browser.
+  budget is mostly for the browser. It is also the number Cris set on 2026-12-21.
+- 100 people is the ceiling Google sets for one file: "up to 100 people" can work on it at the same time
+  ([Google help][gdocs-limit]). It is a stretch target. The MVP promises 10.
+- 1,000,000 characters is about ten times the largest document measured so far (104,852 characters). The Fugue
+  authors ran 10.5 million characters in TypeScript (`docs/research/bottlenecks.md`), so the target is reachable
+  for a CRDT written from scratch.
 - 6 times the snapshot allows the base snapshot, the newest snapshot and a hot log of at most 4 snapshots' worth of bytes
   (section 6.2, with k = 2). With today's snapshot rule the kept log alone would be 9 to 15 times the snapshot, which
   is why B9 comes before the cut (section 6.2, "Why the snapshot rule changes first").
@@ -104,6 +131,7 @@ a number is cited.
   and the synchronous disk sync on each batch.
 - Disk is the real problem today. A document typed to 100,000 characters keeps about 53 MB of log forever. Section 6.2
   fixes this first.
+- With 100 people the sum changes, because frames out grow with people times people. Section 6.12 has it.
 
 ## 4. High level design
 
@@ -210,6 +238,33 @@ Each one bumps the version.
 The interview point: in the OT design, consistent hashing on the document ID is required for correctness, because
 exactly one server must order every edit. In Dipper it is only for efficiency. Two relays that both accept edits for
 one document still converge once they exchange ops, because the merge does not depend on order.
+
+**Which consistency, in plain words.** Cris asked on 2026-12-21 for availability and strong consistency. The CAP
+theorem says a system cannot have strong consistency, availability and tolerance of a broken network all at once
+([Shapiro et al.][crdt-paper]). A person typing with no signal is a broken network. Dipper lets that person keep
+typing, so the text cannot be strongly consistent in the strict sense. No algorithm gets around this.
+
+What the CRDT gives is strong eventual consistency (NFR1). The same paper defines it: replicas "that have delivered
+the same updates have equivalent state". In practice:
+
+- Screens that have received the same edits show the same text, with no round of agreement.
+- No accepted edit is lost or overwritten, and nobody sees a "pick a version" dialog.
+- Typing never waits for the network.
+
+What it does not give: two screens can differ for as long as the network delay, or until an offline person
+reconnects. The order of two pieces typed at the same spot follows a fixed rule and not the wall clock. A rule
+about the whole document, such as a size limit or a unique title, cannot be enforced by the merge.
+
+This meets the goal behind the request, which was no conflicts and no lost edits. Google Docs gives its editors
+the same kind of promise, with one server choosing the order: each editor applies its own change at once and
+transforms the incoming ones, and once all changes have arrived "everyone will be looking at the same version"
+([Google, 2010][gdocs-ot]).
+
+Dipper is strongly consistent where one answer is needed and writes are rare. The relay is the single authority
+for document records (6.11), for access (6.5) and for "this op is saved" (NFR5). That is NFR26.
+
+The interview sentence: text is available under partition and strongly eventually consistent, with a CRDT.
+Document records and permissions go through one authority and are strongly consistent.
 
 ### 6.2 Cut the op log after a snapshot
 
@@ -365,8 +420,8 @@ Build this only when one relay is not enough (section 3.3 says that is far away)
 4. **Hot documents.** One relay per document caps a document at what one relay can fan out. If a document ever has
    thousands of readers, readers move to a pub/sub tier and only writers talk to the owner.
 
-What this does not need: an API gateway, a document metadata database, Cassandra or a CDN. They answer traffic and
-features Dipper does not have.
+What this does not need: an API gateway, a document metadata database (6.11 uses one small file per document),
+Cassandra or a CDN. They answer traffic and features Dipper does not have.
 
 ### 6.7 Failure cases
 
@@ -381,7 +436,7 @@ features Dipper does not have.
 | Client away longer than the base | Today the full log covers it | B4 and B5 |
 | Snapshot file corrupt or mismatched | Treated as no snapshot and rebuilt from the log | After B5, a corrupt base is data loss: back it up |
 | Frame from a client over 1 MiB | The relay closes the socket | Clients batch far below this. The limit is only on frames the relay reads |
-| Welcome for a huge document | Sent as one frame | Later: split the welcome. Not urgent: 1.92 MB for automerge-paper |
+| Welcome for a huge document | Sent as one frame | B29: send it in parts. 1.92 MB for automerge-paper today, about 18 MB at the NFR24 target |
 | Two tabs as one agent | Refused with `agent-in-use`. Each page load makes a new agent | None |
 
 ### 6.8 Undo and redo
@@ -435,9 +490,193 @@ this is only to test the plan's choices. "Not confirmed" marks a claim no primar
 [yjs-doc]: https://docs.yjs.dev/api/y.doc
 [am-format]: https://automerge.org/automerge-binary-format-spec/
 [egwalker]: https://arxiv.org/abs/2409.14252
+[fugue]: https://arxiv.org/abs/2305.00583
+[move-list]: https://www.cl.cam.ac.uk/research/dtg/www/files/publications/public/mk428/list-move-papoc20.pdf
+[peritext]: https://inkandswitch.com/peritext/
+[crdt-paper]: https://www.cs.tufts.edu/~nr/cs257/archive/marc-shapiro/CRDTs_SSS-2011.pdf
+[gdocs-ot]: https://drive.googleblog.com/2010/09/whats-different-about-new-google-docs_22.html
+[gdocs-limit]: https://support.google.com/a/users/answer/9305685?hl=en
 
 No brief was weaker than these on log cut and start over. Undo had two gaps, a grouping window and a size cap, both
 now in B11 and B12.
+
+### 6.10 Known limits of the merge, and what would fix each
+
+Cris asked on 2026-12-21 where the bottleneck of conflict resolution is. The evidence and the sources are in
+`docs/research/bottlenecks.md`. This is the short list for Dipper itself. "Their number" means measured by someone
+else on their machine.
+
+What is at the state of the art: the ordering. FugueMax is proven to keep two people's text from mixing letter by
+letter, and the rules inside Yjs (YATA) and Automerge (RGA) still mix text in some cases ([Fugue paper][fugue],
+Table 1). One of those cases is edits from more than one replica ID per person, which is what Dipper has, since
+every page load makes a new ID.
+
+| # | Limit | Dipper today | What would fix it |
+| --- | --- | --- | --- |
+| 1 | An op is large on the wire and in the log | About 205 bytes per op. Their numbers: Yjs 29, the Fugue authors' TypeScript version 46. The log of automerge-paper is 53.2 MB; Automerge stores that document with its full history in 129 KB | B8, compact ops. The largest measured gap |
+| 2 | A tab keeps one object per op | About 300 bytes per op. 79.3 MB for automerge-paper, of which the text structure is 5.6 MB. A tab that joins from a snapshot starts small and then grows | B8, then keep ops as runs (NFR25) |
+| 3 | The join message is one frame | About 18 bytes per visible character as JSON. 1,000,000 characters would be about 18 MB, parsed in one go | B29, after B8 shrinks it |
+| 4 | Tombstones stay forever | 42 percent of the items in automerge-paper, stored inside runs | B7 measures it. Section 6.4 |
+| 5 | Many inserts at the same spot at the same time | Not measured. Neither trace has it (`docs/BENCHMARKS.md`) | B27 has a worst case. A slow result becomes its own brief |
+| 6 | The version vector gets one entry per page load that edited | Sent in every `hello`. Not measured | B7 records its size. No fix planned. Yjs has the same shape: a random client ID for each open copy of a document |
+| 7 | No move. Cut and paste is delete plus insert | Two people moving the same text at once duplicate it | Nothing. For a range of text "there is no known algorithm" ([Kleppmann 2020][move-list]). Accepted |
+| 8 | Plain text only | No bold, links or blocks | Future. Inline marks can anchor to character IDs. Blocks and tables are open research ([Peritext][peritext]) |
+| 9 | Memory between merges | The whole CRDT structure is always in memory | Stretch, only if Cris asks: the eg-walker idea, section 6.13 |
+
+Speed is not on the list. The core applies an op in about 1.4 microseconds, and a person types 5 to 10 characters
+a second. That is also why the core stays from scratch (Cris, 2026-12-21): a library would shrink rows 1 and 2 and
+fix none of the limits around the merge (fan out, presence, disk, the join message).
+
+### 6.11 Document records: ID, title, list and delete
+
+**Problem.** A document is known only by its name in `?doc=`. The name is also the file name on disk and the room
+name, so it cannot hold spaces or most languages, and renaming it would break every link. There is no list of
+documents and no delete (FR21 to FR23).
+
+**Options.**
+
+| Option | For | Against |
+| --- | --- | --- |
+| A. The name stays the ID and the title (today) | Nothing to build | No real titles. A rename breaks links and moves files |
+| B. A stable ID plus a small record on the relay. The relay decides (chosen) | Rename is free. One authority, so no merge rule and no clock in the core (NFR26) | The first metadata in Dipper. A rename needs a connection |
+| C. The title lives inside the CRDT document as a second object | A rename works offline | Needs a document that holds several objects (6.15), which is not built |
+
+**Choice: B.** A title changes rarely and needs one answer, which is the case for a single authority (6.1).
+
+- **ID.** What `?doc=` carries today, under the same rule (`isValidDocName`). It never changes. New document makes a
+  random ID in the page: 16 characters from `crypto.getRandomValues`. The core is not involved, so it stays free
+  of randomness (NFR11). Names typed by hand keep working as IDs.
+- **Record.** One file per document, `<data>/<doc>.meta.json`: `{format, id, title, createdAt, updatedAt,
+  deletedAt}`. Written as a temp file, synced, renamed. The server passes the time in as an argument, as it does
+  for everything else. A document with no record yet has the title "Untitled".
+- **Title.** 1 to 200 characters after trimming, no line breaks, any language.
+- **Protocol.** `welcome` carries `meta: {title}`. A new message `meta` goes both ways: a client sends
+  `{t: 'meta', title}`, the relay saves it and sends `meta` to everyone in the room, the sender included. The last
+  rename to reach the relay wins. With signed links (B6), a reader may not rename.
+- **List.** The relay cannot answer "which documents exist": a link is the only proof of access, and a list would
+  give away IDs (FR9). So the list is "documents opened on this device", kept in the browser: `{id, title,
+  lastOpened, link}`, updated on every open and every `meta`. The page with no `?doc=` shows it, newest first, with
+  New document. A list per person comes with accounts (FR13).
+- **Delete.** A new message `delete`. The relay sets `deletedAt`, sends everyone in the room the error `gone`,
+  closes the room, and answers every later `hello` for that ID with `gone`. The files stay on disk, so a mistake
+  can be undone: `scripts/restore-doc.mjs <id>` clears `deletedAt` on the relay's machine. Removing the files is
+  done by hand. On one machine with no key, anyone who can reach the relay may delete, which is only Cris. With
+  signed links, only a link with the role `owner` may delete (B6 gains that role).
+- **A tab that was offline** and comes back to a deleted document gets `gone`. The page says so and keeps its
+  unsent edits in the queue, so a restore does not lose them.
+
+### 6.12 Up to 100 people in one document
+
+**Where the design stands** (read in `relay.ts` and `sync.ts` at `0492666`):
+
+- The relay sends each `ops` message to every other person in the room the moment it arrives. The frame is encoded
+  once. Messages from different senders are not merged into one frame.
+- A tab sends its typed ops once per microtask, so about one message per keystroke. It sends its caret the same
+  way whenever the caret changes, with no limit per second.
+- The relay writes each message to disk and syncs before it acks (NFR5).
+
+So frames out grow with people times people. Worst case, as arithmetic and not as a measurement:
+
+| People typing at once | Messages in per second | Frames out per second, ops only | With caret updates too |
+| --- | --- | --- | --- |
+| 10 | 50 | 450 | about 900 |
+| 100 | 500 | 49,500 | about 99,000 |
+
+The causal check is not the limit: about 250,000 ops per second on one core (3.3). What nobody measured is the
+number of socket writes per second in one Node process, and one disk sync per message. B27 measures both with 10,
+50 and 100 simulated clients.
+
+**Three fixes, built only if B27 misses NFR23.** Each is its own small brief.
+
+| Brief | Fix | Cost |
+| --- | --- | --- |
+| B30 | Batch the fan out: collect what arrives within a short window (20 to 50 ms) and send one frame per person. Frames out stop growing with the number of typists: 100 people at 20 frames a second is 2,000 frames | Up to one window of delay, well inside 200 ms |
+| B31 | Limit caret updates to about 10 a second per person, sent in the same batch | A caret can trail by 100 ms |
+| B32 | Group the disk sync: one sync for all messages of a window, then ack them all | An ack arrives up to one window later. NFR5 still holds, because the ack still follows the sync |
+
+**Free hosting.** On Cris's Mac there is no daily quota. On Cloudflare's free plan the limit is messages per day,
+not people at once (`docs/DEPLOYMENT.md`, 3.4). B32 is what keeps rows written per day low there.
+
+**Why not more relays.** One relay per document is the pattern real products use: Figma's server is the authority
+for a file, and tldraw runs one room per document on Cloudflare Durable Objects (`docs/research/bottlenecks.md`).
+Section 6.6 stays a written plan.
+
+### 6.13 Very large documents
+
+**Target (NFR24).** 1,000,000 characters with a history of about 5,000,000 ops, usable in under 2 s. The largest
+measured document today is automerge-paper: 104,852 characters, 259,778 ops, 255 ms to open from its snapshot.
+
+The merge is not what stands in the way: 2,000 remote edits into a 400,000 character text take 13 ms in the editor
+binding (`docs/BENCHMARKS.md`). Three things do, in this order:
+
+1. **The size of everything stored and sent** (6.10, rows 1 and 2). B8 moves from future into phase 2. It is
+   designed after B28, the yardstick benchmark, so that it has a target taken from Yjs and Loro on the same
+   machine.
+2. **The join message** (6.10, row 3). B29 sends the snapshot in parts and lets the page draw between parts.
+3. **What the relay reads on open** (NFR7). Already planned: B9, then B5.
+
+**Stretch, a design note only if Cris asks: keep no CRDT structure between merges.** Eg-walker keeps the plain
+text and the ops as they were typed, builds the CRDT structure only to merge edits that happened at the same time,
+and then drops it. The paper measures 1 to 2 orders of magnitude less memory than the best CRDTs in the steady
+state, and a load that reads little more than the text ([Gentle and Kleppmann][egwalker]). Dipper's ops already
+record `pos` and `parents` next to the origins (`packages/core/src/types.ts`), so the op format would not change.
+It is a large change to the core and is not needed for NFR24.
+
+### 6.14 One language for now
+
+Cris asked on 2026-12-21 whether Rust, Go or Ruby beside TypeScript would give better code and a lighter process.
+The decision is TypeScript only, for these reasons. The sources are in `docs/research/bottlenecks.md`, section 3.
+
+| Part | Dipper measures | What is needed |
+| --- | --- | --- |
+| Apply one op in the core | About 1.4 microseconds | One frame, 16 ms |
+| Relay, check and log ops | About 250,000 ops per second on one core, not profiled | 500 per second for 100 fast typists |
+| Memory of a loaded document | 79.3 MB for automerge-paper | Too high, but from the data layout: Yjs holds that document in 3.3 MB in plain JavaScript (their number) |
+
+- **Rust compiled to WebAssembly.** Nothing is short of CPU, and what is too large comes from the layout, which
+  TypeScript can fix (B8). In two separate benchmarks the Rust and WebAssembly port of Yjs runs about 6 times
+  slower than Yjs when edits arrive one at a time, because every keystroke crosses the boundary. The bundle would
+  gain 1 to 3 MB (Automerge 1.7 MB and Loro 2.9 MB before compression, against 84 KB for Yjs), which works against
+  the phone target (NFR16). The fuzzer and the oracle would need a second home.
+- **Go for the relay.** The relay builds snapshots with the same core code as the browser (section 4). A Go relay
+  needs a second implementation of the merge that agrees with the first in every case, or a redesign. Step 2 of
+  hosting is Cloudflare Workers, where Go runs only through WebAssembly.
+- **Ruby.** Nothing in Dipper would get faster or simpler.
+
+**When to look again.** (1) After B8 and B28, a document at the NFR24 target still misses its memory or load
+target, and a profile shows the time in the core and not in JSON or the DOM. (2) B27 still misses NFR23 after B30
+to B32, and a profile shows the time in Node's socket handling. (3) A native app must share one core with the web.
+
+Code quality comes from the rules in NFR27, the fuzzer and tests written first. A language change does not add to
+those.
+
+### 6.15 A document as a container (future, design note only)
+
+Comments, a whiteboard and coding sessions (FR24 to FR26) are not planned. This note exists so that nothing built
+before them has to be undone.
+
+**What each needs.**
+
+- **Whiteboard.** Real products do not merge shapes with a text CRDT. Figma keeps a tree of objects, each a map of
+  properties, and the last writer wins per property with the server as the authority. Excalidraw lets the last
+  writer win per shape, with a version number and a "deleted" flag. In both, text inside a box is one whole value,
+  so two people editing one box lose one edit. Dipper could do better there: one small text CRDT per box.
+- **Coding sessions.** Code is plain text, so the text CRDT is already the right tool. New: several files in one
+  session. Running the code is a sandbox service with its own security design and no part of the merge.
+- **Comments.** A comment points at a range. The stable way is to anchor both ends to character IDs, as carets do
+  (FR5). Tombstones are what keep such anchors valid after the text around them is deleted, so collecting
+  tombstones (6.4, option C) would break comments.
+- **Access.** A merge rule cannot enforce who may write. The relay checks every op (6.5).
+
+**The one structural point.** Today a document is exactly one text. The op, the snapshot, the relay's flags and
+the presence state all assume it. All three features need the same thing: one document holds several objects, and
+each op says which object it is for. Already general: IDs `(agent, seq)`, the Lamport counter, version vectors, the
+causal check, the log store interface, undo by ID.
+
+**Decision.** Build none of it now. Reserve the shape: an op and a snapshot may later carry an object ID and a
+kind, and "the one text" is the default when they are absent. The log and the snapshot already carry a format
+version, so this can be added with a format bump. The cheapest moment is inside B8, which changes the op format
+anyway. B8's design must say how an object ID would fit, and must not build it.
 
 ## 7. Comparison with the Google Docs design Cris shared
 
@@ -451,7 +690,7 @@ The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper 
 | Object storage and CDN for the full document | Snapshot file next to the log | Same idea on one machine. Object storage in the many relays plan (6.6) |
 | Compaction worker through a queue when the room empties | Snapshot on last leave, plus a growth rule while ops arrive, in process | One process needs no queue. The log cut is the missing half (6.2) |
 | Consistent hashing on document ID | One relay, plan only | Needed for correctness in OT, only for efficiency here (6.1) |
-| API gateway, document service | None | One service with one job. No metadata to serve yet |
+| API gateway, document service | None. One small record per document, kept by the relay (6.11) | One service with one job. A title and a delete flag do not need a service |
 | Not in their design | Offline queue, presence anchored to characters, causal buffer, convergence fuzzer | These are the parts that show the CRDT works |
 
 ## 8. Build plan
@@ -465,28 +704,45 @@ risk. Every PR leaves the app working. Start no brief before Cris approves it.
 | Order | Brief | Branch | What a person gets | Size |
 | --- | --- | --- | --- | --- |
 | 1 | B10 | `chore/latency-e2e` | Nothing new. A baseline: how fast a keystroke shows, here and in another tab | Small |
-| 2 | B11 | `feat/undo-core` | Nothing visible yet. Undo and redo exist in the core, tested | Small |
-| 3 | B12 | `feat/undo-keys` | Ctrl+Z and Ctrl+Shift+Z work in both editors | Small |
-| 4 | B2 | `fix/silent-link` | A tab that lost its link notices within 30 s and reconnects | Small |
-| 5 | B1 | `fix/snapshot-retry-wait` | A full disk no longer slows the relay down | Small |
+| 2 | B27 | `chore/load-test` | Nothing new. Numbers for 10, 50 and 100 people in one document | Small |
+| 3 | B11 | `feat/undo-core` | Nothing visible yet. Undo and redo exist in the core, tested | Small |
+| 4 | B12 | `feat/undo-keys` | Ctrl+Z and Ctrl+Shift+Z work in both editors | Small |
+| 5 | B24 | `feat/doc-title` | A document has a title that anyone in it can rename. The link stays the same | Small to medium |
+| 6 | B25 | `feat/doc-list` | A start page: the documents opened on this device, and New document | Small |
+| 7 | B26 | `feat/doc-delete` | The owner can delete a document. It can be restored on the relay | Small |
+| 8 | B2 | `fix/silent-link` | A tab that lost its link notices within 30 s and reconnects | Small |
+| 9 | B1 | `fix/snapshot-retry-wait` | A full disk no longer slows the relay down | Small |
+| 10 | B33 | `docs/code-map` | Nothing visible. A one page code map, and a test that the core imports nothing from the other packages | Small |
 
-End of phase 1: the MVP sentence holds, a person can undo a mistake, and the latency targets have numbers.
+End of phase 1: the MVP sentence holds, a person can undo a mistake, create, find, rename and delete a document,
+and the latency and load targets have numbers.
+
+Held ready, built only if B27 misses NFR23 (section 6.12): B30 `feat/fanout-batch`, B31 `feat/caret-rate`, B32
+`feat/group-sync`. Each is small. B32 is needed anyway before B22, because of the daily limits on Cloudflare's free
+plan (`docs/DEPLOYMENT.md`, 3.4).
 
 ### 8.2 Phase 2: harden storage
 
 | Order | Brief | Branch | What a person gets | Size |
 | --- | --- | --- | --- | --- |
-| 6 | B7 | `chore/bench-tombstones` | Nothing visible. Numbers to decide on tombstone text | Small |
-| 7 | B3 | `chore/relay-flags-from-snapshot` | Nothing visible. The relay can open from a snapshot | Small |
-| 8 | B9 | `feat/snapshot-by-size` | Nothing visible. Snapshots keep pace with the log | Small |
-| 9 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
-| 10 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
+| 1 | B7 | `chore/bench-tombstones` | Nothing visible. Numbers to decide on tombstone text | Small |
+| 2 | B28 | `chore/bench-yardstick` | Nothing visible. Dipper next to Yjs and Loro on one machine: time, memory, file size, bytes per op | Small |
+| 3 | B3 | `chore/relay-flags-from-snapshot` | Nothing visible. The relay can open from a snapshot | Small |
+| 4 | B9 | `feat/snapshot-by-size` | Nothing visible. Snapshots keep pace with the log | Small |
+| 5 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
+| 6 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
+| 7 | B8 | `docs/compact-ops-design`, then `feat/compact-ops` | Nothing visible. Ops and the log shrink toward the sizes B28 measured for the libraries. Design first, code after Cris's yes | Large |
+| 8 | B29 | `feat/welcome-parts` | A very large document opens in parts and the page stays usable while it loads | Medium |
+
+End of phase 2: a document can live for years and reach the size in NFR24, and Dipper's numbers stand next to the
+libraries' numbers from the same machine.
 
 ### 8.2a Phases 3 and 4: online, then phones
 
 Planned in `docs/DEPLOYMENT.md`, section 6, with briefs B13 to B23 and B6 in `docs/BRIEFS.md`. Hosting is free
 only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris's answers of 2026-12-21 are in
-`docs/DEPLOYMENT.md`, section 7. Phase 1 comes first, since B2 and B12 feed the phone work.
+`docs/DEPLOYMENT.md`, section 7. Phase 1 comes first, since B2 and B12 feed the phone work, and B24 and B26 add the
+messages that B6 must guard.
 
 ### 8.3 Future, kept and not scheduled
 
@@ -494,18 +750,26 @@ only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris'
 | --- | --- | --- |
 | Section 6.5, option A | Accounts (FR13) | A project of its own. Comes after signed links |
 | Section 6.2, archive | Version history (FR12) | The archive keeps it possible. Needs its own design |
-| B8 | Compact ops, design only | The largest change. Best after B5 |
-| Section 6.6 | Many relays, more than about 10 people per document | One relay is enough for the MVP target (Cris, 2026-12-14) |
-| Section 6.4, option C | Collect tombstones | Trades a correctness guarantee for memory |
+| Section 6.6 | Many relays | One relay per document is enough for the 100 people target (6.12) |
+| Section 6.4, option C | Collect tombstones | Trades a correctness guarantee for memory, and would break comment anchors (6.15) |
+| Section 6.15 | Comments (FR24), a whiteboard (FR25), coding sessions (FR26) | Each needs a document that holds several objects. B8 reserves the shape and builds none of it |
+| Open question | File sharing | Cris has not said yet whether it means sharing by link (FR9, planned) or attaching files (not planned) |
+| Section 6.13 | No CRDT structure between merges, the eg-walker idea | A large change to the core. Not needed for NFR24. A design note only if Cris asks |
+| Section 6.14 | A second language | Nothing is short of CPU. Three written triggers say when to look again |
+| `docs/DEPLOYMENT.md`, 3.4 | Regular heavy use by 100 people on free hosting | Cloudflare's free plan limits messages per day. A paid plan or Cris's Mac lifts it |
 
 ### 8.4 Dependencies and risks
 
-- B12 needs B11. B5 needs B3, B4 and B9. Nothing else depends on another brief.
+- B12 needs B11. B25 and B26 need B24. B5 needs B3, B4 and B9. B8 needs B5 and B28. B29 needs B8. B30, B31 and B32
+  need B27. Nothing else in phases 1 and 2 depends on another brief.
 - B1 and B9 both change when a snapshot is taken (`takeSnapshot`, `snapshotDue`). Whichever merges second rebases on
   the first and keeps both tests.
-- B2, B4 and B6 each raise the protocol version. Whichever merges later raises it again from what is on `qa`. Undo
-  (B11, B12) does not touch the protocol.
-- Highest risk: B4 (start over) and B5 (the first change that moves stored data). Both have fuzz tests as their guard.
+- B2, B4, B6, B24, B26, B29 and the code part of B8 each raise the protocol version. Whichever merges later raises
+  it again from what is on `qa`. Undo (B11, B12) does not touch the protocol.
+- B6 (phase 3) must guard the messages that B24 and B26 add: a reader may not rename, and only an owner link may
+  delete (6.11).
+- Highest risk: B4 (start over), B5 (the first change that moves stored data) and B8 (the op format, the log and the
+  wire at once). All three have fuzz tests as their guard, and B8 is designed on paper first.
 
 ### 8.5 Requirements and the brief behind each
 
@@ -513,9 +777,12 @@ only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris'
 | --- | --- | --- |
 | FR1 to FR8 | Built (M1 to M6) | None |
 | FR11 undo and redo | B11, B12 | Keeping the undo list across a reload. Future |
+| FR21 title and rename | B24 | A rename while offline. Not planned: the relay decides (6.11) |
+| FR22 document list | B25 | The list is per device until accounts exist (FR13) |
+| FR23 delete | B26 | Removing the files of a deleted document is done by hand |
 | FR10 start over | B4 | None |
 | FR9 | B6, phase 3 (8.2a) | None |
-| FR12, FR13 | Future (8.3) | Not scheduled on purpose |
+| FR12, FR13, FR24 to FR26 | Future (8.3) | Not scheduled on purpose |
 | NFR1, NFR5, NFR8, NFR11 | Met today | None |
 | NFR2, NFR3 latency | B10 | None after B10 |
 | NFR4 no lost edits | Met | A tab killed within milliseconds of a keystroke. Accepted limit |
@@ -524,7 +791,12 @@ only: Cris's Mac with Tailscale Funnel first, then Cloudflare's free plan. Cris'
 | NFR9 access | B6, B14, phase 3 | None |
 | NFR10 heal by itself | B2 (client side), B15 (relay side) | None |
 | NFR12 undo speed | B11 measures it | None |
-| Section 6.7 | B1, B2, B4, B5 | Splitting a large welcome into parts. No brief. Not urgent: 1.92 MB for automerge-paper |
+| NFR23 people per document | B27 measures it. B30, B31, B32 if it misses | Free hosting limits messages per day (`docs/DEPLOYMENT.md`, 3.4) |
+| NFR24 very large documents | B8, B29, with B9 and B5 | The target is checked with a generated document, since no real trace is that large |
+| NFR25 memory of an open tab | B28 sets the target, B8 meets it | None after B8, if the target is met |
+| NFR26 one authority | B24, B26, B6 | None |
+| NFR27 easy to change | B33 | The notes per algorithm are kept up by each brief (`docs/BRIEFS.md`, rules) |
+| Section 6.7 | B1, B2, B4, B5, B29 | None |
 
 ## 9. Decisions and open questions
 
@@ -545,3 +817,20 @@ Second round, 2026-12-14:
 
 Third round, settled: $0 with no card on file (2026-12-14); free hosting, friends anywhere and no store app
 (2026-12-21). See `docs/DEPLOYMENT.md`, section 7.
+
+Fourth round, 2026-12-21, after Cris listed his requirements and the research in `docs/research/bottlenecks.md`:
+
+9. Documents get a title apart from the ID, a list on the device, a rename and a delete by the owner, in phase 1
+   (FR21 to FR23, section 6.11).
+10. People per document: 10 is the MVP promise, measured. 100 is the next target, with a load test at 10, 50 and
+    100 (NFR23, B27). This replaces item 3.
+11. "Massive" means 1,000,000 characters, usable in under 2 s (NFR24). Compact ops (B8) move into phase 2. This
+    replaces item 4.
+12. Consistency is written as strong eventual consistency for text, with the relay as the one authority for
+    document records and access (NFR1, NFR26, section 6.1).
+13. Offline editing stays as built (FR4).
+14. The core stays written from scratch. Libraries appear only in a yardstick benchmark (B28), which needs one line
+    changed in `AGENTS.md` when that brief is approved.
+15. TypeScript only for now. Section 6.14 says when to look again.
+
+Open: what "file sharing" means (section 2).
