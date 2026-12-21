@@ -1,6 +1,6 @@
 # Dipper research summary
 
-This file merges the four research notes in `docs/research/`. Each note cites its sources and was checked claim by claim against them. Read this file for the conclusions and the notes for the evidence.
+This file merges the research notes in `docs/research/`. Each note cites its sources and was checked claim by claim against them. Read this file for the conclusions and the notes for the evidence.
 
 | Note | Question |
 | --- | --- |
@@ -8,6 +8,7 @@ This file merges the four research notes in `docs/research/`. Each note cites it
 | [system-design.md](research/system-design.md) | How real products sync, persist and show presence |
 | [testing.md](research/testing.md) | How CRDTs are verified and benchmarked |
 | [differentiation.md](research/differentiation.md) | What similar projects skip, and what would stand out |
+| [bottlenecks.md](research/bottlenecks.md) | What CRDT libraries and OT still struggle with, from scratch against a library, a second language (added 2026-12-21) |
 
 ## 1. The interleaving problem
 
@@ -99,3 +100,15 @@ A time-travel slider is optional and the first thing to cut (Loro already ships 
 - M5: relay persists the op log with a server sequence number, two-way version-vector handshake, algorithm tag in every message, side-by-side demo and fault lab.
 - M6: snapshot plus tail log, IndexedDB queue cleared on ack, presence with 15 s heartbeat and 30 s timeout.
 - Out of scope: tombstone garbage collection, multi-server routing, YATA implementation.
+
+## 8. Bottlenecks, libraries and languages (2026-12-21)
+
+Added after M6, when Cris asked whether a CRDT written from scratch can beat the libraries. The evidence is in [bottlenecks.md](research/bottlenecks.md).
+
+- **The merge rule is not where Dipper is behind.** FugueMax is proven to keep concurrent text from mixing. The rules inside Yjs (YATA) and Automerge (RGA) still mix text in some cases (Fugue paper, Table 1).
+- **The format is.** One op costs about 205 bytes in Dipper's log and on the wire. Yjs sends 29 bytes per op and the Fugue authors' TypeScript version 46 (their numbers). Dipper's log for automerge-paper is 53.2 MB. Automerge stores the same document with its full history in 129 KB (their number).
+- **Speed is not a reason to pick a library or a language.** Dipper applies an op in about 1.4 microseconds. Every serious library is far faster than typing needs.
+- **Memory is where from scratch could beat most libraries,** with the eg-walker idea: keep the text and a compact log, and build the CRDT structure only while merging concurrent edits. Dipper's ops already record `pos` and `parents`, which is what that needs.
+- **A second language would not pay off now.** Rust compiled to WebAssembly is often slower in a browser when every keystroke crosses the boundary (Y-Wasm is about 6 times slower than Yjs in two benchmarks). A Go relay would need a second copy of the merge code.
+
+**Decisions this changes in the plan (Cris, 2026-12-21):** the core stays from scratch and in TypeScript. Compact ops (B8) move into phase 2. A yardstick benchmark (B28) measures Dipper next to Yjs and Loro on one machine. A load test (B27) measures 10, 50 and 100 people in one document. Details in `docs/SYSTEM-DESIGN.md`, sections 6.10 to 6.15.
