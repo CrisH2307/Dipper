@@ -398,3 +398,19 @@ Not proven, not done:
 - With other replicas editing, where text comes back is a choice, not a proof: after the nearest visible character to its left. The tests check that replicas converge and that undo only touches its own characters, not that the place is the one a person expects in every case.
 - Undo of a cut of 10,000 characters took 12.3 to 12.9 ms, close to one frame on this machine. At 50,000 characters undo is over a frame, as the plain paste is.
 - Also in this PR, docs only: Cris's answer on what "file sharing" means is in `docs/SYSTEM-DESIGN.md`, sections 2, 8.3 and 9.
+
+## Load test with 10, 50 and 100 people (2026-12-21)
+
+Brief B27. It changes no shipped code. `npm run bench:load` starts the real relay in one process and 10, 50 or 100 real clients in a second one, and measures how long an edit takes to reach the others.
+
+Numbers (`docs/BENCHMARKS.md`, "Load"), two runs on one machine: with 100 people and 10 typing, p95 from typed to applied at another client was 3.0 and 3.4 ms, and the relay used about a tenth of one core. NFR23 holds there, so B30, B31 and B32 are not asked for by this test. Every client ended with the same text in every case.
+
+Found on the way: an op lists one causal parent per person typing at the same time, so it grows from about 229 bytes with 1 person typing to about 2,500 with 100. Recorded in `docs/SYSTEM-DESIGN.md`, 6.10, row 5, for B8.
+
+Checked: `npm run build` and `npm run typecheck` pass. `npm test`: 40 files, 567 tests pass, none new, since this brief adds a script and no tests. `npm run bench:load` ran to the end twice and exited 0.
+
+Not proven, not done:
+
+- The worst case (100 people all typing at one place) says little about the relay. The process that plays the clients fell behind and made about 200 ops a second of the 500 asked for.
+- One machine, loopback, no browser, inserts only, one document, a data center disk. Nothing here is a number for the internet or for Cris's Mac.
+- The relay's ceiling was not found. At 100 people and 10 typing it had about nine tenths of a core left.
