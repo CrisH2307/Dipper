@@ -6,12 +6,14 @@ done list, open the PR. Every PR must leave the app working.
 
 The briefs are numbered in the order they were written, not the order to build them. Build order, by phase:
 
-- **Phase 1, finish the MVP:** B10, B11, B12, B2, B1.
-- **Phase 2, harden storage:** B7, B3, B9, B4, B5.
+- **Phase 1, finish the MVP:** B10, B27, B11, B12, B24, B25, B26, B2, B1, B33.
+- **Phase 2, harden storage:** B7, B28, B3, B9, B4, B5, B8, B29.
+- **Held, built only when their brief says so:** B30, B31, B32. B27 decides for all three, and B32 is also needed
+  before B22.
 - **Phase 3, online for friends, free (Cris's answers, 2026-12-21):** step 1 on Cris's Mac: B13, B6, B14, B15, B16.
   Step 2 on Cloudflare's free plan: B22, B23. Plan in `docs/DEPLOYMENT.md`.
 - **Phase 4, phones, web app with no store (Cris's answers, 2026-12-21):** B17, B18, B19, B20, B21.
-- **Future, kept and not scheduled:** B8. Start one only when Cris asks.
+- **Future, kept and not scheduled:** designs only, in `docs/SYSTEM-DESIGN.md`, section 8.3. No brief yet.
 
 Start no brief before Cris approves it.
 
@@ -27,8 +29,10 @@ Start no brief before Cris approves it.
 - Record each choice with a short "why" in `docs/DESIGN.md` and each number in `docs/BENCHMARKS.md`. Add a line to
   `docs/PROGRESS.md`.
 - No new dependency without Cris's yes.
-- B2, B4 and B6 each raise the protocol version. Raise it by one from what is on `qa` when the branch is cut, and
-  again on rebase if another of them merged first. A number is never reused.
+- B2, B4, B6, B24, B26, B29 and the code part of B8 each raise the protocol version. Raise it by one from what is
+  on `qa` when the branch is cut, and again on rebase if another of them merged first. A number is never reused.
+- A brief that adds or changes an algorithm in the core adds or updates its note in `docs/DESIGN.md`: what it
+  guarantees, its cost in time and memory, and the test that proves it (NFR27).
 - Order and dependencies are in `docs/SYSTEM-DESIGN.md`, sections 8.1 to 8.4. Each brief also says what it needs
   first.
 
@@ -175,7 +179,9 @@ must not listen on a public address without it. Build it after B13.
 - **Design:** `docs/SYSTEM-DESIGN.md`, section 6.5. Token is `payload.signature`, both base64url, payload
   `{doc, role, exp}`, signature HMAC-SHA256 with the key from `DIPPER_KEY`, checked with `node:crypto`
   (`timingSafeEqual`). Sent in `hello`. The page reads it from the URL fragment `#t=`. New error code `forbidden`.
-  Readers may not send `ops`. The upgrade checks `Origin` against `DIPPER_ORIGINS`. No key set: today's behaviour,
+  Readers may not send `ops`, and once B24 and B26 exist, not `meta` or `delete` either. A third role, `owner`, may
+  do everything a writer may and is the only one that may send `delete` (`docs/SYSTEM-DESIGN.md`, section 6.11).
+  The upgrade checks `Origin` against `DIPPER_ORIGINS`. No key set: today's behaviour,
   and starting on an address other than `127.0.0.1` without a key is refused. Protocol version goes up by one.
 - **Files likely touched:** new `packages/server/src/auth.ts`, `packages/server/src/server.ts`,
   `packages/server/src/main.ts`, `packages/server/src/relay.ts`, `packages/core/src/protocol.ts`,
@@ -200,7 +206,9 @@ must not listen on a public address without it. Build it after B13.
   (`docs/SYSTEM-DESIGN.md`, section 6.4, option B).
 - **Design:** a benchmark only. On automerge-paper and friendsforever, report: share of items that are tombstones,
   share of runs that are all deleted, snapshot bytes with and without the deleted characters' text, store heap with
-  and without it. Also search the code for any read of a deleted item's `content` and list each place. Yjs can drop
+  and without it. Also search the code for any read of a deleted item's `content` and list each place. Also record
+  how many agents the version vector of each trace holds and the bytes of a `hello` that carries it
+  (`docs/SYSTEM-DESIGN.md`, section 6.10, row 6). Yjs can drop
   old content of deleted items and says to turn that off to restore old versions (`docs/SYSTEM-DESIGN.md`, section
   6.9), so option B is a known choice; the open question is what it saves here.
 - **Files likely touched:** a new script under `packages/core/bench/`, a `bench:tombstones` entry in `package.json`,
@@ -213,24 +221,33 @@ must not listen on a public address without it. Build it after B13.
 - **Risk:** low. It changes no shipped code.
 - **Out of scope:** changing the snapshot format.
 
-## B8. Compact ops on the wire and in the log (future, design only)
+## B8. Compact ops on the wire, in the log and in memory (phase 2, design first)
 
-Not scheduled (Cris, 2026-12-14): design it later, after phase 2.
+Moved from future into phase 2 (Cris, 2026-12-21). It is the largest measured gap between Dipper and the libraries
+(`docs/SYSTEM-DESIGN.md`, sections 6.10 and 6.13). Two PRs: the design, then the code after Cris's yes.
 
-- **Branch:** `feat/compact-ops`
-- **Goal:** one op per character costs about 205 bytes each in the log and on the wire. Decide how to send and store
-  typed runs as one op, the way the snapshot stores runs.
-- **Design:** this brief writes the design, not the code. A new section in `docs/DESIGN.md` that answers: the run
-  rule (it must be the same `canJoin` rule the tree store uses), how the relay's causal check accepts a run, how an
-  old log still loads, what the protocol version change is, and the test plan for the code PR that follows.
-- **Files likely touched:** `docs/DESIGN.md` only.
-- **Test that proves it:** none. It is a design.
-- **Done when:** the section answers all five points and Cris says yes to it. Then a new code brief is written from
-  it.
-- **Depends on:** Cris's yes to designing it at all (`docs/SYSTEM-DESIGN.md`, section 9). Best after B5, so the log
-  format changes once at a time.
-- **Risk:** it touches the core, the protocol, the relay and the log format at once. It is the largest win for disk
-  and bandwidth, and also the largest change.
+- **Branch:** `docs/compact-ops-design` for the design, then `feat/compact-ops` for the code.
+- **Goal:** one op per character costs about 205 bytes in the log and on the wire, and about 300 bytes in the memory
+  of a tab. Decide how to send, store and keep a typed run as one op, the way the snapshot stores runs, and reach
+  the two targets B28 proposes (bytes per op on the wire, heap for automerge-paper).
+- **Design:** the first PR writes the design, not the code. A new section in `docs/DESIGN.md` that answers: the run
+  rule (it must be the same `canJoin` rule the tree store uses), how a run of deletes is written, how the relay's
+  causal check accepts a run, how `Doc` keeps its log as runs so that a tab holds no object per character, how an
+  old log and an old archive still load, what the protocol version change is, how the undo list (B11) and the
+  start over path (B4) see runs, how an object ID and a kind would later fit into an op and a snapshot without
+  building them (`docs/SYSTEM-DESIGN.md`, section 6.15), and the test plan for the code PR. JSON stays the format
+  in this brief; a binary form is a later question that the numbers decide.
+- **Files likely touched:** `docs/DESIGN.md` only, in the first PR.
+- **Test that proves it:** none for the design. The test plan it writes must include: the fuzzer runs with runs on,
+  a log written before the change loads to the same document after it, and the B28 script shows the two targets
+  are met.
+- **Done when:** the section answers every point and Cris says yes to it. Then a code brief is written from it and
+  takes the number B34.
+- **Depends on:** B28, for the targets. Best after B5, so the log format changes once at a time.
+- **Risk:** it touches the core, the protocol, the relay and the log format at once. It is the largest win for disk,
+  bandwidth and memory, and also the largest change. That is why the design is its own PR.
+- **Out of scope:** a binary format, compression of the archive, keeping no CRDT structure between merges
+  (`docs/SYSTEM-DESIGN.md`, section 6.13, a design note only if Cris asks).
 
 ## B9. Take a snapshot by log bytes, not op count
 
@@ -614,9 +631,12 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 - **Done when:** the tests pass, `npm run e2e` passes against `wrangler dev` with `?relay=`, and the measured numbers
   show a three person, two hour session stays under the free daily limits, or the report says by how much it does
   not.
-- **Depends on:** B6, B14.
-- **Risk:** sessions after hibernation (the `resume` design). Rows written is the tightest free limit; if one row per
-  batch is too many, report before batching writes, because a batch written later than its ack would break NFR5.
+- **Depends on:** B6, B14, B32. Also carries `meta`, `delete` and the document record from B24 and B26 into the
+  object, with the record in the same SQLite.
+- **Risk:** sessions after hibernation (the `resume` design). Rows written is the tightest free limit. B32 already
+  writes one batch per window and acks only after the write, so NFR5 holds; the open question for this brief is
+  which window keeps a busy evening under 100,000 rows (`docs/DEPLOYMENT.md`, 3.4), and whether an index entry
+  counts as a second row.
 - **Out of scope:** deploying (B23), a custom domain, many documents per object.
 
 ## B23. Deploy to Cloudflare for free, with backups
