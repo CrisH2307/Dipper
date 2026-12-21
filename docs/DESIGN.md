@@ -428,7 +428,11 @@ Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md
 
 **Real clients, not raw sockets.** Each client is a `Doc`, a `SyncClient` and an offline queue, as in the page. A raw socket that only counts frames would be cheaper to run, but it would not check that the text converges, and the script is also a convergence test: it exits 0 only if every client ends with the same text and every op was timed at every other client.
 
-**The script reports how late its own event loop ran.** With 100 clients in one process, that process can be the slow part. Without this number a slow row would be blamed on the relay. In the worst case it was the client process that fell behind.
+**The script reports how late its own event loop ran.** With 100 clients in one process, that process can be the slow part. Without this number a slow row would be blamed on the relay. In the worst case it was the client process that fell behind, and the script prints a note under the table when that happens.
+
+**It waits for the backlog before it compares.** After the measured time the typing stops, and the script waits until every client holds every op, up to `--settle` seconds. A client that is behind is not a client that lost edits, and only the wait can tell the two apart. The first version waited 60 s at most and then failed, which is what happened on a faster machine (`docs/BENCHMARKS.md`, "Load"). A failure now names its check: not caught up in time, texts differ, deliveries missing, or relay errors.
+
+**Typing keeps its rate.** A timer that fires late types the characters it missed. Otherwise a busy machine would quietly test a lighter load than a fast one, and the numbers of two machines could not be compared.
 
 **A typing client sends its caret with every character.** The page does, since the caret moves when a character is typed. The other clients move their caret once a second.
 
