@@ -13,8 +13,8 @@ in `docs/BENCHMARKS.md`.
 | Branch | State |
 | --- | --- |
 | `main` | `8c524fb`. Only the pull request template. Nothing was released. No PR from `qa` to `main` exists. |
-| `qa` | `06104ec` on 2026-12-13. Milestones M1 to M6, the README and PRs 9 to 15 are merged here. CI on `qa` was green after the last merge. |
-| Open work | PR 16, `perf/batch-remote-ops`: the editor redraws once per message. See "Where the work stands". On top of it, PR 17, `perf/textarea-one-write`: the textarea editor writes its value once per message. On top of that, the PR from `perf/emoji-positions`: a text with emoji is as fast as one without. |
+| `qa` | `0492666` on 2026-12-13. Milestones M1 to M6, the README and PRs 9 to 18 are merged here. CI on `qa` (test, e2e, fuzz) was green after the last merge. |
+| Open work | None in code. The next work is planned in `docs/SYSTEM-DESIGN.md` and `docs/BRIEFS.md`, and waits for Cris to approve each brief. |
 
 ## Merged pull requests
 
@@ -64,13 +64,13 @@ already stores all ops of one tick with one call. The sender was not changed.
 
 ## What is left, in order
 
-1. Cris merges PR 16 into `qa`, then PR 17, then the PR from `perf/emoji-positions`. Each is built on the one before.
-2. A snapshot that cannot be saved (full disk) is rebuilt with every batch of ops. Add a wait before the next try.
-3. A link that goes silent without closing: the sync client has no timer that notices it. Add one and test it.
-4. Optional: Firefox and WebKit projects for the browser tests. A compact op format for the log and the wire.
+PRs 16, 17 and 18 are merged. The rest is now the build plan in `docs/SYSTEM-DESIGN.md`, section 8, with one brief
+per PR in `docs/BRIEFS.md`. Phase 1 finishes the MVP: latency numbers (B10), undo and redo (B11, B12), then the two
+items this list used to name, noticing a link that goes silent (B2) and a wait before retrying a snapshot that failed
+to save (B1). Still optional and not in the plan: Firefox and WebKit projects for the browser tests.
 
-Not to be started unless Cris asks: the eg-walker stretch goal, a real undo feature, the release PR from `qa` to
-`main`, an architecture write-up, a demo GIF, any new research track, any new dependency.
+Not to be started unless Cris asks: the eg-walker stretch goal, the release PR from `qa` to
+`main`, a demo GIF, any new research track, any new dependency.
 
 ## Not verified
 
@@ -89,7 +89,7 @@ Node 22.18 or newer.
 ```bash
 npm ci                    # install
 npm run typecheck         # all packages and the browser tests
-npm test                  # unit and property tests (541 with the three open PRs)
+npm test                  # unit and property tests (541 on qa after PR 18)
 npm run fuzz              # convergence fuzzer, 10,000 seeded runs per ordering
 npm run bench             # editing traces, about 13 minutes
 npm run bench:order       # ops delivered out of order

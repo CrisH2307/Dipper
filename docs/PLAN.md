@@ -187,3 +187,8 @@ Decisions 1 and 2 need the owner's answer before M1. The rest follow the recomme
 3. Restart the server. Reload. The document is still there.
 4. Open the compare page and run A.1.8: RGA shows `axb`, FugueMax does not interleave.
 5. Open the fault lab, enter a seed, and step through the replay.
+
+## 8. After M6
+
+M1 to M6 are built. The next work is planned in `docs/SYSTEM-DESIGN.md` (requirements, design, deep dives and a
+build plan in phases, undo first) and broken into one brief per PR in `docs/BRIEFS.md`. No brief starts before Cris approves it.
