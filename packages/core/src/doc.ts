@@ -178,6 +178,11 @@ export class Doc {
     return id.seq < (this.next.get(id.agent) ?? 0)
   }
 
+  /** True when the character with this ID has arrived here and is not deleted. */
+  isVisible(id: Id): boolean {
+    return this.store.byId(id)?.deleted === false
+  }
+
   /**
    * A caret at visible position `pos`, as the ID of the character to its
    * left, or null for the start of the document. Stored this way a caret
