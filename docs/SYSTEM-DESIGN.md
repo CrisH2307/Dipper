@@ -17,19 +17,24 @@ end up with the same text, using a CRDT written from scratch.
 Most of the MVP is built (M1 to M6). One part is missing: a person who types something wrong cannot undo it
 (Ctrl+Z does nothing today, `docs/DESIGN.md`, M5). Undo is now part of the MVP.
 
+Cris's requirements of 2026-12-21 add document handling to the MVP: a title that can be renamed, a list of
+documents, and a delete (FR21 to FR23). They also set two targets that reach past the MVP: up to 100 people in one
+document (NFR23) and documents of 1,000,000 characters (NFR24).
+
 The plan is built in phases, so that coding agents build small things that work first and expand after (section 8).
 Every PR leaves the app working.
 
 | Phase | What | Why now or later |
 | --- | --- | --- |
-| 1. Finish the MVP | Undo and redo of your own edits, noticing a silent link, a wait after a failed snapshot save, measured latency | The simple functions must work well before anything grows |
-| 2. Harden storage | Measure tombstones, snapshot by size, start over, cut the log into an archive | Lets a document live for a long time without slowing down. Keeps history so it can be added later |
+| 1. Finish the MVP | Measured latency and load, undo and redo of your own edits, a title, a document list and a delete, noticing a silent link, a wait after a failed snapshot save, a code map | The simple functions must work well before anything grows |
+| 2. Harden storage | Measure tombstones, a yardstick against the libraries, snapshot by size, start over, cut the log into an archive, compact ops, a join message in parts | Lets a document live for a long time and grow to 1,000,000 characters without slowing down. Keeps history so it can be added later |
 | 3. Online for friends, free | One port, signed links (B6, moved from future), limits, dead socket drop, sharing from Cris's Mac, then Cloudflare's free plan | Friends reach it from anywhere. Plan in `docs/DEPLOYMENT.md` |
 | 4. Phones, no store app | Phone layout, resume after sleep, undo buttons, composing keyboards, a local copy, Add to Home Screen | The Google Docs phone app use case, in the browser. Plan in `docs/DEPLOYMENT.md` |
-| Future | Version history, accounts, compact ops, many relays, more than about 10 people per document, a store app | Kept as written requirements and designs. Not scheduled until Cris asks |
+| Future | Version history, accounts, comments, a whiteboard, coding sessions, many relays, a store app | Kept as written requirements and designs. Not scheduled until Cris asks |
 
-Out of scope, and why: rich text, images and comments (a different data model), and the eg-walker stretch (not
-started unless Cris asks).
+Out of scope, and why: rich text and images (a different data model), and the eg-walker stretch (not started
+unless Cris asks). Comments, a whiteboard and coding sessions are future requirements (FR24 to FR26). Section 6.15
+says what they need, so that nothing built now blocks them.
 
 ## 2. Functional requirements
 
@@ -51,6 +56,9 @@ To build next:
 | ID | Requirement | Phase | Brief |
 | --- | --- | --- | --- |
 | FR11 | Undo and redo your own edits with Ctrl+Z and Ctrl+Shift+Z (Cmd on a Mac). Undo never takes back what someone else typed. | 1 | B11, B12 |
+| FR21 | A document has a title in any language, apart from its ID. Renaming it changes no link. Everyone in the document sees the new title. | 1 | B24, section 6.11 |
+| FR22 | A start page lists the documents opened on this device, newest first, and has a New document button. | 1 | B25, section 6.11 |
+| FR23 | The owner can delete a document. Nobody can open it after that. It can be restored on the relay. | 1 | B26, section 6.11 |
 | FR10 | A client that was away for a long time still syncs, keeping its own unsent edits. | 2 | B4 |
 
 Future, kept as requirements, not scheduled:
@@ -60,6 +68,15 @@ Future, kept as requirements, not scheduled:
 | FR9 | Open a document only with a link that grants it. A link grants read or write. | B6, section 6.5 |
 | FR12 | Version history: see the document as it was at an earlier time. | Section 6.2 keeps the old log in an archive so this stays possible |
 | FR13 | User accounts: sign in, and give a person access to a document. | Section 6.5, option A |
+| FR24 | Comments on a range of text. | Section 6.15 |
+| FR25 | A whiteboard: draw boxes and write in them, to brainstorm together. | Section 6.15 |
+| FR26 | A coding session: several files, edited together. | Section 6.15 |
+
+Open question for Cris: "file sharing" in his list of 2026-12-21. Sharing a document by link is FR9 and FR15.
+Attaching files inside a document is not planned anywhere. It gets a requirement when he says which one he means.
+
+Offline editing was in the same list as a future item. It is already built (FR4), and it stays: with a CRDT it is
+the same code path as a slow network (Cris, 2026-12-21).
 
 ## 3. Non-functional requirements
 
@@ -69,9 +86,9 @@ Future, kept as requirements, not scheduled:
 
 | ID | Requirement | Target or check | Today |
 | --- | --- | --- | --- |
-| NFR1 | Convergence: after all messages arrive, every replica holds the same items in the same order. | `npm run fuzz`, 10,000 seeds per ordering, on every PR | Met, checked in CI |
+| NFR1 | Strong eventual consistency: replicas that received the same ops hold the same items in the same order, with no round of agreement (section 6.1). | `npm run fuzz`, 10,000 seeds per ordering, on every PR | Met, checked in CI |
 | NFR2 | A keystroke shows in the local editor with no network wait. | Under 16 ms (one frame) per keystroke | Core apply is about 1.4 microseconds per op (357 ms for 259,778 ops, automerge-paper). Browser frame time not measured (B10) |
-| NFR3 | An edit shows in another tab soon. | Under 200 ms at p95 on one network region | Not measured end to end (B10). A 130,000 character paste reaches the other tab's editor about 56 ms after the relay sends it (PR 16) |
+| NFR3 | An edit shows on another person's screen soon. | Under 200 ms at p95, from the key press on one screen to the character on the other, on one network region (Cris, 2026-12-21) | Not measured end to end (B10). A 130,000 character paste reaches the other tab's editor about 56 ms after the relay sends it (PR 16) |
 | NFR4 | No edit is lost by a reload or a dropped link. | Every unacked op is in IndexedDB and is resent | Met, except a tab killed within milliseconds of a keystroke (`docs/DESIGN.md`, M6 limits) |
 | NFR5 | An acked op survives a relay crash. | The relay acks only after the batch is synced to disk | Met (`file-store.test.ts`, torn last line tests) |
 | NFR6 | A new client opens a large document fast. | Under 1 s to parse and load a 100,000 character document | 255 ms for automerge-paper from its snapshot (one run) |
@@ -81,12 +98,22 @@ Future, kept as requirements, not scheduled:
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed (B2) |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
 | NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Not built (B11, B12) |
+| NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Not measured. The relay benchmark has one sender and the browser test two tabs. B27 measures 10, 50 and 100 (section 6.12) |
+| NFR24 | A very large document opens fast. | 1,000,000 characters with a history of about 5,000,000 ops: usable in under 2 s | Not met by design: the join message is one frame of about 18 bytes per character. B8, then B29 (section 6.13) |
+| NFR25 | A tab that stays open does not grow without limit. | Memory target set after B28, from the yardstick | Not met: one object per op, about 300 bytes each (`docs/BENCHMARKS.md`). B8 |
+| NFR26 | One authority for document records and access. | Title, delete and access are decided by the relay that owns the document, never merged | Not built (B24, B26, B6). The relay already decides what is saved (NFR5) |
+| NFR27 | The code stays easy to change. | Dependencies point one way: client and server import the core, the core imports neither. Each core algorithm has a note with what it guarantees, its cost and its test. One page maps the packages | Partly: the core is pure (NFR11) and `docs/DESIGN.md` has the reasons. No check and no map yet (B33) |
 
 ### 3.2 Why these numbers
 
 - 16 ms is one frame at 60 Hz. Local apply is the reason to use a CRDT at all, so it must never wait on the network.
 - 200 ms is about where people notice that a shared cursor lags. One relay hop on one region is far below that, so the
-  budget is mostly for the browser.
+  budget is mostly for the browser. It is also the number Cris set on 2026-12-21.
+- 100 people is the ceiling Google sets for one file: "up to 100 people" can work on it at the same time
+  ([Google help][gdocs-limit]). It is a stretch target. The MVP promises 10.
+- 1,000,000 characters is about ten times the largest document measured so far (104,852 characters). The Fugue
+  authors ran 10.5 million characters in TypeScript (`docs/research/bottlenecks.md`), so the target is reachable
+  for a CRDT written from scratch.
 - 6 times the snapshot allows the base snapshot, the newest snapshot and a hot log of at most 4 snapshots' worth of bytes
   (section 6.2, with k = 2). With today's snapshot rule the kept log alone would be 9 to 15 times the snapshot, which
   is why B9 comes before the cut (section 6.2, "Why the snapshot rule changes first").
@@ -104,6 +131,7 @@ a number is cited.
   and the synchronous disk sync on each batch.
 - Disk is the real problem today. A document typed to 100,000 characters keeps about 53 MB of log forever. Section 6.2
   fixes this first.
+- With 100 people the sum changes, because frames out grow with people times people. Section 6.12 has it.
 
 ## 4. High level design
 
