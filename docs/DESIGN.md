@@ -411,7 +411,7 @@ Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md
 
 **Cost.** Undo makes one op per character, so it takes about as long as the edit it takes back (`docs/BENCHMARKS.md`, "Undo and redo"). An entry holds one ID and one character per inserted character, and for a delete its text, its IDs and one anchor per run. Each list keeps at most 500 entries (`UNDO_LIMIT`) and drops the oldest. The cap counts actions, not characters: one very large paste is still one entry.
 
-**Tests.** `packages/core/test/undo.test.ts`, 23 tests. The eight cases of brief B11, the two cases above, a walk back and forward through every state on 200 seeds on one replica, and 300 seeds of a random network with two to four replicas where undo and redo are steps like any edit. That last test checks that all replicas converge, that each undo op has the next seq of its agent, and that each delete made by undo targets a visible character of its own agent.
+**Tests.** `packages/core/test/undo.test.ts`, 24 tests. The eight cases of brief B11, the two cases above, a walk back and forward through every state on 200 seeds on one replica, and 300 seeds of a random network with two to four replicas where undo and redo are steps like any edit. That last test checks that all replicas converge, that each undo op has the next seq of its agent, and that each delete made by undo targets a visible character of its own agent.
 
 **Limits.**
 

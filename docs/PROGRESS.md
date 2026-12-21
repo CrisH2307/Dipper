@@ -390,7 +390,7 @@ Brief B11, the first of phase 1. The logic for FR11 with no keys yet: nothing ch
 
 Numbers (`docs/BENCHMARKS.md`, "Undo and redo"): undo of a 10,000 character paste took 10.2 to 10.8 ms in three runs, under the 16 ms of NFR12. The editing traces did not change.
 
-Checked: `npm run build` and `npm run typecheck` pass. `npm test`: 40 files, 566 tests pass, 25 of them new. `npm run fuzz`: 10,000 seeds pass for both orderings. `npm run bench` ran to the end.
+Checked: `npm run build` and `npm run typecheck` pass. `npm test`: 40 files, 567 tests pass, 26 of them new. `npm run fuzz`: 10,000 seeds pass for both orderings. `npm run bench` ran to the end.
 
 Not proven, not done:
 
