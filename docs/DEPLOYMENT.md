@@ -50,7 +50,7 @@ more than one relay. They are listed in section 6.4.
 | ID | Requirement | Target | How it is checked |
 | --- | --- | --- | --- |
 | NFR13 | Cost | $0, and no card on file anywhere (Cris, 2026-12-14) | No paid plan in any runbook. Section 5.5 |
-| NFR14 | An edit shows on a friend's screen soon, over the internet | Under 300 ms at p95 when both are in the Toronto area and the relay is near them **(guess target)** | B10 run against the deployed address |
+| NFR14 | An edit shows on a friend's screen soon, over the internet | Under 200 ms at p95, from the key press to the character on the friend's screen, when both are in the Toronto area and the relay is near them. Cris set 200 ms on 2026-12-21; it was a guess of 300 ms before. Whether a home connection through Funnel can meet it is not known | B10 run against the deployed address. If it misses, the report says how much of the time is the network |
 | NFR15 | A phone back from sleep or another app is live again | Under 2 s after the page is visible, with signal | B18 tests with fake events, then by hand on one iPhone and one Android phone |
 | NFR16 | First open on a phone | Page usable in under 3 s on a 4G connection **(guess target)**. Opens from cache after the first visit (B21) | Lighthouse mobile run, recorded in `docs/BENCHMARKS.md` |
 | NFR17 | Phones and browsers | iOS Safari 17 or newer, Chrome on Android (newest two), plus desktop Chrome, Firefox and Safari | Playwright mobile projects (B17) plus a by-hand check list per release |
@@ -70,6 +70,10 @@ about 500 frames a second out, each a few hundred bytes. That is tens of KB a se
 1 GB of traffic a month in real use. Disk: the automerge-paper trace makes 53 MB of log for a 1.92 MB snapshot
 (`docs/SYSTEM-DESIGN.md`, NFR7), a far heavier history than a friends' document. A 1 GB disk is plenty for the first
 year, and B5 (cut the log) caps growth later.
+
+On 2026-12-21 Cris set 100 people in one document as the next target after the MVP (`docs/SYSTEM-DESIGN.md`, NFR23
+and section 6.12). The guess above stays the first year's load. Section 3.4 says what 100 people means on free
+hosting.
 
 ## 3. Hosting
 
@@ -128,6 +132,24 @@ Sources: [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel
   leaves a tab open keeps the object running all day. The memory each object is billed at was not read
   **(unchecked)**, so B22 must use hibernation.
 - **Storage, 1 GB per object.** A friends' document is far below that (2.3).
+
+**What 100 people in one document means here (added 2026-12-21).** The pricing page was read again that day: 100,000
+requests a day, 100,000 rows written a day, and 13,000 GB-s of run time a day billed at 128 MB, which is about 28
+hours of one awake document. Messages going out are not charged. So the free limit is messages per day, not people
+at once. The table counts an incoming message as one request, since the page does not say that the 20 to 1 rule
+applies to the free limit, and it assumes each typist sends 2 messages a second with one row written per message
+**(guess)**.
+
+| Session | Messages and rows | Fits in one day? |
+| --- | --- | --- |
+| 3 friends typing for 2 hours | about 43,000 | Yes |
+| 100 people in the document, 10 of them typing, for 1 hour | about 72,000 | Yes, once. A second such hour the same day does not fit |
+| 100 people, 30 typing, for 1 hour | about 216,000 | No. The limit is reached after about 28 minutes, and writes fail until 00:00 UTC |
+
+100 people watching is fine. What runs out is typing time: about 14 hours of one person typing per day in total,
+across all documents. Two changes stretch that: the relay writes one row per window instead of one per message
+(B32, now needed before B22), and a tab sends fewer messages a second (B31). Regular heavy use by 100 people needs
+the paid plan (6.4) or Cris's Mac, which has no daily quota.
 
 ### 3.5 Recommendation: two free steps
 
@@ -257,7 +279,7 @@ client address comes from the `CF-Connecting-IP` header **(from memory of Cloudf
 ## 6. Build plan
 
 Same rules as `docs/BRIEFS.md`: one brief per PR into `qa`, test first, a done check, every PR leaves the app
-working, nothing starts before Cris approves it. Phase 1 (B10, B11, B12, B2, B1) comes first: B2 is needed for phones
+working, nothing starts before Cris approves it. Phase 1 (`docs/BRIEFS.md`, build order) comes first: B2 is needed for phones
 and B12 for the undo buttons. Phase 2 (storage) can run before or after phases 3 and 4; none of them depends on it.
 
 ### 6.1 Phase 3: online for friends, free
@@ -297,10 +319,11 @@ use case, in the browser, with no store.
 
 - B18 needs B2 (silent link) and B12 (undo keys) from phase 1, and B17.
 - B6 needs B13. B14 and B15 need B13. B16 needs B6, B14 and B15.
-- B22 needs B6 and B14 (it reuses the token check and the limits). B23 needs B22 and B16 (logs and runbook style).
+- B22 needs B6 and B14 (it reuses the token check and the limits) and B32 (one row written per window, see 3.4).
+  B23 needs B22 and B16 (logs and runbook style).
 - B19 and B21 need B17. B21 needs B20, since opening offline is only useful with the local copy.
 
-B6, B2 and B4 each raise the protocol version (rule in `docs/BRIEFS.md`).
+B6, B2, B4, B24, B26 and B29 each raise the protocol version (rule in `docs/BRIEFS.md`).
 
 ### 6.4 Future, kept and not scheduled
 
