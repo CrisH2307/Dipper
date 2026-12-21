@@ -501,6 +501,33 @@ this is only to test the plan's choices. "Not confirmed" marks a claim no primar
 No brief was weaker than these on log cut and start over. Undo had two gaps, a grouping window and a size cap, both
 now in B11 and B12.
 
+### 6.10 Known limits of the merge, and what would fix each
+
+Cris asked on 2026-12-21 where the bottleneck of conflict resolution is. The evidence and the sources are in
+`docs/research/bottlenecks.md`. This is the short list for Dipper itself. "Their number" means measured by someone
+else on their machine.
+
+What is at the state of the art: the ordering. FugueMax is proven to keep two people's text from mixing letter by
+letter, and the rules inside Yjs (YATA) and Automerge (RGA) still mix text in some cases ([Fugue paper][fugue],
+Table 1). One of those cases is edits from more than one replica ID per person, which is what Dipper has, since
+every page load makes a new ID.
+
+| # | Limit | Dipper today | What would fix it |
+| --- | --- | --- | --- |
+| 1 | An op is large on the wire and in the log | About 205 bytes per op. Their numbers: Yjs 29, the Fugue authors' TypeScript version 46. The log of automerge-paper is 53.2 MB; Automerge stores that document with its full history in 129 KB | B8, compact ops. The largest measured gap |
+| 2 | A tab keeps one object per op | About 300 bytes per op. 79.3 MB for automerge-paper, of which the text structure is 5.6 MB. A tab that joins from a snapshot starts small and then grows | B8, then keep ops as runs (NFR25) |
+| 3 | The join message is one frame | About 18 bytes per visible character as JSON. 1,000,000 characters would be about 18 MB, parsed in one go | B29, after B8 shrinks it |
+| 4 | Tombstones stay forever | 42 percent of the items in automerge-paper, stored inside runs | B7 measures it. Section 6.4 |
+| 5 | Many inserts at the same spot at the same time | Not measured. Neither trace has it (`docs/BENCHMARKS.md`) | B27 has a worst case. A slow result becomes its own brief |
+| 6 | The version vector gets one entry per page load that edited | Sent in every `hello`. Not measured | B7 records its size. No fix planned. Yjs has the same shape: a random client ID for each open copy of a document |
+| 7 | No move. Cut and paste is delete plus insert | Two people moving the same text at once duplicate it | Nothing. For a range of text "there is no known algorithm" ([Kleppmann 2020][move-list]). Accepted |
+| 8 | Plain text only | No bold, links or blocks | Future. Inline marks can anchor to character IDs. Blocks and tables are open research ([Peritext][peritext]) |
+| 9 | Memory between merges | The whole CRDT structure is always in memory | Stretch, only if Cris asks: the eg-walker idea, section 6.13 |
+
+Speed is not on the list. The core applies an op in about 1.4 microseconds, and a person types 5 to 10 characters
+a second. That is also why the core stays from scratch (Cris, 2026-12-21): a library would shrink rows 1 and 2 and
+fix none of the limits around the merge (fan out, presence, disk, the join message).
+
 ## 7. Comparison with the Google Docs design Cris shared
 
 The NeetCode design Cris shared on 2026-12-14 is a good reference. Where Dipper differs and why:
