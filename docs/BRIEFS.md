@@ -8,9 +8,9 @@ The briefs are numbered in the order they were written, not the order to build t
 
 - **Phase 1, finish the MVP:** B10, B11, B12, B2, B1.
 - **Phase 2, harden storage:** B7, B3, B9, B4, B5.
-- **Phase 3, online for friends, free (proposed, waits for Cris):** step 1 on Cris's Mac: B13, B6, B14, B15, B16.
+- **Phase 3, online for friends, free (Cris's answers, 2026-12-21):** step 1 on Cris's Mac: B13, B6, B14, B15, B16.
   Step 2 on Cloudflare's free plan: B22, B23. Plan in `docs/DEPLOYMENT.md`.
-- **Phase 4, phones (proposed, waits for Cris):** B17, B18, B19, B20, B21.
+- **Phase 4, phones, web app with no store (Cris's answers, 2026-12-21):** B17, B18, B19, B20, B21.
 - **Future, kept and not scheduled:** B8. Start one only when Cris asks.
 
 Start no brief before Cris approves it.
@@ -166,7 +166,7 @@ Start no brief before Cris approves it.
 
 ## B6. Signed links for read or write access (phase 3)
 
-Moved into phase 3 (proposed in `docs/DEPLOYMENT.md`, waits for Cris): Dipper goes on the internet, and the relay
+Moved into phase 3 (`docs/DEPLOYMENT.md`, section 7, decided 2026-12-21): Dipper goes on the internet, and the relay
 must not listen on a public address without it. Build it after B13.
 
 - **Branch:** `feat/join-token`

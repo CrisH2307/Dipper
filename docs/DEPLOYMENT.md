@@ -321,14 +321,16 @@ B6, B2 and B4 each raise the protocol version (rule in `docs/BRIEFS.md`).
 - An uptime monitor and log storage.
 - A second region or many relays (`docs/SYSTEM-DESIGN.md`, 6.6).
 
-## 7. Open questions for Cris
+## 7. Decisions
 
-1. **Free path.** Proposed: step 1 on your Mac with Tailscale Funnel now, step 2 on Cloudflare's free plan later
-   for always on. If friends only ever edit while you are online, step 2 can wait for good.
-2. **Who must reach it.** Proposed, still waiting for your yes: friends anywhere on the internet, not only on your
-   home Wi-Fi. That is why B6 moves into phase 3. If home Wi-Fi only is enough, B16 shrinks to running the relay on
-   the home network with no Funnel.
-3. **Store app.** Proposed, still waiting for your yes: no App Store or Play Store for now; phones use the web app
-   and Add to Home Screen.
+Cris answered on 2026-12-21: free now, friends anywhere, no store app.
 
-Budget is settled: $0, no card on file (2026-12-14).
+1. **Hosting is free.** Step 1 on Cris's Mac with Tailscale Funnel, step 2 on Cloudflare's free plan (3.5). No card
+   on file anywhere (NFR13).
+2. **Friends reach it from anywhere on the internet**, not only on Cris's home Wi-Fi. That is why B6 is in phase 3.
+   In step 1 this holds only while Cris's Mac is on and Funnel is running; step 2 (B22, B23) removes that limit,
+   still for free.
+3. **No App Store or Play Store app for now.** Phones use the web app and Add to Home Screen (phase 4). A store app
+   stays in the future list (6.4).
+
+Budget was settled first, on 2026-12-14: $0, no card on file.
