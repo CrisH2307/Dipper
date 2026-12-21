@@ -851,3 +851,71 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
 - **Risk:** a half loaded document must never be shown as live or accept local edits. Ordering between the last
   part and live ops is the sharp edge; the relay test above is the guard. Raises the protocol version.
 - **Out of scope:** loading only the visible part of a document, compression of frames.
+
+## B30. Batch the fan out (held until B27 asks for it)
+
+- **Branch:** `feat/fanout-batch`
+- **Goal:** with many people typing, frames sent grow with people times people (`docs/SYSTEM-DESIGN.md`, 6.12).
+  Make frames out depend on the number of people and a fixed rate, not on the number of typists.
+- **Design:** per room, the relay collects the ops accepted within a window and sends one `ops` frame per session
+  with everything that session did not send itself, in log order. The window is 25 ms to start and is set from the
+  B27 numbers. The timer is injected, as in the client, so tests control time and `Relay` keeps no clock of its own.
+  An empty window sends nothing. Acks are not delayed by this brief. Appending to the log is unchanged. If B32 is
+  in, both share one window (see B32).
+- **Files likely touched:** `packages/server/src/relay.ts`, `packages/server/src/main.ts`,
+  `packages/server/test/relay.test.ts`, `packages/server/test/sync-fuzz.test.ts`, `docs/DESIGN.md`,
+  `docs/BENCHMARKS.md`.
+- **Test that proves it:** written first. Three clients send one op each inside one window: each receives one frame
+  with the two ops it did not send, in log order. With the fake timer never fired, nothing is sent; after it fires,
+  everything is. A session that leaves inside a window gets nothing and breaks nothing. The sync fuzz test passes
+  with windows on.
+- **Done when:** the tests and `npm run fuzz` pass, and `npm run bench:load` shows frames out per second and the
+  p95 delay before and after for the 100 client cases.
+- **Depends on:** B27, and its numbers saying fan out is the limit.
+- **Risk:** adds up to one window to every remote edit. With 25 ms that leaves NFR3 intact. Order inside a frame
+  must stay log order, or the client's causal buffer does extra work.
+- **Out of scope:** presence (B31), disk (B32).
+
+## B31. Limit caret updates (held until B27 asks for it)
+
+- **Branch:** `feat/caret-rate`
+- **Goal:** a tab sends its caret every time it changes, and the relay passes each one to everyone
+  (`docs/SYSTEM-DESIGN.md`, 6.12). With 100 people that is the larger stream.
+- **Design:** client side: at most one presence message per 100 ms, always sending the newest state, and a final
+  one when the caret rests. Relay side: keep only the newest presence per session inside a window and send it with
+  the B30 batch if B30 is in, or alone if it is not. The heartbeat and the timeout are unchanged.
+- **Files likely touched:** `packages/client/src/sync.ts`, `packages/client/test/sync.test.ts`,
+  `packages/server/src/relay.ts`, `packages/server/test/presence.test.ts`, `docs/DESIGN.md`.
+- **Test that proves it:** written first, with fake timers. Twenty caret moves in 100 ms send one message, and it
+  holds the last position. A caret that stops is sent within 100 ms. A person who leaves still clears their caret
+  for the others at once.
+- **Done when:** the tests pass and `npm run bench:load` shows presence frames per second before and after.
+- **Depends on:** B27. Works with or without B30.
+- **Risk:** a caret that trails by up to 100 ms. The last position must never be dropped, or a caret stays in the
+  wrong place until the next heartbeat.
+- **Out of scope:** showing 100 carets well in the editor (a design question for the page, not for the relay).
+
+## B32. Group the disk sync (held until B27 or B22 asks for it)
+
+- **Branch:** `feat/group-sync`
+- **Goal:** the relay syncs the log once per `ops` message (NFR5). With many typists that is many syncs per second,
+  and on Cloudflare's free plan each one is a row written against a daily limit (`docs/DEPLOYMENT.md`, 3.4).
+- **Design:** per room, appends that arrive within a window go to the store as one batch, with one sync. Only
+  after that sync returns are the acks sent and the ops passed on to the others, in that order, as today. So an op
+  is never acked and never shown to anyone before it is on disk, and NFR5 holds as written. The relay's causal check
+  still runs when each message arrives, so later messages in the window may build on earlier ones. The window is
+  25 ms on the Node relay and uses the injected timer. If B30 is in, both share one window: sync, then acks, then
+  one frame per session. The store interface gains nothing: a batch is already what `append` takes.
+- **Files likely touched:** `packages/server/src/relay.ts`, `packages/server/test/relay.test.ts`,
+  `packages/server/test/file-store.test.ts`, `packages/server/test/sync-fuzz.test.ts`, `docs/DESIGN.md`,
+  `docs/BENCHMARKS.md`.
+- **Test that proves it:** written first. Five messages inside one window cause one `append` and one sync, and five
+  acks after it, none before, and no other session receives any of the five before the sync. A store that throws
+  on that append sends no ack for any of the five and drops the room, as today. A crash test: ops that were in an
+  open window when the relay stopped are resent by their senders after it restarts and end up in the log once.
+- **Done when:** the tests and `npm run fuzz` pass, and `npm run bench:load` shows syncs per second and the p95
+  delay before and after.
+- **Depends on:** B27. Needed before B22 whatever B27 says.
+- **Risk:** this touches the one promise the relay makes about data, so the crash test is the guard. Every edit
+  reaches the others up to one window later.
+- **Out of scope:** writing less per op (B8).
