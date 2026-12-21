@@ -420,6 +420,22 @@ Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md
 - The manager is tied to one `Doc`. A client that starts over on a new `Doc` (B4) needs a new manager and loses its list.
 - Undo of a very large action is slow in step with its size: about 60 ms for 50,000 characters on the test machine. Compact ops (B8) are the fix, not anything in undo.
 
+## Load test
+
+`packages/server/bench/load.ts` (brief B27) answers one question: how long does an edit take to reach the others with 10, 50 and 100 people in one document, and what does the relay spend. The numbers are in `docs/BENCHMARKS.md`, "Load".
+
+**Two processes.** The relay runs in its own process, so its CPU time and its event loop delay are its own and not mixed with the clients'. Those two numbers can only be read from inside a process, so the script starts the relay through a small wrapper in the same file that calls the unchanged `startServer` and answers "start" and "stop" over Node's process channel. All clients share the second process. That gives one clock for the send time and the apply time, with nothing to sync.
+
+**Real clients, not raw sockets.** Each client is a `Doc`, a `SyncClient` and an offline queue, as in the page. A raw socket that only counts frames would be cheaper to run, but it would not check that the text converges, and the script is also a convergence test: it exits 0 only if every client ends with the same text and every op was timed at every other client.
+
+**The script reports how late its own event loop ran.** With 100 clients in one process, that process can be the slow part. Without this number a slow row would be blamed on the relay. In the worst case it was the client process that fell behind.
+
+**A typing client sends its caret with every character.** The page does, since the caret moves when a character is typed. The other clients move their caret once a second.
+
+**The worst case is 100 people who put the caret at one place and type.** Each then types on at its own caret, so the first characters collide and the runs sit next to each other. That is what people can do. Always inserting at the very same position, so that every character collides, is not something a person does.
+
+**Limits.** One machine and the loopback address, no browser, inserts only, one document. The clients' process is the limit before the relay is, so this script cannot find the relay's ceiling.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
