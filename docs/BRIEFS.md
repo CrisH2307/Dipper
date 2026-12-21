@@ -761,3 +761,34 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
   the wrong row.
 - **Out of scope:** removing files, a trash view, restoring from the page, delete on the Cloudflare relay (B22 adds
   the same message there).
+
+## B27. Load test: 10, 50 and 100 people in one document
+
+- **Branch:** `chore/load-test`
+- **Goal:** NFR23 is a target with no measurement. Measure how long an edit takes to reach the others, and what the
+  relay spends, with 10, 50 and 100 clients in one document, so that B30 to B32 are built only if the numbers ask
+  for them.
+- **Design:** `docs/SYSTEM-DESIGN.md`, section 6.12. A Node script starts the real relay process on a temp data
+  folder and N clients in one second process, each a real `SyncClient` with the platform WebSocket and the
+  memory queue storage, the way `packages/server/test/integration.test.ts` wires them. All clocks are on one
+  machine. Each run lasts 60 s after a 10 s warm up. Cases: N of 10, 50 and 100, each with one tenth of the clients
+  typing 5 characters a second at their own caret and every client moving its caret once a second; then the worst
+  case, N of 100 with all 100 typing at one position. Each op carries nothing extra: the sender notes the send time
+  by op ID, each receiver notes when `Doc` applied it, and the script joins the two. Report per case: delay p50, p95
+  and max from send to applied at another client, ops per second in, frames per second out, relay CPU time from
+  `process.cpuUsage()` of the relay process, event loop delay from `perf_hooks.monitorEventLoopDelay`, log bytes
+  written, and whether all clients ended with the same text. The relay is not changed.
+- **Files likely touched:** new `packages/server/bench/load.ts`, a `bench:load` entry in `package.json`,
+  `docs/BENCHMARKS.md`, the NFR23 row in `docs/SYSTEM-DESIGN.md`.
+- **Test that proves it:** the script exits 0 only if every client in every case ends with the same text, so it is
+  also a convergence test under load. It asserts no delay limit, because the limit depends on the machine.
+- **Done when:** `npm run bench:load` runs to the end twice. `docs/BENCHMARKS.md` has the table with the machine and
+  the Node version, and one line per case that says whether NFR23 holds (p95 under 200 ms with 100 present and 10
+  typing). If it does not hold, the PR says which of B30, B31 and B32 the numbers point at, and why.
+- **Depends on:** nothing. Right after B10.
+- **Risk:** 100 clients in the load script share CPU with the relay on one machine, so the numbers are a floor for
+  the relay, not a promise for the internet. Say so next to the table. It changes no shipped code.
+- **What could break:** a client that types at a caret another client just moved makes the same edits collide in
+  one spot. That is the worst case on purpose. If it is slow in the core, not in the relay, record it against
+  `docs/SYSTEM-DESIGN.md`, 6.10, row 5 and do not fix it here.
+- **Out of scope:** browsers, a real network, more than one document, any change to the relay.
