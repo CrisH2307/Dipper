@@ -792,3 +792,62 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
   one spot. That is the worst case on purpose. If it is slow in the core, not in the relay, record it against
   `docs/SYSTEM-DESIGN.md`, 6.10, row 5 and do not fix it here.
 - **Out of scope:** browsers, a real network, more than one document, any change to the relay.
+
+## B28. Yardstick: Dipper next to Yjs and Loro on one machine
+
+- **Branch:** `chore/bench-yardstick`
+- **Goal:** every comparison with a library in `docs/` uses numbers from other people's machines
+  (`docs/research/bottlenecks.md`). Measure Dipper, Yjs and Loro on the same machine and the same traces, so that
+  B8 has a target and "better" is a number.
+- **Design:** a new private workspace `packages/yardstick` that nothing else imports and the client build never
+  bundles. It depends on `yjs` and `loro-crdt` as development dependencies. This needs two things from Cris before
+  any code: his yes to the two dependencies, and one changed line in `AGENTS.md`: "No CRDT, OT or sync library in
+  shipped code. `packages/yardstick` may use them to compare." The script replays automerge-paper and
+  friendsforever from `packages/core/bench/traces` into each of the three, one edit per transaction, with the
+  repeat counts and warm up of `packages/core/bench/replay.ts`. Report per library and trace: time to apply all
+  edits, time to load from its own saved form, heap after GC, process resident memory (Loro keeps its data outside
+  the JavaScript heap), saved size, saved size after gzip, and average bytes per edit of the update sent to a peer.
+  Record the exact versions. Check that all three end with the same text as the trace.
+- **Files likely touched:** new `packages/yardstick/` (`package.json`, `run.ts`, `README.md`), a `bench:yardstick`
+  entry in the root `package.json`, `package-lock.json`, `AGENTS.md` (the one line), `docs/BENCHMARKS.md`.
+- **Test that proves it:** the script exits 0 only when the three final texts are equal for each trace. A test in
+  `packages/client` or the build check shows that no file under `packages/client/dist` contains the string `yjs` or
+  `loro`.
+- **Done when:** the table is in `docs/BENCHMARKS.md` with machine, Node version and library versions, next to the
+  "Yardsticks" section it replaces. The PR proposes the two numbers B8 must reach: bytes per op on the wire and
+  heap for automerge-paper, each as a multiple of the best library here.
+- **Depends on:** Cris's yes to the dependencies and the `AGENTS.md` line. Nothing in the code.
+- **Risk:** an unfair race. Use each library the way its own documentation says, apply edits one at a time for all
+  three, and write down every setting. Do not tune Dipper for the benchmark.
+- **Out of scope:** Automerge and Diamond Types (a later row if wanted), any use of a library outside this package.
+
+## B29. Send the join message in parts
+
+- **Branch:** `feat/welcome-parts`
+- **Goal:** NFR24. A very large document must not arrive as one frame that the page parses in one go
+  (`docs/SYSTEM-DESIGN.md`, 6.13 and 6.7).
+- **Design:** the relay sends a `welcome` whose snapshot is larger than a limit (start with 256 KiB, set with
+  `bench:relay`) as a `welcome` without the snapshot but with `parts: n`, followed by `n` messages
+  `{t: 'welcome-part', index, runs}` that each carry whole runs, then the ops after the snapshot as today. The
+  client collects the parts, loads each into the new `Doc` as it arrives, and gives the browser a turn between
+  parts, so the status line can show "loading 3 of 12" and the page stays responsive. It becomes live only after the
+  last part and the ops. A socket that closes between parts starts over from `hello`. Ops that arrive for the room
+  while parts are being sent are held for that session and go out after the last part, in order.
+  Protocol version goes up by one.
+- **Files likely touched:** `packages/core/src/protocol.ts`, `packages/core/src/snapshot.ts` (load runs in steps),
+  `packages/server/src/relay.ts`, `packages/client/src/sync.ts`, `packages/client/src/status.ts`, tests beside each,
+  `packages/server/bench/bulk.ts`, `docs/DESIGN.md`, `docs/BENCHMARKS.md`.
+- **Test that proves it:** written first. Core: a snapshot loaded in k parts gives the same document as loaded
+  whole, for k from 1 to the number of runs, checked on fuzz generated documents. Relay: a join to a large document
+  gets `parts` and exactly that many parts, and an op sent by another client during the parts arrives after them
+  and is applied once. Client: a socket closed after part 2 of 5 ends in a full document after the retry, with no
+  op twice. Bench: a generated document of 1,000,000 characters (a script that types and deletes at random
+  positions from a fixed seed until the text is that long) loads with no single step longer than 50 ms in the client
+  benchmark.
+- **Done when:** the tests and `npm run fuzz` pass, and `docs/BENCHMARKS.md` has the open time for the 1,000,000
+  character document, before and after, with the size of the join message.
+- **Depends on:** B8, so the snapshot format changes once and the parts carry the compact form. B4 if it merged
+  first: `startOver` uses the same path.
+- **Risk:** a half loaded document must never be shown as live or accept local edits. Ordering between the last
+  part and live ops is the sharp edge; the relay test above is the guard. Raises the protocol version.
+- **Out of scope:** loading only the visible part of a document, compression of frames.
