@@ -306,26 +306,33 @@ Added with brief B27 (2026-12-21). Run with `npm run bench:load`, which takes ab
 - **Delay** is from the moment a client makes an op to the moment the `Doc` of another client has applied it. One process holds all clients, so it is one clock.
 - **Frames out** counts every message the clients received: ops, carets and acks.
 - **Relay CPU** is `process.cpuUsage()` of the relay process over the 60 s. **Loop delay** is `perf_hooks.monitorEventLoopDelay`, how late the event loop of a process ran, given as mean / 99th percentile / max.
+- **Catch up** is how long the clients needed, after the typing stopped, until each held every op. The texts are compared only then.
 
-Machine: `Intel(R) Xeon(R) Processor @ 2.30GHz`, 4 cores, a virtual machine, Linux 6.18.44, ext4 on a virtual disk, Node v22.24.0. First of two runs:
+Machine: `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, a virtual machine, Linux 6.18.44, ext4 on a virtual disk, Node v22.24.0. First of two runs:
 
-| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Relay CPU | Relay loop delay | Client process loop delay | Log bytes | Same text |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 people, 1 typing | 0.9 ms | 1.3 ms | 2.5 ms | 5 | 176 | 435 ms (1% of one core) | 0.1 / 0.7 / 1.2 ms | 0.1 / 0.7 / 2.2 ms | 68,700 | yes |
-| 50 people, 5 typing | 1.0 ms | 1.8 ms | 4.7 ms | 25 | 4,678 | 1,999 ms (3%) | 0.1 / 0.9 / 8.1 ms | 0.1 / 0.9 / 1.2 ms | 485,971 | yes |
-| 100 people, 10 typing | 1.6 ms | 3.0 ms | 13.6 ms | 50 | 18,850 | 5,515 ms (9%) | 0.1 / 1.2 / 18.4 ms | 0.1 / 1.2 / 4.0 ms | 1,045,893 | yes |
-| 100 people, all typing at one place | 245.8 ms | 536.1 ms | 3,088.5 ms | 212 | 41,736 | 11,035 ms (18%) | 1.9 / 58.2 / 171.0 ms | 361.8 / 742.4 / 2,577.9 ms | 30,945,018 | yes |
+| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Relay CPU | Relay loop delay | Client process loop delay | Log bytes | Catch up | Same text |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 people, 1 typing | 1.4 ms | 2.4 ms | 4.1 ms | 5 | 176 | 768 ms (1% of one core) | 0.2 / 0.9 / 4.5 ms | 0.2 / 0.9 / 7.5 ms | 68,700 | 0.0 s | yes |
+| 50 people, 5 typing | 2.0 ms | 3.3 ms | 19.3 ms | 25 | 4,680 | 3,797 ms (6%) | 0.2 / 1.6 / 20.5 ms | 0.2 / 1.1 / 8.6 ms | 486,119 | 0.0 s | yes |
+| 100 people, 10 typing | 2.8 ms | 5.5 ms | 31.4 ms | 50 | 18,850 | 9,649 ms (16%) | 0.3 / 2.6 / 28.8 ms | 0.3 / 2.6 / 18.4 ms | 1,045,733 | 0.0 s | yes |
+| 100 people, all typing at one place | 1,260.4 ms | 2,794.3 ms | 3,700.2 ms | 515 | 8,645 | 5,086 ms (8%) | 0.9 / 20.2 / 120.4 ms | 2,344.4 / 3,578.2 / 3,578.2 ms | 14,804,086 | 0.0 s | yes |
 
-The second run gave p95 delays of 1.9, 2.5, 3.4 and 631.2 ms, and relay CPU of 1%, 4%, 11% and 18% of one core. Every op reached every other client in every case of both runs (for example 296,802 of 296,802 deliveries with 100 people and 10 typing).
+The second run gave p95 delays of 3.0, 3.4, 5.1 and 3,346.3 ms, and relay CPU of 1%, 6%, 15% and 9% of one core. Every op reached every other client in every case of both runs (for example 297,000 of 297,000 deliveries with 100 people and 10 typing, and 3,061,674 of 3,061,674 in the worst case).
+
+Two earlier runs, on a faster virtual machine (`Intel(R) Xeon(R) Processor @ 2.30GHz`) and with the first version of the script, gave p95 of 1.3 and 1.9 ms for 10 people, 1.8 and 2.5 ms for 50, and 3.0 and 3.4 ms for 100 people with 10 typing, with the relay at 9% and 11% of one core.
 
 Does NFR23 hold (p95 under 200 ms with 100 present and 10 typing)?
 
-- **10 people, 1 typing:** yes. p95 1.3 and 1.9 ms.
-- **50 people, 5 typing:** yes. p95 1.8 and 2.5 ms.
-- **100 people, 10 typing:** yes, on one machine. p95 3.0 and 3.4 ms, the slowest single delivery 13.6 and 17.9 ms. The relay used about a tenth of one core. So the numbers do not ask for B30, B31 or B32.
-- **100 people, all typing at one place:** not an NFR23 case, and the delay in this row is not the relay's. The process that plays the 100 clients could not keep up: it made 212 and 178 ops a second of the 500 asked for, and its own event loop ran 362 and 560 ms late on average. The relay used 18% of one core in both runs and its own loop was 2 ms late on average. All 100 clients still ended with the same text.
+- **10 people, 1 typing:** yes. p95 between 1.3 and 3.0 ms in the four runs.
+- **50 people, 5 typing:** yes. p95 between 1.8 and 3.4 ms.
+- **100 people, 10 typing:** yes, on one machine. p95 between 3.0 and 5.5 ms, the slowest single delivery 31.4 ms. The relay used between a tenth and a sixth of one core. So the numbers do not ask for B30, B31 or B32.
+- **100 people, all typing at one place:** not an NFR23 case, and the delay in this row is not the relay's. The process that plays the 100 clients fell behind: its own event loop ran more than 2 s late on average. The relay used 8% and 9% of one core, and its own loop was about 1 ms late on average. All 100 clients ended with the same text. The script prints a note under the table when this happens.
 
-What the worst case did show, in the core and not in the relay: an op gets larger when more people type at the same time. The log grew by 229 bytes per op with 1 person typing, 349 with 10, and about 2,440 to 2,660 with 100. An op lists its causal parents, and that list has one entry for each person who typed since this client last typed. A separate check with fully concurrent typing gave 1, 10 and 100 parents per op and 177, 407 and 2,712 bytes of JSON. In one process that plays 100 clients, every client parses every one of those ops, which is what made that process fall behind. A real tab parses only its own share. This is recorded in `docs/SYSTEM-DESIGN.md`, section 6.10, row 5, and it belongs with compact ops (B8).
+**The worst case on a faster machine.** On Cris's machine the first version of the script printed FAILED for the worst case, with 2,315,115 of 2,966,238 deliveries timed and no relay error. The cause was in the script. Its timers ran on time there, so the 100 clients typed the full 500 characters a second, which is more than one process can also receive 99 times over. When the typing stopped, the clients still had a backlog, and the script gave up after 60 s and compared too early. The script now waits until every client holds every op (up to `--settle` seconds, 600 by default), reports that time as "Catch up", and says which check failed. To test the fix here, a copy of the script (not kept) held incoming frames back so that the clients lagged 24 to 40 s behind. With a wait of 1 s it failed the same way. With the full wait the clients needed 40.9 s to catch up, and then all 744,183 of 744,183 deliveries were timed and every client had the same text. In that run the relay took in 501 ops a second and sent 97,711 frames a second, on 63% of one core. That is the only number here for the relay under 100 people who all type, and it comes from a changed script, so read it as a rough guide.
+
+The first version also typed less than asked on a slow machine, because a late timer skipped characters: 212 and 178 ops a second of 500 in the two earlier runs. Typing now makes up for late timers, so every machine tests the same load.
+
+What the worst case showed in the core: an op gets larger when more people type at the same time. The log grew by 229 bytes per op with 1 person typing, 324 with 5 and 349 with 10. An op lists its causal parents, and that list has one entry for each person who typed since this client last typed. A separate check with fully concurrent typing gave 1, 10 and 100 parents per op and 177, 407 and 2,712 bytes of JSON. In the worst case rows the size depends on how evenly the test process types: about 480 bytes per op in the two runs above, where a late process types in bursts, and about 2,440 to 2,660 in the two earlier runs. This is recorded in `docs/SYSTEM-DESIGN.md`, section 6.10, row 5, and it belongs with compact ops (B8).
 
 What these numbers do not show:
 
@@ -334,6 +341,7 @@ What these numbers do not show:
 - The disk is a virtual disk in a data center. The relay syncs the log once per message, and a sync can cost more on other disks.
 - Clients only insert single characters, never delete or paste.
 - One document. Many documents on one relay were not measured.
+- The relay keeps frames in memory for a client that reads slowly. How much memory that took was not measured.
 
 ## Yardsticks
 
