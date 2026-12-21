@@ -919,3 +919,26 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
 - **Risk:** this touches the one promise the relay makes about data, so the crash test is the guard. Every edit
   reaches the others up to one window later.
 - **Out of scope:** writing less per op (B8).
+
+## B33. A code map and a one way dependency check
+
+- **Branch:** `docs/code-map`
+- **Goal:** NFR27. A person new to the code finds in one page which package owns what, and the rule that keeps the
+  core independent is checked by a test instead of by habit.
+- **Design:** new `docs/CODE-MAP.md`, one page: the three packages, what each owns, the public interfaces between
+  them (`Doc`, `ItemStore`, `Integrate`, `OpLogStore`, the wire messages), where each requirement's code lives, and
+  the path of one keystroke through the files. No design reasons there: those stay in `docs/DESIGN.md`, and the page
+  links to them. A test reads the import lines of every file under `packages/core/src` and fails on any import that
+  is not a relative path. A second test fails on any import of `@dipper/client` under `packages/server/src`. First
+  find out whether `tsc -b` already makes such an import fail, and say so in the PR. The page also lists, per core
+  algorithm, where its note in `docs/DESIGN.md` is (what it guarantees, its cost, its test), and names the ones
+  that have no such note yet.
+- **Files likely touched:** new `docs/CODE-MAP.md`, new `packages/core/test/imports.test.ts`, a second small test
+  in `packages/server/test`, `README.md` (a link).
+- **Test that proves it:** the import tests pass today, and fail when a line `import '@dipper/server'` is added to
+  a core file in a throwaway commit that is not pushed.
+- **Done when:** the tests pass and the page fits on one screen of a reviewer who knows TypeScript and not Dipper.
+- **Depends on:** nothing. Last in phase 1, so the map shows the title, the list and the delete.
+- **Risk:** a map that goes stale. Keep it to names and paths, which a renamed file breaks loudly in review, and
+  keep reasons out of it.
+- **Out of scope:** an audit of code quality, new lint rules, refactoring.
