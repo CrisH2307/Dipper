@@ -279,6 +279,24 @@ The 320,000 run with growth 0.5 took 1,815 ms in the sweep and 1,975 ms in the t
 
 What this does not show: no sockets and no browser. One sender and one paste, so every op is an insert at the end of a run and the snapshot packs well. A long session of scattered edits has more runs and a larger snapshot. The temporary folder is on this machine's disk, and how long a sync takes differs between disks.
 
+## Undo and redo
+
+Added with `UndoManager` (brief B11, 2026-12-21). Run with `npm run bench:undo`. A document of 100,000 characters with a change listener attached, as an editor has one. A paste of N characters into the middle is recorded, and one `undo()` and then one `redo()` are timed. The same for a cut of N characters. "Paste" and "cut" are the plain `Doc.insert` and `Doc.delete` of the same text, for scale. Median of 5 runs, each on a fresh document, in ms. Machine: `Intel(R) Xeon(R) Processor @ 2.30GHz`, 4 cores, a virtual machine, Node v22.24.0.
+
+| Characters | Paste | Undo paste | Redo paste | Cut | Undo cut | Redo cut |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | 0.99 | 1.94 | 2.06 | 0.82 | 0.94 | 0.72 |
+| 10,000 | 9.85 | 10.17 | 11.59 | 8.99 | 12.27 | 9.33 |
+| 50,000 | 55.52 | 57.79 | 69.48 | 44.89 | 65.05 | 50.44 |
+
+NFR12 asks for undo of one action under 16 ms. For the 10,000 character paste of brief B11 it holds: 10.17, 10.83 and 10.60 ms in three runs of the script. The slowest of the four at 10,000 characters was undo of a cut, 12.27 to 12.86 ms in the same three runs.
+
+Undo costs about what the edit itself costs, because it is the same work: one op per character through `Doc.delete` or `Doc.insert`. Putting text back costs a few ms more than a plain paste, since each new ID is also written into the undo lists (`docs/DESIGN.md`, "Undo"). At 50,000 characters every column is over one frame, the plain paste included. That is the one op per character limit of the core, which compact ops (B8) are meant to lift.
+
+The editing traces did not change, since nothing records unless asked. Tree store, 1 warmup and 5 runs, `qa` and the branch run in turns in one session: automerge-paper local apply 315 and 294 ms on `qa`, 285 and 284 ms on the branch. Remote apply 166 and 168 ms on `qa`, 165 and 166 ms on the branch.
+
+What this does not show: the time in a browser, where the editor also redraws. That is measured with the keys (B12). The undo lists were empty apart from the one action. With many large entries in the lists, undo of a delete also makes one pass over every ID they hold.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):
