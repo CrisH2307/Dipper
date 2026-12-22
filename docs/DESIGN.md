@@ -598,6 +598,28 @@ Brief B2. A link can stop carrying data without closing: a laptop that sleeps, W
 
 **Not built:** the relay dropping sockets that went silent (B15), a ping from the relay to the client, any change to how long a retry waits.
 
+## The relay's flags from a snapshot
+
+Brief B3. Nothing changes for a person using Dipper: the new way to open a document is off by default.
+
+**The problem.** The relay keeps one flag per logged op: is it an insert or not. The check of every new op needs them (section M5, "Why the causal check on append"). To rebuild the flags, the relay reads the whole log each time it opens a document. Brief B5 will cut old ops out of the log, and then they are not there to read.
+
+**The choice: build the flags from the snapshot.** A snapshot holds two things that are enough. Its version says how many ops each agent has logged. Its runs hold every item of the document, and an insert leaves its item behind for good: a delete only marks the item, it never removes it. So for each agent, every seq below the version is a logged op, and it is an insert if an item has that ID and a delete if none has. The ops logged after the snapshot are then read and checked one by one, as before. The code is `loggedFromSnapshot` in `packages/server/src/logged.ts` and `fromSnapshot` in `packages/server/src/relay.ts`.
+
+Why this and not a saved copy of the flags (option A under "Snapshots" above): the snapshot is already saved, already sent to clients and already checked against the log, so there is no second file that can disagree with it.
+
+**What it guarantees.** For a snapshot that the relay took of the first n ops of a log, the flags from the snapshot plus the ops after it are equal to the flags from reading the whole log, for every agent and every seq. So the relay gives the same answer to every op a client sends after that.
+
+**What it does not guarantee.** It trusts the snapshot for the ops the snapshot covers. Reading the whole log checks each of those ops again, and this way cannot. It refuses a snapshot only for what can be seen without those ops: an item its version does not cover, the same item twice, a count of ops that differs from the number the snapshot says it covers, or a logged op after it that does not follow from it. In each of these cases the relay reads the whole log, as it does when there is no snapshot. A snapshot that passes all four and is still not of this log would give wrong flags. Today the snapshot file is written only by the relay, from the log, so this needs a damaged or swapped file.
+
+**Why it is off by default.** Nothing is cut yet, so the whole log is there, and reading it is the stronger check. The option `flagsFromSnapshot` of the relay exists for the tests. B5 turns it on together with the cut, because from then on the old ops are gone.
+
+**Cost.** One pass over the items of the snapshot, plus one check per op logged after it, in place of one check per op of the whole log. One flag per op is kept in memory either way. No time was measured: on a log that is still whole this saves reading ops that are already in memory, and the real saving comes with B5.
+
+**The check moved to its own file.** `judge`, `record` and the two version helpers moved from `relay.ts` to `logged.ts` unchanged, so the tests can compare flags directly.
+
+**Tests.** `packages/server/test/flags-from-snapshot.test.ts`, written before the code. On 40 seeds, with a snapshot taken at 4 points of each log, the flags from the snapshot equal the flags from a full replay, before and after the rest of the log is added. On the same 40 seeds two relays open the same log, one from the whole log and one from the snapshot, and get the same batches: good ops, repeated ops, ops that skip ahead, and ops that name a delete where an insert is needed. Every answer and every forwarded message must be equal. Single cases: a character outside the basic plane, an empty document, each of the four refusals above, and that the whole log is read when there is no snapshot or the option is off. `packages/server/test/sync-fuzz.test.ts` now runs its 300 seeds a second time with the option on. In that run a restarted relay opened a document from its snapshot 1,598 times.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

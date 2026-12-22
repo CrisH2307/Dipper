@@ -279,7 +279,8 @@ automerge-paper that is 53.2 MB of log next to a 1.92 MB snapshot (NFR7).
 **Why it is not one line of code.** Three things read the old part of the log today:
 
 1. Opening a document replays the whole log to rebuild the relay's flags (one per op: insert or not). The causal check
-   needs them.
+   needs them. B3 added the other way, off until the cut exists: the flags from a snapshot plus the ops after it
+   (`docs/DESIGN.md`, "The relay's flags from a snapshot").
 2. A client whose version is older than the snapshot needs the ops it lacks. A snapshot cannot be merged into a
    document that already has items, so it cannot be sent instead.
 3. If the relay loses its log, a client with the full history fills it in again on its next handshake.
