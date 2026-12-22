@@ -335,6 +335,116 @@ describe('relay snapshots', () => {
     expect(fresh.doc.text()).toBe(reference.text())
   })
 
+  describe('after a snapshot failed to save', () => {
+    const EVERY = 5
+    /** A store whose snapshot saves fail while `failing` is true, and that counts every save it was asked for. */
+    const flaky = () => {
+      const state = { failing: true, attempts: 0 }
+      const stores = wrap(new MemoryStores(), (log) => ({
+        saveSnapshot: (snapshot) => {
+          state.attempts += 1
+          if (state.failing) throw new Error('disk full')
+          log.saveSnapshot(snapshot)
+        },
+      }))
+      return { state, stores }
+    }
+    /** `count` batches of `EVERY` ops each, taken from `ops` starting at batch number `from`. Each one makes a snapshot due. */
+    const batches = (push: (conn: Conn, ops: readonly Op[], size?: number) => void, conn: Conn, ops: readonly Op[], from: number, count: number): void =>
+      push(conn, ops.slice(from * EVERY, (from + count) * EVERY), EVERY)
+
+    it('waits longer after each failure: 5 tries in 20 batches, not 20, and a success resets the wait', () => {
+      const { state, stores } = flaky()
+      const errors: string[] = []
+      const { relay, join, push, saved } = setup(stores, { snapshotEvery: EVERY, onSnapshotError: (doc, e) => errors.push(`${doc}: ${(e as Error).message}`) })
+      const ops = new Doc('ann').insert(0, 'x'.repeat(60 * EVERY))
+      const writer = join('ann')
+
+      // Every batch makes a snapshot due. The tries come after batch 1, 2, 4, 8 and 16: the wait doubles each time.
+      const tries: number[] = []
+      for (let batch = 0; batch < 20; batch++) {
+        const before = state.attempts
+        batches(push, writer.conn, ops, batch, 1)
+        if (state.attempts > before) tries.push(batch + 1)
+      }
+      expect(tries).toEqual([1, 2, 4, 8, 16])
+      expect(errors).toEqual(Array(5).fill('notes: disk full'))
+      // The room lived through every failure: all 20 batches were logged and acknowledged.
+      expect(writer.conn.closed).toBe(false)
+      expect(writer.conn.take().map((m) => m.t)).toEqual(Array(20).fill('ack'))
+
+      // The disk has room again. Nothing is tried before the wait is over, at batch 32. Then the snapshot is saved.
+      state.failing = false
+      batches(push, writer.conn, ops, 20, 11)
+      expect(state.attempts).toBe(5)
+      batches(push, writer.conn, ops, 31, 1)
+      expect(state.attempts).toBe(6)
+
+      // The wait is reset: after the next failure the next try comes one interval later, not 32 intervals later.
+      // After a snapshot of 32 batches the next one is due 16 batches on (`SNAPSHOT_GROWTH`), at batch 48.
+      state.failing = true
+      batches(push, writer.conn, ops, 32, 15)
+      expect(state.attempts).toBe(6)
+      batches(push, writer.conn, ops, 47, 1)
+      expect(state.attempts).toBe(7)
+      batches(push, writer.conn, ops, 48, 1)
+      expect(state.attempts).toBe(8)
+      expect(writer.conn.closed).toBe(false)
+
+      // What the store holds is the one snapshot that could be saved.
+      writer.conn.take()
+      const late = join('late', { late: 0 })
+      expect(late.doc.text()).toBe('x'.repeat(49 * EVERY))
+      // The second failure set a wait of two intervals, so the last leave tries nothing either.
+      relay.disconnect(late.conn)
+      relay.disconnect(writer.conn)
+      expect(state.attempts).toBe(8)
+      expect(saved().snapshot?.seq).toBe(32 * EVERY)
+    })
+
+    it('tries nothing during the wait, not for a join with nothing and not when the last client leaves, and the join still gets every op', () => {
+      const { state, stores } = flaky()
+      const { relay, join, push } = setup(stores, { snapshotEvery: EVERY })
+      const ops = new Doc('ann').insert(0, 'hello world, this is text')
+      const writer = join('ann')
+      // Two batches: tries after the first and after the second. The wait is now two intervals.
+      push(writer.conn, ops.slice(0, 2 * EVERY), EVERY)
+      expect(state.attempts).toBe(2)
+      // One more interval of ops. Without the wait, the join below would try, and so would the leave.
+      push(writer.conn, ops.slice(2 * EVERY, 3 * EVERY), EVERY)
+      expect(state.attempts).toBe(2)
+
+      const fresh = join('fresh')
+      expect(state.attempts).toBe(2)
+      expect(fresh.welcome.snapshot).toBeUndefined()
+      expect(fresh.welcome.ops).toEqual(ops.slice(0, 3 * EVERY))
+      expect(fresh.doc.text()).toBe('hello world, th')
+
+      relay.disconnect(fresh.conn)
+      relay.disconnect(writer.conn)
+      expect(state.attempts).toBe(2)
+    })
+
+    it('forgets the wait when the document is unloaded: the next client to open it makes the relay try at once', () => {
+      const { state, stores } = flaky()
+      const { relay, join, push, saved } = setup(stores, { snapshotEvery: EVERY })
+      const ops = new Doc('ann').insert(0, 'hello world')
+      const writer = join('ann')
+      push(writer.conn, ops.slice(0, 2 * EVERY), EVERY)
+      expect(state.attempts).toBe(2)
+      relay.disconnect(writer.conn)
+      expect(state.attempts).toBe(2)
+
+      state.failing = false
+      const fresh = join('fresh')
+      expect(state.attempts).toBe(3)
+      expect(fresh.welcome.snapshot).toBeDefined()
+      expect(fresh.doc.text()).toBe('hello worl')
+      relay.disconnect(fresh.conn)
+      expect(saved().snapshot?.seq).toBe(2 * EVERY)
+    })
+  })
+
   it('takes no snapshot of a document whose ordering rule it does not know', () => {
     const errors: unknown[] = []
     const { relay, join, push, saved } = setup(new MemoryStores(), { snapshotEvery: 10, onSnapshotError: (_, e) => errors.push(e) }, 'some-later-rule')
