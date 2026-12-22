@@ -3,7 +3,7 @@ import { Doc, rgaIntegrate } from '@dipper/core'
 import type { Integrate, Op, Version } from '@dipper/core'
 import { Relay } from '../src/relay.ts'
 import type { RelayOptions } from '../src/relay.ts'
-import { SNAPSHOT_EVERY, SNAPSHOT_GROWTH, SNAPSHOT_RETRY_CAP, buildSnapshot, snapshotDue, snapshotRetryWait } from '../src/snapshot.ts'
+import { SNAPSHOT_EVERY, SNAPSHOT_GROWTH, SNAPSHOT_RETRY_CAP, buildSnapshot, snapshotBytes, snapshotDue, snapshotDueByBytes, snapshotRetryWait } from '../src/snapshot.ts'
 import { MemoryStores } from '../src/store/memory.ts'
 import type { OpLogStore, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
 import { Conn, frame, history } from './helpers.ts'
@@ -49,6 +49,7 @@ const wrap = (inner: OpLogStores, replace: (log: OpLogStore) => Partial<OpLogSto
       },
       append: (ops) => log.append(ops),
       readFrom: (seq) => log.readFrom(seq),
+      bytesFrom: (seq) => log.bytesFrom(seq),
       saveSnapshot: (snapshot) => log.saveSnapshot(snapshot),
       loadSnapshot: () => log.loadSnapshot(),
       saveRecord: (record) => log.saveRecord(record),
@@ -333,6 +334,108 @@ describe('relay snapshots', () => {
     const fresh = join('fresh')
     expect(fresh.welcome.snapshot).toBeUndefined()
     expect(fresh.doc.text()).toBe(reference.text())
+  })
+
+  describe('by the bytes of the log, when the relay is told a factor', () => {
+    it('is due by the bytes logged after the last snapshot, and never before the fewest ops', () => {
+      const k = 4
+      // No snapshot yet: the first one is due after `every` ops, whatever they weigh.
+      expect(snapshotDueByBytes({ ops: 999, bytes: 1e9 }, null, 1000, k)).toBe(false)
+      expect(snapshotDueByBytes({ ops: 1000, bytes: 1 }, null, 1000, k)).toBe(true)
+      // Below `every` ops it is never due, however many bytes they take.
+      expect(snapshotDueByBytes({ ops: 999, bytes: 1e9 }, 100, 1000, k)).toBe(false)
+      // From `every` ops on, the bytes decide: due at k times the snapshot, not due one byte under.
+      expect(snapshotDueByBytes({ ops: 1000, bytes: k * 50_000 - 1 }, 50_000, 1000, k)).toBe(false)
+      expect(snapshotDueByBytes({ ops: 1000, bytes: k * 50_000 }, 50_000, 1000, k)).toBe(true)
+      expect(snapshotDueByBytes({ ops: 90_000, bytes: k * 50_000 - 1 }, 50_000, 1000, k)).toBe(false)
+      // Another factor moves the line. With 0 the fewest ops alone decide.
+      expect(snapshotDueByBytes({ ops: 1000, bytes: 99 }, 50, 1000, 2)).toBe(false)
+      expect(snapshotDueByBytes({ ops: 1000, bytes: 100 }, 50, 1000, 2)).toBe(true)
+      expect(snapshotDueByBytes({ ops: 1000, bytes: 0 }, 50, 1000, 0)).toBe(true)
+      expect(() => new Relay(new MemoryStores(), { snapshotTailFactor: -1 })).toThrow(RangeError)
+      expect(() => new Relay(new MemoryStores(), { snapshotTailFactor: Number.NaN })).toThrow(RangeError)
+    })
+
+    /**
+     * One agent types `length` characters into a relay, in batches of 20. `watch` is called after every batch with
+     * the last snapshot the store was asked to keep and what the log holds after it.
+     */
+    const typeInto = (length: number, options: RelayOptions, watch: (last: SavedSnapshot | null, tail: { ops: number; bytes: number }, batch: number) => void = () => {}) => {
+      const source = new Doc('ann')
+      const ops = source.insert(0, 'abcdefghi\n'.repeat(length / 10))
+      const saves: SavedSnapshot[] = []
+      // The log the relay has open now. A restarted relay opens it again through the same wrapper.
+      let open: OpLogStore | null = null
+      const stores = wrap(new MemoryStores(), (log) => {
+        open = log
+        return {
+          saveSnapshot: (snapshot) => {
+            saves.push(snapshot)
+            log.saveSnapshot(snapshot)
+          },
+        }
+      })
+      const tail = (): { ops: number; bytes: number } => {
+        const covered = saves.at(-1)?.seq ?? 0
+        return { ops: open!.size - covered, bytes: open!.bytesFrom(covered) }
+      }
+      /** Send the ops from `from` up to `to` to `relay` as the connection `conn`. */
+      const send = (relay: Relay, conn: Conn, from: number, to: number): void => {
+        for (let i = from; i < to; i += 20) {
+          relay.receive(conn, frame({ t: 'ops', ops: ops.slice(i, Math.min(to, i + 20)) }))
+          watch(saves.at(-1) ?? null, tail(), i / 20)
+        }
+      }
+      return { ...setup(stores, options), source, ops, saves, tail, send }
+    }
+
+    it('keeps the log after the last snapshot within k times that snapshot, through 50,000 typed characters', () => {
+      const k = 4
+      const EVERY = 10
+      let checked = 0
+      const run = typeInto(50_000, { snapshotEvery: EVERY, snapshotTailFactor: k }, (last, tail, batch) => {
+        if (last === null) return
+        // After every batch: either the fewest ops are not reached yet, or the bytes are under k times the snapshot.
+        // A batch that crossed the line caused a snapshot at once, so the log is never more than one batch over.
+        expect(tail.ops < EVERY || tail.bytes < k * snapshotBytes(last), `batch ${batch}`).toBe(true)
+        checked++
+      })
+      run.send(run.relay, run.join('ann').conn, 0, run.ops.length)
+      expect(checked).toBeGreaterThan(2400)
+      // Far fewer snapshots than one for every 10 ops, which would be 5,000.
+      expect(run.saves.length).toBeGreaterThan(20)
+      expect(run.saves.length).toBeLessThan(1000)
+      // The wait for the next snapshot grows with the document: late ones are further apart than early ones.
+      const gaps = run.saves.slice(1).map((save, i) => save.seq - run.saves[i]!.seq)
+      expect(Math.min(...gaps.slice(-5))).toBeGreaterThan(Math.max(...gaps.slice(0, 5)))
+      expect(run.join('fresh').doc.text()).toBe(run.source.text())
+    })
+
+    it('takes the next snapshots at the same points after a restart as without one', () => {
+      const options = { snapshotEvery: 10, snapshotTailFactor: 4 }
+      const whole = typeInto(6000, options)
+      whole.send(whole.relay, whole.join('ann').conn, 0, 6000)
+
+      const cut = typeInto(6000, options)
+      const stop = 3100
+      cut.send(cut.relay, cut.join('ann').conn, 0, stop)
+      // The relay stops at a point where ops were logged after the last snapshot.
+      const before = cut.tail()
+      expect(before.ops).toBeGreaterThan(0)
+      const saved = cut.saves.length
+      // It goes away without a word, as in a crash: no snapshot on the way out.
+      cut.relay.close()
+
+      // A new relay on the same store. The writer comes back with what it has, so the join causes no snapshot.
+      const restarted = setup(cut.stores, options)
+      const writer = restarted.join('ann', { ann: stop })
+      expect(cut.saves.length).toBe(saved)
+      expect(cut.tail()).toEqual(before)
+      cut.send(restarted.relay, writer.conn, stop, 6000)
+      // Every later snapshot covers the same ops as in the run that never stopped.
+      expect(cut.saves.map((save) => save.seq)).toEqual(whole.saves.map((save) => save.seq))
+      expect(restarted.join('fresh').doc.text()).toBe(whole.source.text())
+    })
   })
 
   describe('after a snapshot failed to save', () => {

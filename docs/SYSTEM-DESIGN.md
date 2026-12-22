@@ -308,6 +308,13 @@ now) is at most about `2k` snapshots of bytes, and disk is at most about `(2 + 2
 `k = 2`. A build still costs time in proportion to the document, and the bytes between builds also grow with the
 document, so the cost per op stays constant. `k` is picked with `npm run bench:relay` (B9).
 
+Measured (B9, 2026-12-22): the rule does keep the log after the last snapshot at 0.5 to 2.1 times the snapshot. But
+the cost per op, constant as it is, is high: a long run through the relay takes 1.4 to 10 times as long as under
+today's rule, for `k` = 8, 4 and 2. The brief allowed about 10 percent, so the rule is built and left off
+(`docs/DESIGN.md`, "Snapshot by bytes, measured and left off", numbers in `docs/BENCHMARKS.md`). Until it is on, a cut
+with today's rule only halves the disk, as said above. Smaller ops (B8) are what would make the rule cheaper. What
+comes next is Cris's decision.
+
 How it works, in order:
 
 1. When a new snapshot S2 is taken and an older snapshot S1 exists, S1 is written as the base file

@@ -687,6 +687,7 @@ describe('document title', () => {
           },
           append: (ops) => log.append(ops),
           readFrom: (seq) => log.readFrom(seq),
+          bytesFrom: (seq) => log.bytesFrom(seq),
           saveSnapshot: (saved) => log.saveSnapshot(saved),
           loadSnapshot: () => log.loadSnapshot(),
           saveRecord: (record) => {
@@ -866,6 +867,7 @@ describe('deleting a document', () => {
           },
           append: (ops) => log.append(ops),
           readFrom: (seq) => log.readFrom(seq),
+          bytesFrom: (seq) => log.bytesFrom(seq),
           saveSnapshot: (saved) => log.saveSnapshot(saved),
           loadSnapshot: () => log.loadSnapshot(),
           saveRecord: (record) => {
@@ -974,6 +976,7 @@ describe('store failures', () => {
           return log.append(ops)
         },
         readFrom: (seq) => log.readFrom(seq),
+        bytesFrom: (seq) => log.bytesFrom(seq),
         saveSnapshot: (saved) => log.saveSnapshot(saved),
         loadSnapshot: () => log.loadSnapshot(),
         saveRecord: (record) => log.saveRecord(record),

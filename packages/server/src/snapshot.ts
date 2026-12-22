@@ -17,6 +17,30 @@ export const SNAPSHOT_GROWTH = 0.5
 /** True when `size` logged ops are enough for a new snapshot after one that covers `covered` of them. */
 export const snapshotDue = (size: number, covered: number, every: number): boolean => size - covered >= Math.max(every, covered * SNAPSHOT_GROWTH)
 
+/** What the log holds after the last snapshot, or all of it when there is none. */
+export interface Tail {
+  readonly ops: number
+  readonly bytes: number
+}
+
+/** The size of a snapshot the way the rule below weighs it: its JSON as UTF-8. */
+export const snapshotBytes = (saved: SavedSnapshot): number => Buffer.byteLength(JSON.stringify(saved.snapshot))
+
+/**
+ * The other rule, by bytes: a snapshot is due when the log after the last one
+ * takes `factor` times the bytes of that snapshot, and never before `every`
+ * ops. `lastBytes` is null when there is no snapshot yet, and the first one
+ * is then due after `every` ops.
+ *
+ * It is what a cut of the log needs: the log that is kept then stays within
+ * a fixed multiple of the snapshot. The relay uses it only when it is told a
+ * factor (`RelayOptions.snapshotTailFactor`). It is not the default, because
+ * it was measured to make a long run 1.4 to 10 times slower than the rule
+ * above. See docs/DESIGN.md, "Snapshot by bytes, measured and left off".
+ */
+export const snapshotDueByBytes = (tail: Tail, lastBytes: number | null, every: number, factor: number): boolean =>
+  tail.ops >= every && (lastBytes === null || tail.bytes >= factor * lastBytes)
+
 /**
  * After a snapshot could not be built or saved, the next try waits for
  * `every` more logged ops, then twice that, then four times, and so on. This

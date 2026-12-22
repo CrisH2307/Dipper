@@ -81,6 +81,8 @@ class FileStore implements OpLogStore {
   private readonly snapshotPath: string
   private readonly recordPath: string
   private readonly entries: LogEntry[] = []
+  /** `ends[seq]` is how many bytes the lines of entries 0 to `seq` take together. One number per entry, next to the entry itself. */
+  private readonly ends: number[] = []
   private readonly onClose: () => void
   /** False until the header line is on disk. It is written with the first batch. */
   private hasHeader = false
@@ -105,7 +107,12 @@ class FileStore implements OpLogStore {
     if (ops.length === 0) return []
     const first = this.entries.length
     let data = this.hasHeader ? '' : `${JSON.stringify({ format: FORMAT, version: FORMAT_VERSION, doc: this.docName, algorithm: this.algorithm })}\n`
-    for (const [i, op] of ops.entries()) data += `${JSON.stringify({ seq: first + i, op })}\n`
+    const sizes: number[] = []
+    for (const [i, op] of ops.entries()) {
+      const line = `${JSON.stringify({ seq: first + i, op })}\n`
+      sizes.push(Buffer.byteLength(line))
+      data += line
+    }
     try {
       this.fd ??= openSync(this.path, 'a')
       appendFileSync(this.fd, data)
@@ -118,8 +125,14 @@ class FileStore implements OpLogStore {
       throw e
     }
     this.hasHeader = true
-    ops.forEach((op, i) => this.entries.push({ seq: first + i, op }))
+    ops.forEach((op, i) => this.push({ seq: first + i, op }, sizes[i]!))
     return ops.map((_, i) => first + i)
+  }
+
+  bytesFrom(seq: number): number {
+    this.assertOpen()
+    if (!Number.isInteger(seq) || seq < 0 || seq > this.entries.length) throw new RangeError(`invalid sequence number ${seq}`)
+    return (this.ends.at(-1) ?? 0) - (seq === 0 ? 0 : this.ends[seq - 1]!)
   }
 
   readFrom(seq: number): readonly LogEntry[] {
@@ -178,6 +191,12 @@ class FileStore implements OpLogStore {
     if (this.closed) throw new Error(`log ${this.docName} is closed`)
   }
 
+  /** Keep one more entry, whose line in the file takes `bytes`. */
+  private push(entry: LogEntry, bytes: number): void {
+    this.entries.push(entry)
+    this.ends.push((this.ends.at(-1) ?? 0) + bytes)
+  }
+
   /** Read the file into memory. Returns the algorithm in its header, or null for a new log. */
   private load(): string | null {
     let bytes: Buffer
@@ -221,7 +240,8 @@ class FileStore implements OpLogStore {
       } catch {
         return fail(i + 1, 'malformed op')
       }
-      this.entries.push({ seq: i - 1, op: entry.op })
+      // The line and the newline after it. Every line read here ends in one.
+      this.push({ seq: i - 1, op: entry.op }, Buffer.byteLength(lines[i]!) + 1)
     }
     // Cut the torn tail only now: a file that failed a check above is left as found.
     if (end < bytes.length) truncate(this.path, end)
