@@ -255,7 +255,9 @@ for (const [name, fresh] of [
       const { ops } = history(10, 200)
       const kind = fresh()
       let saves = 0
+      const savedAt: number[] = []
       const cutAt: number[] = []
+      const expected: Array<number | undefined> = []
       const stores: OpLogStores = {
         open: (docName, algorithm) => {
           const log = kind.stores.open(docName, algorithm)
@@ -264,9 +266,11 @@ for (const [name, fresh] of [
               // Every second save fails.
               if (saves++ % 2 === 1) throw new Error('disk full')
               log.saveSnapshot(saved)
+              savedAt.push(saved.seq)
             },
             cutBelow: (base) => {
               cutAt.push(base.seq)
+              expected.push(savedAt.at(-2))
               log.cutBelow(base)
             },
           })
@@ -276,8 +280,10 @@ for (const [name, fresh] of [
       push(ops)
       relay.close()
       expect(saves).toBeGreaterThan(4)
+      expect(saves).toBeGreaterThan(savedAt.length)
       expect(cutAt.length).toBeGreaterThan(0)
-      // Each cut was at a snapshot that is on disk or was, and a newer one was saved before it.
+      // Each base was the snapshot saved before the newest one: never the newest, never one that was not saved.
+      expect(cutAt).toEqual(expected)
       const { base, saved } = kind.look((log) => ({ base: log.loadBase(), saved: log.loadSnapshot() }))
       expect(base!.seq).toBe(cutAt.at(-1))
       expect(saved!.seq).toBeGreaterThan(base!.seq)
@@ -303,13 +309,15 @@ describe('the relay cutting a log on disk', () => {
     const cut = archive().length
     rmSync(file('snapshot.json'))
 
-    const { relay, push, welcomeFor } = start(new FileStores(dir), { snapshotEvery: 16 })
+    const errors: unknown[] = []
+    const { relay, push, welcomeFor } = start(new FileStores(dir), { snapshotEvery: 16, onCutError: (_doc, error) => errors.push(error) })
     const empty = welcomeFor({})
     // The join caught the snapshot up, from the base. That newest one is what it got.
     expect(empty.ops).toEqual([])
     expect(built(empty).itemIds()).toEqual(snapshotAsDoc(ops.slice(0, half)).itemIds())
-    // The snapshot before it was the base itself, so nothing was cut.
+    // The snapshot before it was the base itself, so nothing was cut, and no cut was tried.
     expect(archive()).toHaveLength(cut)
+    expect(errors).toEqual([])
     push(ops.slice(half))
     relay.close()
     expect(archive().length).toBeGreaterThan(cut)
