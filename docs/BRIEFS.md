@@ -29,6 +29,9 @@ Start no brief before Cris approves it.
 - Record each choice with a short "why" in `docs/DESIGN.md` and each number in `docs/BENCHMARKS.md`. Add a line to
   `docs/PROGRESS.md`.
 - No new dependency without Cris's yes.
+- What ships is the text editor alone (Cris, 2026-12-22). The comparison page, the fault lab and any other page
+  that simulates or explains Dipper are for study under `npm run dev`. They never enter the product build
+  (`npm run build:client`), and no product feature is built on them or links to them.
 - B2, B4, B6, B24, B26, B29 and the code part of B8 each raise the protocol version. Raise it by one from what is
   on `qa` when the branch is cut, and again on rebase if another of them merged first. A number is never reused.
 - A brief that adds or changes an algorithm in the core adds or updates its note in `docs/DESIGN.md`: what it

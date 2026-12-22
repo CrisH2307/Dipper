@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 // No browser runs in the tests, so this checks what can be checked from the files: each page script only looks
-// up elements its page has, and the three pages link to each other.
+// up elements its page has, and the three pages link to each other as `npm run dev` serves them.
 const root = fileURLToPath(new URL('..', import.meta.url))
 const read = (path: string): string => readFileSync(`${root}/${path}`, 'utf8')
 
@@ -38,8 +38,11 @@ describe('pages', () => {
     })
   }
 
-  it('the build takes every page as an input', () => {
+  it('the product build takes the editor page alone and cuts its links to the other two', () => {
     const config = read('vite.config.ts')
-    for (const { html } of pages) expect(config).toContain(`page('${html}')`)
+    // With no list of inputs Vite builds `index.html` and nothing else.
+    expect(config).not.toContain('input')
+    for (const { html } of pages.slice(1)) expect(config).not.toContain(html)
+    expect(config).toContain("transformIndexHtml: (html: string) => withoutLearning(html)")
   })
 })
