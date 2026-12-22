@@ -1,4 +1,4 @@
-import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, cleanTitle, decode, encode, idEquals, nextSeq } from '@dipper/core'
+import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, idEquals, nextSeq } from '@dipper/core'
 import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, Version } from '@dipper/core'
 
 /**
@@ -12,6 +12,17 @@ import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, Version 
  *   gone        the relay says the document was deleted: retrying cannot help
  */
 export type SyncStatus = 'idle' | 'connecting' | 'syncing' | 'live' | 'offline' | 'refused' | 'gone'
+
+/** How often a client asks the relay for a sign of life while its socket is open, in milliseconds. */
+export const PING_MS = 15_000
+/** How long nothing at all may arrive on an open socket before the link counts as dead, in milliseconds. */
+export const SILENCE_MS = 30_000
+/**
+ * A timer that runs this much later than it was set for says the page was
+ * not running: a laptop asleep, a tab slowed down, a main thread held by a
+ * huge paste. Silence measured across such a gap says nothing about the link.
+ */
+const LATE_MS = 1_000
 
 export interface SocketHandlers {
   open(): void
@@ -50,6 +61,25 @@ export interface SyncOptions {
   readonly onTitle?: (title: string | null) => void
   /** How often this client repeats its presence while live, in milliseconds. Default `PRESENCE_HEARTBEAT_MS`. */
   readonly heartbeatMs?: number
+  /**
+   * Watch for a link that goes silent without closing: ping the relay every
+   * `pingMs`, and give the socket up when nothing arrived for `silenceMs`.
+   * Default true. False sends no ping and never gives up on a quiet link,
+   * for a simulation that owns time and would never see its timers run dry.
+   */
+  readonly watchLink?: boolean
+  /** Default `PING_MS`. */
+  readonly pingMs?: number
+  /** Default `SILENCE_MS`. */
+  readonly silenceMs?: number
+  /** The time in milliseconds, for measuring silence. Default `Date.now`. */
+  readonly now?: () => number
+  /**
+   * Whether a person can see the page. A hidden page gets slow timers, so
+   * silence is not judged there. Default: the document's visibility, and true
+   * where there is no document.
+   */
+  readonly isVisible?: () => boolean
   /** First retry delay and its cap, in milliseconds. Default 250 and 5000. */
   readonly retry?: { readonly baseMs: number; readonly maxMs: number }
   /** Timer functions, injected so tests control time. Default `setTimeout` and `clearTimeout`. */
@@ -116,6 +146,11 @@ export class SyncClient {
   private presence: PresenceState | null = null
   private presenceQueued = false
   private heartbeatHandle: unknown = null
+  /** The next ping, and the next look at how long the link has been silent. Both null when no socket is open. */
+  private pingHandle: unknown = null
+  private silenceHandle: unknown = null
+  /** When something last arrived on the socket, or when the watch last gave the link a fresh start. */
+  private lastHeard = 0
 
   constructor(options: SyncOptions) {
     this.options = options
@@ -194,6 +229,18 @@ export class SyncClient {
   }
 
   /**
+   * Ask the relay for a sign of life now, and give the link the full limit to
+   * answer. For the moment a page is shown again: its timers ran slowly while
+   * it was hidden, so the next regular ping may be far off. Does nothing when
+   * no socket is open or the watch is off.
+   */
+  pingNow(): void {
+    if (this.pingHandle === null) return
+    this.send({ t: 'ping' })
+    this.freshStart()
+  }
+
+  /**
    * Ask the relay to delete the document, for everyone. Sent only while live.
    * Returns whether it was sent. The document counts as deleted once the
    * relay answers with the error `gone`, which sets the status `gone`. Like a
@@ -244,6 +291,7 @@ export class SyncClient {
   /** Close the socket and cancel any retry, without changing the status. */
   private drop(): void {
     this.stopHeartbeat()
+    this.stopWatch()
     if (this.retryHandle !== null) {
       ;(this.options.clearTimer ?? clearTimeout)(this.retryHandle as ReturnType<typeof setTimeout>)
       this.retryHandle = null
@@ -255,16 +303,26 @@ export class SyncClient {
   }
 
   private onOpen(): void {
+    // From here on the relay answers pings, also during the handshake, so a link that dies before the welcome is noticed too.
+    this.startWatch()
     this.setStatus('syncing')
     this.send({ t: 'hello', doc: this.options.docName, agent: this.doc.agent, version: this.doc.version() })
   }
 
   private onMessage(data: string): void {
+    // Anything that arrives is a sign of life, not only a pong: a long welcome or a busy relay must not look like a dead link.
+    this.lastHeard = (this.options.now ?? Date.now)()
     let message: ServerMessage
     try {
       message = decode(data) as ServerMessage
-    } catch {
-      // A frame this client cannot read. Start over with a fresh handshake.
+    } catch (e) {
+      if (e instanceof ProtocolError && e.code === 'unsupported-version') {
+        // The relay speaks another protocol version, so this page cannot read even its error. A new
+        // handshake would get the same answer: stop, and let the page say what to do.
+        this.refuse(`unsupported-version: the relay does not speak protocol version ${PROTOCOL_VERSION}`)
+        return
+      }
+      // Any other frame this client cannot read. Start over with a fresh handshake.
       this.onClose()
       return
     }
@@ -324,6 +382,9 @@ export class SyncClient {
       case 'meta':
         this.options.onTitle?.(message.title)
         break
+      case 'pong':
+        // Its arrival was the news, and that is already noted.
+        break
       case 'error':
         if (message.code === 'gap' || message.code === 'not-ready') {
           // The relay missed something. A new handshake sends it again.
@@ -342,6 +403,7 @@ export class SyncClient {
 
   private onClose(detail?: string): void {
     this.stopHeartbeat()
+    this.stopWatch()
     const socket = this.socket
     this.socket = null
     this.outbox = []
@@ -370,6 +432,68 @@ export class SyncClient {
     if (this.heartbeatHandle === null) return
     ;(this.options.clearTimer ?? clearTimeout)(this.heartbeatHandle as ReturnType<typeof setTimeout>)
     this.heartbeatHandle = null
+  }
+
+  /** Begin pinging and watching for silence on the socket that just opened. */
+  private startWatch(): void {
+    this.stopWatch()
+    if (this.options.watchLink === false) return
+    this.schedulePing()
+    this.freshStart()
+  }
+
+  private stopWatch(): void {
+    const clear = this.options.clearTimer ?? clearTimeout
+    if (this.pingHandle !== null) clear(this.pingHandle as ReturnType<typeof setTimeout>)
+    if (this.silenceHandle !== null) clear(this.silenceHandle as ReturnType<typeof setTimeout>)
+    this.pingHandle = null
+    this.silenceHandle = null
+  }
+
+  private schedulePing(): void {
+    this.pingHandle = (this.options.setTimer ?? setTimeout)(() => {
+      this.send({ t: 'ping' })
+      this.schedulePing()
+    }, this.options.pingMs ?? PING_MS)
+  }
+
+  /** Count the silence from now, and look again one full limit later. */
+  private freshStart(): void {
+    this.lastHeard = (this.options.now ?? Date.now)()
+    this.watchSilence(this.options.silenceMs ?? SILENCE_MS)
+  }
+
+  /**
+   * Look at the silence in `ms`. A message does not move this timer, it only
+   * notes the time (`lastHeard`): when the timer runs and something was heard
+   * in between, it sets itself for the rest of the limit. So a busy link costs
+   * one clock read per message, and a dead one is still given up exactly one
+   * limit after the last thing heard.
+   */
+  private watchSilence(ms: number): void {
+    const clear = this.options.clearTimer ?? clearTimeout
+    if (this.silenceHandle !== null) clear(this.silenceHandle as ReturnType<typeof setTimeout>)
+    const now = this.options.now ?? Date.now
+    const dueAt = now() + ms
+    this.silenceHandle = (this.options.setTimer ?? setTimeout)(() => {
+      this.silenceHandle = null
+      const limit = this.options.silenceMs ?? SILENCE_MS
+      const at = now()
+      const visible = (this.options.isVisible ?? pageVisible)()
+      if (!visible || at - dueAt > LATE_MS) {
+        // The page was hidden or was not running, so this silence proves nothing. Ask, and judge a full limit from now.
+        this.send({ t: 'ping' })
+        this.freshStart()
+        return
+      }
+      const quiet = at - this.lastHeard
+      if (quiet < limit) {
+        this.watchSilence(limit - quiet)
+        return
+      }
+      // Sends were accepted and nothing came back. Close it: the usual retry connects again.
+      this.onClose(`nothing arrived from the relay for ${Math.round(limit / 1000)} seconds: connecting again`)
+    }, ms)
   }
 
   /** The relay holds the ops of `agent` below `seq`. */
@@ -412,6 +536,13 @@ export class SyncClient {
     this.lastPending = count
     this.options.onPending?.(count)
   }
+}
+
+/** Whether the page is shown. True outside a browser, where nothing slows timers down. */
+const pageVisible = (): boolean => {
+  // Read through `globalThis`: this file also runs in Node, for the tests and the load test, where there is no document.
+  const page = (globalThis as { document?: { visibilityState?: string } }).document
+  return page === undefined || page.visibilityState !== 'hidden'
 }
 
 const sameEnd = (a: Id | null, b: Id | null): boolean => (a === null || b === null ? a === b : idEquals(a, b))
