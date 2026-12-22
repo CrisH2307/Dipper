@@ -1,4 +1,4 @@
-import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, decode, encode, idEquals, nextSeq } from '@dipper/core'
+import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, cleanTitle, decode, encode, idEquals, nextSeq } from '@dipper/core'
 import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, Version } from '@dipper/core'
 
 /**
@@ -41,6 +41,12 @@ export interface SyncOptions {
   readonly onAcked?: (version: Version) => void
   /** Called when another client says where its caret is, or with null when it is gone. */
   readonly onPresence?: (agent: string, state: PresenceState | null) => void
+  /**
+   * Called with the document's title as the relay holds it, or null when it
+   * has none: after every handshake, and after every rename by anyone, this
+   * client included.
+   */
+  readonly onTitle?: (title: string | null) => void
   /** How often this client repeats its presence while live, in milliseconds. Default `PRESENCE_HEARTBEAT_MS`. */
   readonly heartbeatMs?: number
   /** First retry delay and its cap, in milliseconds. Default 250 and 5000. */
@@ -174,6 +180,19 @@ export class SyncClient {
   }
 
   /**
+   * Ask the relay to rename the document. Sent only while live, and only a
+   * title the relay will take. Returns whether it was sent. The new title
+   * counts once the relay sends it back through `onTitle`: a rename is not
+   * queued, so one made while the connection is down is not made at all.
+   */
+  rename(title: string): boolean {
+    const clean = cleanTitle(title)
+    if (clean === null || this.state !== 'live') return false
+    this.send({ t: 'meta', title: clean })
+    return true
+  }
+
+  /**
    * Switch the network off or on. While offline the document still takes
    * local edits. Switching back on reruns the handshake, which merges them.
    */
@@ -269,6 +288,7 @@ export class SyncClient {
         this.options.onAcked?.(message.version)
         this.sendOps(missing)
         this.retryMs = this.options.retry?.baseMs ?? 250
+        this.options.onTitle?.(message.meta.title)
         this.setStatus('live')
         this.reportPending()
         if (this.presence !== null) this.sendPresence()
@@ -286,6 +306,9 @@ export class SyncClient {
         break
       case 'presence':
         this.options.onPresence?.(message.agent, message.state)
+        break
+      case 'meta':
+        this.options.onTitle?.(message.title)
         break
       case 'error':
         if (message.code === 'gap' || message.code === 'not-ready') {
