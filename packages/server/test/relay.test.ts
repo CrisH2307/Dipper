@@ -545,18 +545,19 @@ describe('connections and documents', () => {
   })
 })
 
+/** The record as the store holds it, read through a log nobody else has open. */
+const recordOf = (stores: OpLogStores, doc = 'notes'): DocRecord | null => {
+  const log = stores.open(doc, FUGUE)
+  try {
+    return log.loadRecord()
+  } finally {
+    log.close()
+  }
+}
+
 describe('document title', () => {
   const meta = (title: string) => ({ v: PROTOCOL_VERSION, algorithm: FUGUE, t: 'meta', title })
   const rename = (relay: Relay, conn: FakeConn, title: unknown, algorithm?: string): void => relay.receive(conn, frame({ t: 'meta', title }, algorithm))
-  /** The record as the store holds it, read through a log nobody else has open. */
-  const recordOf = (stores: OpLogStores, doc = 'notes'): DocRecord | null => {
-    const log = stores.open(doc, FUGUE)
-    try {
-      return log.loadRecord()
-    } finally {
-      log.close()
-    }
-  }
   const titleInWelcome = (relay: Relay, doc = 'notes'): unknown => {
     const conn = new FakeConn()
     relay.receive(conn, frame({ t: 'hello', doc, agent: 'title-reader', version: {} }))
@@ -721,6 +722,181 @@ describe('document title', () => {
     rename(relay, a, 'Empty but named')
     relay.disconnect(a)
     expect(titleInWelcome(relay)).toEqual({ title: 'Empty but named' })
+  })
+})
+
+describe('deleting a document', () => {
+  const gone = (doc = 'notes', algorithm = FUGUE) => ({ v: PROTOCOL_VERSION, algorithm, t: 'error', code: 'gone', message: `document ${doc} was deleted` })
+  const del = (relay: Relay, conn: FakeConn, algorithm?: string): void => relay.receive(conn, frame({ t: 'delete' }, algorithm))
+  /** What `scripts/restore-doc.mjs` does, on any store: clear `deletedAt`. */
+  const restore = (stores: OpLogStores, doc = 'notes'): void => {
+    const log = stores.open(doc, FUGUE)
+    try {
+      const record = log.loadRecord()
+      if (record === null) throw new Error('no record')
+      log.saveRecord({ ...record, deletedAt: null })
+    } finally {
+      log.close()
+    }
+  }
+
+  it('tells everyone in the document it is gone, the sender included, closes them, and marks the record', () => {
+    const stores = new MemoryStores()
+    let now = 1000
+    const { relay, join, send } = setup(stores, () => now)
+    const a = join('ann')
+    const b = join('bob')
+    relay.receive(a, frame({ t: 'meta', title: 'Plan' }))
+    send(a, new Doc('ann').insert(0, 'hi'))
+    a.take()
+    b.take()
+
+    now = 7000
+    del(relay, a)
+    // One frame each: no caret updates for people who are being closed anyway.
+    expect(a.take()).toEqual([gone()])
+    expect(b.take()).toEqual([gone()])
+    expect(a.closed).toBe(true)
+    expect(b.closed).toBe(true)
+    // The title and the time it was made stay: only `deletedAt` and `updatedAt` change.
+    expect(recordOf(stores)).toEqual({ id: 'notes', title: 'Plan', createdAt: 1000, updatedAt: 7000, deletedAt: 7000 })
+  })
+
+  it('answers every later hello with gone, also from a new relay and also under another ordering', () => {
+    const stores = new MemoryStores()
+    const first = setup(stores)
+    const a = first.join('ann')
+    first.send(a, new Doc('ann').insert(0, 'hi'))
+    del(first.relay, a)
+
+    for (const { relay } of [first, setup(stores)]) {
+      const late = new FakeConn()
+      relay.receive(late, frame({ t: 'hello', doc: 'notes', agent: 'late', version: {} }))
+      expect(late.take()).toEqual([gone()])
+      expect(late.closed).toBe(true)
+      // Gone is the answer whatever else is wrong with the hello. The error is tagged with the document's ordering.
+      const other = new FakeConn()
+      relay.receive(other, frame({ t: 'hello', doc: 'notes', agent: 'other', version: {} }, 'rga'))
+      expect(other.take()).toEqual([gone()])
+      expect(other.closed).toBe(true)
+    }
+  })
+
+  it('logs no ops sent after the delete, and serves the same text and title once the record is restored', () => {
+    const stores = new MemoryStores()
+    const { relay, join, send, logOf } = setup(stores)
+    const ann = new Doc('ann')
+    const a = join('ann')
+    const b = join('bob')
+    relay.receive(a, frame({ t: 'meta', title: 'Plan' }))
+    const kept = ann.insert(0, 'hello')
+    send(a, kept)
+    del(relay, b)
+    // Both are closed. Frames that still arrive from either are dropped.
+    send(a, ann.insert(5, ' world'))
+    send(b, new Doc('bob').insert(0, 'x'))
+    relay.receive(a, frame({ t: 'meta', title: 'Too late' }))
+
+    restore(stores)
+    expect(logOf()).toEqual(kept)
+    const conn = new FakeConn()
+    relay.receive(conn, frame({ t: 'hello', doc: 'notes', agent: 'cat', version: {} }))
+    const [welcome] = conn.take()
+    expect(welcome).toMatchObject({ t: 'welcome', meta: { title: 'Plan' } })
+    const cat = new Doc('cat')
+    if (welcome?.t !== 'welcome') throw new Error('expected a welcome')
+    if (welcome.snapshot !== undefined) cat.loadSnapshot(welcome.snapshot)
+    cat.applyAll(welcome.ops)
+    expect(cat.text()).toBe('hello')
+  })
+
+  it('deletes a document that was never named: the record is made with no title', () => {
+    const stores = new MemoryStores()
+    const { relay, join } = setup(stores, () => 3000)
+    const a = join('ann')
+    del(relay, a)
+    expect(a.take()).toEqual([gone()])
+    expect(recordOf(stores)).toEqual({ id: 'notes', title: null, createdAt: 3000, updatedAt: 3000, deletedAt: 3000 })
+  })
+
+  it('deletes one document and leaves the others open', () => {
+    const { relay, join, send } = setup()
+    const a = join('ann')
+    const other = join('bob', { doc: 'other' })
+    del(relay, a)
+    expect(other.take()).toEqual([])
+    expect(other.closed).toBe(false)
+    send(other, new Doc('bob').insert(0, 'x'))
+    expect(other.take()).toEqual([ack({ bob: 1 })])
+  })
+
+  it('refuses a delete before the handshake, and one tagged with another ordering, and deletes nothing', () => {
+    const stores = new MemoryStores()
+    const { relay, join } = setup(stores)
+    const early = new FakeConn()
+    del(relay, early)
+    expect(early.take()).toMatchObject([{ t: 'error', code: 'not-ready' }])
+
+    const a = join('ann')
+    const b = join('bob')
+    del(relay, a, 'rga')
+    expect(a.take()).toMatchObject([{ t: 'error', code: 'algorithm-mismatch' }])
+    expect(a.closed).toBe(true)
+    expect(b.closed).toBe(false)
+    expect(recordOf(stores)).toBeNull()
+  })
+
+  it('tells nobody and keeps the document open when the record cannot be saved', () => {
+    let fail = false
+    const inner = new MemoryStores()
+    const stores: OpLogStores = {
+      open: (name, algorithm) => {
+        const log = inner.open(name, algorithm)
+        return {
+          get docName() {
+            return log.docName
+          },
+          get algorithm() {
+            return log.algorithm
+          },
+          get size() {
+            return log.size
+          },
+          append: (ops) => log.append(ops),
+          readFrom: (seq) => log.readFrom(seq),
+          saveSnapshot: (saved) => log.saveSnapshot(saved),
+          loadSnapshot: () => log.loadSnapshot(),
+          saveRecord: (record) => {
+            if (fail) throw new Error('disk full')
+            log.saveRecord(record)
+          },
+          loadRecord: () => log.loadRecord(),
+          close: () => log.close(),
+        }
+      },
+    }
+    const { relay, join } = setup(stores)
+    const a = join('ann')
+    const b = join('bob')
+    fail = true
+    expect(() => del(relay, a)).toThrow('disk full')
+    expect(a.take()).toEqual([])
+    expect(b.take()).toEqual([])
+    expect(b.closed).toBe(false)
+    fail = false
+    // Still a document: ops flow, and a new client is welcomed.
+    relay.receive(b, frame({ t: 'ops', ops: new Doc('bob').insert(0, 'x') }))
+    expect(b.take()).toEqual([ack({ bob: 1 })])
+    const late = new FakeConn()
+    relay.receive(late, frame({ t: 'hello', doc: 'notes', agent: 'late', version: {} }))
+    expect(late.take().map((m) => m.t)).toEqual(['welcome'])
+  })
+
+  it('does not take the error gone from a client', () => {
+    const { relay, join } = setup()
+    const a = join('ann')
+    relay.receive(a, frame({ t: 'error', code: 'gone', message: 'x' }))
+    expect(a.take()).toMatchObject([{ t: 'error', code: 'bad-message' }])
   })
 })
 
