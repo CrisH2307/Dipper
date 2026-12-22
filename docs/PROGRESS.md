@@ -562,3 +562,24 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (51 files, 740 tests p
 Also changed: the relay's check of an op moved from `relay.ts` into `logged.ts`, with no change to what it does. When a document fails to open, the relay now always closes the log it had opened.
 
 Not checked here: how much time it saves. On a log that is still whole it only skips ops that are already in memory, so the saving belongs to B5. A snapshot file that is damaged in a way the four checks cannot see.
+
+## Dipper measured next to Yjs and Loro, B28 (2026-12-22)
+
+Nothing changes for a person using Dipper. Until now every comparison with a CRDT library in these docs used numbers from other people's machines. `npm run bench:yardstick` now measures Dipper, Yjs and Loro on one machine and the same two editing traces, one edit at a time. Cris said yes to the two libraries as development packages. They live in `packages/yardstick` only, and a test keeps them out of everything that ships.
+
+Result on the larger trace (259,778 edits, numbers in `docs/BENCHMARKS.md`):
+
+- Applying edits, Dipper is not behind: a little faster than Loro and about 3.5 to 4 times as fast as Yjs.
+- Dipper sends 11.4 times the bytes of Yjs for one edit (278.6 against 24.3).
+- After typing the whole document, Dipper's heap is about 19 to 20 times that of Yjs (75.0 MB against about 4 MB).
+- Dipper's snapshot is 6.9 times the size of Yjs's saved document, and it holds no history.
+
+So the gap is size, not speed. That is what brief B8 (compact ops) is for. Two targets for B8 are proposed, and Cris decides: at most 4 times Yjs on the wire (about 97 bytes per edit) and at most 3 times Yjs in heap (about 11 to 12 MB). Both are estimates.
+
+Also found: the docs gave about 205 bytes per op, measured with short replica IDs. With the IDs of 12 characters that the pages use, it is about 231 in a list of ops and 278.6 as one frame.
+
+Checked: `npm run build`, `npm run typecheck` (now also the new package), `npm test` (52 files, 743 tests, 3 new). The script ran four times in full: it ends with code 0, and every size was the same each time. Times moved by up to a quarter. The three new tests were tried against an editor page that imports Yjs: two of them fail, as they should.
+
+`AGENTS.md` changed in one line: no CRDT library "in shipped code", and `packages/yardstick` may use them to compare.
+
+Not checked here: any other machine. Automerge and Diamond Types. Why Dipper's apply time is higher here than in the run of 2026-12-11. Whether the two proposed targets can be reached.
