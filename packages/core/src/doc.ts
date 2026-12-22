@@ -22,7 +22,11 @@ export interface DocOptions {
 export type TextChange =
   | { readonly kind: 'ins'; readonly pos: number; readonly text: string; readonly local: boolean; readonly op: Op }
   | { readonly kind: 'del'; readonly pos: number; readonly local: boolean; readonly op: Op }
-  /** The document was filled from a snapshot: `text` is the whole visible text. No single op stands behind it. */
+  /**
+   * The document was filled from a snapshot, or started over from one: `text`
+   * is the whole visible text, in place of whatever was shown before. No
+   * single op stands behind it.
+   */
   | { readonly kind: 'load'; readonly text: string; readonly local: false }
 
 export type ChangeListener = (change: TextChange) => void
@@ -40,17 +44,19 @@ export type SettledListener = () => void
 export class Doc {
   readonly agent: string
   readonly algorithm: string
+  private readonly options: DocOptions
   private readonly integrate: Integrate
-  private readonly store: ItemStore
-  private readonly next = new Map<string, number>()
-  private readonly pending = new Map<string, Op>()
+  // What follows down to `base` is the state of the document. `startOver` replaces all of it at once.
+  private store: ItemStore
+  private next = new Map<string, number>()
+  private pending = new Map<string, Op>()
   /** Buffered ops, each filed under the one op it is waiting for right now. */
-  private readonly waiting = new Map<string, Op[]>()
+  private waiting = new Map<string, Op[]>()
   // Keyed by agent: an op follows every earlier op of its own agent, so an
   // agent has at most one head. Keying this map by an ID string built per op
   // cost about a fifth of remote apply time (docs/BENCHMARKS.md).
-  private readonly frontier = new Map<string, Id>()
-  private readonly log: Op[] = []
+  private frontier = new Map<string, Id>()
+  private log: Op[] = []
   private readonly listeners = new Set<ChangeListener>()
   private readonly settledListeners = new Set<SettledListener>()
   /** How many calls that can change the text are running, one inside the other. */
@@ -64,6 +70,7 @@ export class Doc {
   constructor(agent: string, options: DocOptions = {}) {
     if (!isValidAgent(agent)) throw new Error(`invalid agent ${JSON.stringify(agent)}`)
     this.agent = agent
+    this.options = options
     this.integrate = options.integrate ?? fugueMaxIntegrate
     this.algorithm = this.integrate.algorithm
     this.store = (options.store ?? (() => new TreeStore()))()
@@ -163,6 +170,51 @@ export class Doc {
       this.emit({ kind: 'load', text, local: false })
     }
     return this.refile()
+  }
+
+  /**
+   * Start over from what a relay holds, `snapshot` and the `ops` after it,
+   * and keep everything this document holds beyond that. For a replica that
+   * was away so long that the relay can no longer send it the ops it lacks
+   * one by one (docs/DESIGN.md, "Start over").
+   *
+   * Afterwards the document is what a replica is that applied the relay's ops
+   * and this document's ops: nothing made or received here is lost, the agent
+   * goes on with its next seq, and every ID it knew still names the same
+   * character. `opsSince` of the relay's version gives what the relay lacks.
+   * Listeners stay, and hear one `load` change if the visible text changed.
+   *
+   * Throws, and changes nothing, when this document was itself loaded from a
+   * snapshot and holds ops below it that `snapshot` and `ops` lack: those
+   * cannot be taken out of it one by one.
+   */
+  startOver(snapshot: Snapshot, ops: Iterable<Op>): void {
+    if (this.depth > 0) throw new Error('a document cannot start over while it is changing')
+    const fresh = new Doc(this.agent, this.options)
+    fresh.loadSnapshot(snapshot)
+    fresh.applyAll(ops)
+    // Every op here that the relay lacks. Its causes are in the relay's ops or in this list, so all of it applies.
+    fresh.applyAll(this.opsSince(fresh.version()))
+    // Ops that waited here wait on, unless the relay brought what they need or holds them itself.
+    fresh.applyAll(this.pending.values())
+    const before = this.text()
+    this.store = fresh.store
+    this.next = fresh.next
+    this.pending = fresh.pending
+    this.waiting = fresh.waiting
+    this.frontier = fresh.frontier
+    this.log = fresh.log
+    this.maxLamport = fresh.maxLamport
+    this.base = fresh.base
+    const text = this.text()
+    if (text === before) return
+    this.depth++
+    try {
+      this.unsettled = true
+      this.emit({ kind: 'load', text, local: false })
+    } finally {
+      this.settle()
+    }
   }
 
   /** Every applied op, in the order applied here (a causal order). */
