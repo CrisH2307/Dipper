@@ -6,7 +6,7 @@ import type { RelayOptions } from '../src/relay.ts'
 import { SNAPSHOT_EVERY, SNAPSHOT_GROWTH, SNAPSHOT_RETRY_CAP, buildSnapshot, snapshotBytes, snapshotDue, snapshotDueByBytes, snapshotRetryWait } from '../src/snapshot.ts'
 import { MemoryStores } from '../src/store/memory.ts'
 import type { OpLogStore, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
-import { Conn, frame, history } from './helpers.ts'
+import { Conn, frame, history, passOn } from './helpers.ts'
 
 const setup = (stores: OpLogStores = new MemoryStores(), options: RelayOptions = {}, algorithm = 'fuguemax', integrate?: Integrate) => {
   const relay = new Relay(stores, options)
@@ -41,22 +41,7 @@ const setup = (stores: OpLogStores = new MemoryStores(), options: RelayOptions =
 const wrap = (inner: OpLogStores, replace: (log: OpLogStore) => Partial<OpLogStore>): OpLogStores => ({
   open: (name, algorithm) => {
     const log = inner.open(name, algorithm)
-    const base: OpLogStore = {
-      docName: log.docName,
-      algorithm: log.algorithm,
-      get size() {
-        return log.size
-      },
-      append: (ops) => log.append(ops),
-      readFrom: (seq) => log.readFrom(seq),
-      bytesFrom: (seq) => log.bytesFrom(seq),
-      saveSnapshot: (snapshot) => log.saveSnapshot(snapshot),
-      loadSnapshot: () => log.loadSnapshot(),
-      saveRecord: (record) => log.saveRecord(record),
-      loadRecord: () => log.loadRecord(),
-      close: () => log.close(),
-    }
-    return Object.assign(base, replace(log))
+    return passOn(log, replace(log))
   },
 })
 
@@ -167,7 +152,8 @@ describe('relay snapshots', () => {
     source.insert(0, 'abcdefghi\n'.repeat(300))
     const ops = source.allOps()
     let saves = 0
-    const stores = wrap(new MemoryStores(), (log) => ({
+    const inner = new MemoryStores()
+    const stores = wrap(inner, (log) => ({
       saveSnapshot: (snapshot) => {
         saves++
         log.saveSnapshot(snapshot)
@@ -179,9 +165,12 @@ describe('relay snapshots', () => {
     push(writer.conn, ops.slice(0, 2000), 20)
     const during = saves
 
-    // A client that holds something gets ops and causes no snapshot.
-    const returning = join('returning', { ann: 1 })
-    expect(returning.welcome.ops.length).toBe(1999)
+    // A client that holds everything below the base gets the ops it lacks and causes no snapshot.
+    const cut = inner.archiveOf('notes').length
+    expect(cut).toBeGreaterThan(0)
+    const returning = join('returning', { ann: cut })
+    expect(returning.welcome.snapshot).toBeUndefined()
+    expect(returning.welcome.ops.length).toBe(2000 - cut)
     expect(saves).toBe(during)
 
     const fresh = join('fresh')
@@ -208,7 +197,8 @@ describe('relay snapshots', () => {
   it('saves a snapshot every N logged ops and sends it to a client that has nothing (20 seeds)', () => {
     for (let seed = 0; seed < 20; seed++) {
       const { ops, reference } = history(seed, 200)
-      const { join, push } = setup(new MemoryStores(), { snapshotEvery: 50 })
+      const stores = new MemoryStores()
+      const { join, push } = setup(stores, { snapshotEvery: 50 })
       const writer = join('writer')
       expect(writer.welcome.snapshot, `seed ${seed}`).toBeUndefined()
       push(writer.conn, ops)
@@ -220,10 +210,14 @@ describe('relay snapshots', () => {
       expect(fresh.doc.text(), `seed ${seed}`).toBe(reference.text())
       expect(fresh.doc.itemIds(), `seed ${seed}`).toEqual(reference.itemIds())
 
-      // A client that holds anything gets ops: a snapshot cannot be merged into a document.
-      const returning = join('returning', { ann: 1 })
+      // A client that holds everything below the base gets ops: a snapshot cannot be merged into a document.
+      const cut = stores.archiveOf('notes').length
+      expect(cut, `seed ${seed}`).toBeGreaterThan(0)
+      const held = new Doc('held')
+      held.applyAll(ops.slice(0, cut))
+      const returning = join('returning', held.version())
       expect(returning.welcome.snapshot, `seed ${seed}`).toBeUndefined()
-      expect(returning.welcome.ops.length, `seed ${seed}`).toBe(ops.length - 1)
+      expect(returning.welcome.ops, `seed ${seed}`).toEqual(ops.slice(cut))
     }
   })
 
@@ -232,12 +226,13 @@ describe('relay snapshots', () => {
     for (let seed = 0; seed < 20; seed++) {
       const { ops, reference } = history(seed, 200)
       const stores = new MemoryStores()
-      const before = setup(stores, { snapshotEvery: 40 })
+      // Without cuts, so that one client below can replay the whole log op by op. Restarts on a cut log are in log-cut.test.ts.
+      const before = setup(stores, { snapshotEvery: 40, cutLog: false })
       before.push(before.join('writer').conn, ops, 7)
       // Closed with the writer still connected, so the newest snapshot is older than the log.
       before.relay.close()
 
-      const after = setup(stores)
+      const after = setup(stores, { cutLog: false })
       const { size, snapshot } = after.saved()
       expect(size, `seed ${seed}`).toBe(ops.length)
       expect(snapshot!.seq, `seed ${seed}`).toBeGreaterThan(0)

@@ -5,6 +5,7 @@ import { NO_ALGORITHM, Relay } from '../src/relay.ts'
 import type { Connection } from '../src/relay.ts'
 import { MemoryStores } from '../src/store/memory.ts'
 import type { DocRecord, OpLogStore, OpLogStores } from '../src/store/types.ts'
+import { passOn } from './helpers.ts'
 
 const FUGUE = 'fuguemax'
 
@@ -56,8 +57,10 @@ const setup = (stores: OpLogStores = new MemoryStores(), now: () => number = () 
   }
   const send = (conn: FakeConn, batch: readonly Op[], algorithm?: string): void => relay.receive(conn, frame({ t: 'ops', ops: batch }, algorithm))
   /**
-   * The whole log, in log order. The version names an agent at 0: it covers
-   * nothing, but it is not empty, so the relay sends ops and never a snapshot.
+   * The whole log, in log order, of a log that was not cut. The version names
+   * an agent at 0: it covers nothing, but it is not empty, so the relay sends
+   * ops and no snapshot. Once a log is cut such a reader is told to start
+   * over, and the test has to read the store.
    */
   const logOf = (doc = 'notes', algorithm = FUGUE): Op[] => {
     const conn = new FakeConn()
@@ -65,6 +68,7 @@ const setup = (stores: OpLogStores = new MemoryStores(), now: () => number = () 
     const [welcome] = conn.take()
     relay.disconnect(conn)
     if (welcome?.t !== 'welcome') throw new Error(`expected a welcome, got ${JSON.stringify(welcome)}`)
+    if (welcome.startOver === true) throw new Error(`the log of ${doc} was cut: read it from the store`)
     return [...welcome.ops]
   }
   return { relay, stores, hello, join, send, logOf }
@@ -508,7 +512,9 @@ describe('connections and documents', () => {
     send(c, [next])
     expect(c.take()).toEqual([ack({ ann: 3 })])
     relay.disconnect(c)
-    expect(logOf()).toEqual([ins, del, next])
+    // The document emptied twice with new ops in between, so the second snapshot cut the log below the first.
+    expect(stores.archiveOf('notes').map((entry) => entry.op)).toEqual([ins, del])
+    expect(stores.historyOf('notes').map((entry) => entry.op)).toEqual([ins, del, next])
   })
 
   it('closes every connection and every log on close', () => {
@@ -679,24 +685,12 @@ describe('document title', () => {
     const stores: OpLogStores = {
       open: (name, algorithm) => {
         const log = inner.open(name, algorithm)
-        return {
-          docName: log.docName,
-          algorithm: log.algorithm,
-          get size() {
-            return log.size
-          },
-          append: (ops) => log.append(ops),
-          readFrom: (seq) => log.readFrom(seq),
-          bytesFrom: (seq) => log.bytesFrom(seq),
-          saveSnapshot: (saved) => log.saveSnapshot(saved),
-          loadSnapshot: () => log.loadSnapshot(),
+        return passOn(log, {
           saveRecord: (record) => {
             if (fail) throw new Error('disk full')
             log.saveRecord(record)
           },
-          loadRecord: () => log.loadRecord(),
-          close: () => log.close(),
-        }
+        })
       },
     }
     const { relay, join } = setup(stores)
@@ -855,28 +849,12 @@ describe('deleting a document', () => {
     const stores: OpLogStores = {
       open: (name, algorithm) => {
         const log = inner.open(name, algorithm)
-        return {
-          get docName() {
-            return log.docName
-          },
-          get algorithm() {
-            return log.algorithm
-          },
-          get size() {
-            return log.size
-          },
-          append: (ops) => log.append(ops),
-          readFrom: (seq) => log.readFrom(seq),
-          bytesFrom: (seq) => log.bytesFrom(seq),
-          saveSnapshot: (saved) => log.saveSnapshot(saved),
-          loadSnapshot: () => log.loadSnapshot(),
+        return passOn(log, {
           saveRecord: (record) => {
             if (fail) throw new Error('disk full')
             log.saveRecord(record)
           },
-          loadRecord: () => log.loadRecord(),
-          close: () => log.close(),
-        }
+        })
       },
     }
     const { relay, join } = setup(stores)
@@ -965,25 +943,12 @@ describe('store failures', () => {
     open: (name, algorithm) => {
       const log = inner.open(name, algorithm)
       let appends = 0
-      const wrapped: OpLogStore = {
-        docName: log.docName,
-        algorithm: log.algorithm,
-        get size() {
-          return log.size
-        },
+      return passOn(log, {
         append: (ops) => {
           if (appends++ === failAfter) throw new Error('disk full')
           return log.append(ops)
         },
-        readFrom: (seq) => log.readFrom(seq),
-        bytesFrom: (seq) => log.bytesFrom(seq),
-        saveSnapshot: (saved) => log.saveSnapshot(saved),
-        loadSnapshot: () => log.loadSnapshot(),
-        saveRecord: (record) => log.saveRecord(record),
-        loadRecord: () => log.loadRecord(),
-        close: () => log.close(),
-      }
-      return wrapped
+      })
     },
   })
 
