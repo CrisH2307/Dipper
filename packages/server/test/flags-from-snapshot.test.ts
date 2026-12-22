@@ -113,6 +113,13 @@ describe('the flags from a snapshot', () => {
     expect(() => loggedFromSnapshot({ ...snapshot, version: { ann: 2 } })).toThrow(/ann:2/)
     expect(() => loggedFromSnapshot({ ...snapshot, version: {} })).toThrow(/ann:0/)
   })
+
+  it('refuse a snapshot that holds the same item twice', () => {
+    const doc = new Doc('ann')
+    doc.insert(0, 'abc')
+    const snapshot = doc.snapshot()
+    expect(() => loggedFromSnapshot({ ...snapshot, runs: [...snapshot.runs, ...snapshot.runs] })).toThrow(/ann:0 twice/)
+  })
 })
 
 describe('a relay that opens a document from its snapshot', () => {
@@ -211,6 +218,13 @@ describe('a relay that opens a document from its snapshot', () => {
     const honest = openRoom(storesWith(ops, null), false)
     // The snapshot that did not fit is not sent either: both clients get the ops.
     expect(room.welcome).toEqual(honest.welcome)
+  })
+
+  it('falls back to the whole log when the snapshot cannot be of any log', () => {
+    const { ops } = history(6)
+    const good = snapshotOf(ops.slice(0, 50))
+    const room = openRoom(storesWith(ops, 50, { ...good, runs: [...good.runs, ...good.runs] }), true)
+    expect(room.opening).toContain(0)
   })
 
   it('falls back to the whole log when the snapshot covers fewer ops than it says', () => {
