@@ -23,6 +23,14 @@ export const RELAY_PORT = 8787
  */
 export const isStartPage = (search: string): boolean => !new URLSearchParams(search).has('doc')
 
+/** The address of the start page that goes with `href`: the same page with no document named. */
+export const startAddress = (href: string): string => {
+  const start = new URL(href)
+  start.search = ''
+  start.hash = ''
+  return start.href
+}
+
 /**
  * Read `?doc=`, `?algorithm=`, `?relay=` and `?editor=`. A value that is
  * present but wrong is reported, not replaced by the default: opening the

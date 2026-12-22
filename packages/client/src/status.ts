@@ -42,6 +42,9 @@ export const goneText = (pending: number): string => {
 export const deleteConfirmText = (title: string | null, id: string): string =>
   `Delete "${title ?? 'Untitled'}" (${id}) for everyone?\n\nNobody will be able to open it after this, on any device. It cannot be brought back from this page.`
 
+/** Shown when Delete was pressed but the connection was down by the time the question was answered. */
+export const deleteNotSentText = 'Not deleted: this page is not connected to the relay right now. Try again when the status says Live.'
+
 export const slowConnectText = (relayUrl: string): string =>
   `No answer from the relay at ${relayUrl} yet. Still trying. "npm run dev" starts the relay and this page together.`
 
