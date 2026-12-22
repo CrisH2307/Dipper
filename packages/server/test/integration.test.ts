@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, mulberry32, randInt, rgaIntegrate } from '@dipper/core'
 import type { DocOptions, Op, ServerMessage, Version } from '@dipper/core'
+import { deleteOnRelay } from '../../client/src/delete-doc.ts'
 import { SyncClient, platformSocket } from '../../client/src/sync.ts'
 import type { SocketFactory, SyncStatus } from '../../client/src/sync.ts'
 import { MAX_PAYLOAD, startServer } from '../src/server.ts'
@@ -269,6 +270,32 @@ describe('relay over real WebSockets', () => {
     if (welcome.snapshot !== undefined) dan.loadSnapshot(welcome.snapshot)
     dan.applyAll(welcome.ops)
     expect(dan.text()).toBe('kept')
+    expect(serverErrors).toEqual([])
+  })
+
+  it('a delete from a page that does not have the document open stops a tab that does, and a restore lets it back in', async () => {
+    const { url, dataDir } = await start()
+    const a = peer(url, 'ann')
+    await live(a)
+    a.doc.insert(0, 'kept')
+    await settled(4, a)
+
+    // What the start page does for "Delete for everyone".
+    expect(await deleteOnRelay({ url, docName: 'notes', algorithm: 'fuguemax', agent: 'start-page' })).toEqual({ ok: true })
+    await waitFor('the open tab to hear the document is gone', () => a.client.status === 'gone')
+    expect(a.statuses.at(-1)).toBe('gone')
+    // Deleting it again is the same good ending, and a relay that is not there is reported as such.
+    expect(await deleteOnRelay({ url, docName: 'notes', algorithm: 'fuguemax', agent: 'again' })).toEqual({ ok: true })
+    expect(await deleteOnRelay({ url: 'ws://127.0.0.1:1', docName: 'notes', algorithm: 'fuguemax', agent: 'nobody' })).toMatchObject({ ok: false, why: 'unreachable' })
+
+    // The tab does not come back by itself, however long it waits.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(a.client.status).toBe('gone')
+
+    restoreDoc(dataDir, 'notes', Date.now())
+    const b = peer(url, 'bob')
+    await live(b)
+    expect(b.doc.text()).toBe('kept')
     expect(serverErrors).toEqual([])
   })
 
