@@ -121,7 +121,7 @@ describe('relay over real WebSockets', () => {
   }
 
   /** A core document kept in step by the sync client, over the platform WebSocket unless told otherwise. */
-  const peer = (url: string, agent: string, options: { doc?: DocOptions; createSocket?: SocketFactory } = {}): Peer => {
+  const peer = (url: string, agent: string, options: { doc?: DocOptions; createSocket?: SocketFactory; watch?: { pingMs: number; silenceMs: number } } = {}): Peer => {
     const doc = new Doc(agent, options.doc)
     const statuses: SyncStatus[] = []
     const client = new SyncClient({
@@ -131,6 +131,7 @@ describe('relay over real WebSockets', () => {
       retry: { baseMs: 5, maxMs: 40 },
       onStatus: (status) => statuses.push(status),
       ...(options.createSocket === undefined ? {} : { createSocket: options.createSocket }),
+      ...(options.watch ?? {}),
     })
     const p: Peer = { doc, client, statuses }
     peers.push(p)
@@ -173,6 +174,48 @@ describe('relay over real WebSockets', () => {
     const c = await raw(url)
     c.hello('ann')
     expect(await c.message(0)).toEqual({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } })
+  })
+
+  it('answers a ping with a pong before and after the handshake, to that socket only', async () => {
+    const { url } = await start()
+    const a = await raw(url)
+    const b = await raw(url)
+    const pong = { v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'pong' }
+    a.send({ t: 'ping' })
+    expect(await a.message(0)).toEqual(pong)
+    a.hello('ann')
+    b.hello('bob')
+    expect(await a.message(1)).toMatchObject({ t: 'welcome' })
+    expect(await b.message(0)).toMatchObject({ t: 'welcome' })
+    a.send({ t: 'ping' })
+    expect(await a.message(2)).toEqual(pong)
+    // Bob hears of nothing: the next thing he gets is the answer to his own ping.
+    b.send({ t: 'ping' })
+    expect(await b.message(1)).toEqual(pong)
+    expect(b.messages).toHaveLength(2)
+  })
+
+  it('a client keeps a quiet link alive with pings, and gives up a relay that stops answering', async () => {
+    const { url } = await start()
+    // A real relay and real time, with short limits: quiet for ten limits, and still live.
+    const a = peer(url, 'ann', { watch: { pingMs: 10, silenceMs: 30 } })
+    await live(a)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(a.statuses).toEqual(['connecting', 'syncing', 'live'])
+
+    // A socket that opens, lets the handshake through, and then swallows everything in both directions.
+    let muted = false
+    const mute: SocketFactory = (to, handlers) => {
+      const inner = platformSocket(to, { ...handlers, message: (data) => (muted ? undefined : handlers.message(data)) })
+      return { send: (data) => (muted ? undefined : inner.send(data)), close: () => inner.close() }
+    }
+    const b = peer(url, 'bob', { createSocket: mute, watch: { pingMs: 10, silenceMs: 30 } })
+    await live(b)
+    muted = true
+    await waitFor('the client to give the silent link up', () => b.statuses.includes('connecting', 3))
+    muted = false
+    await waitFor('the client to be live again on a new socket', () => b.statuses.at(-1) === 'live' && b.statuses.filter((s) => s === 'live').length === 2)
+    expect(serverErrors).toEqual([])
   })
 
   it('keeps a title on disk, tells both sockets, and still has it after a restart', async () => {

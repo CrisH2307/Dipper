@@ -24,6 +24,8 @@ describe('protocol', () => {
       { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } },
       { ...base, t: 'meta', title: 'Notes for Monday' },
       { ...base, t: 'delete' },
+      { ...base, t: 'ping' },
+      { ...base, t: 'pong' },
       { ...base, t: 'error', code: 'gone', message: 'document notes was deleted' },
       { ...base, t: 'ops', ops },
       { ...base, t: 'ack', version: { ann: 3 } },

@@ -119,6 +119,9 @@ const simulate = async (seed: number, steps: number) => {
         links.push(link)
         return link.socket
       },
+      // This simulation runs every timer it is given until none is left. A ping timer sets itself again for
+      // ever, so the watch for a silent link is off here. It is tested with a clock in the client's sync tests.
+      watchLink: false,
       setTimer: (fn) => {
         const timer: Timer = { fn, cancelled: false }
         timers.push(timer)

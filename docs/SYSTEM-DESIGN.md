@@ -96,7 +96,7 @@ the same code path as a slow network (Cris, 2026-12-21).
 | NFR7 | What the relay reads to open a document grows with the document, not with its history. | Files read on open at most about 6 times the snapshot. Older history moves to an archive the relay never reads | Not met. Open replays the whole log: 53.2 MB of log for a 1.92 MB snapshot. Needs B9, then B5 |
 | NFR8 | The relay holds only open documents in memory. | A document with no client is unloaded | Met (`unloadIfEmpty` in `relay.ts`) |
 | NFR9 | Nobody without a link can read or write a document. | Every `hello` carries a valid token | Future. For the MVP the relay binds `127.0.0.1`, so it is safe on one machine and needs no auth |
-| NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed (B2) |
+| NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Met on the client side (B2): a closed socket is retried (250 ms to 5 s), and a link that is silent for 30 s is closed and retried. The relay does not drop dead sockets yet (B15) |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
 | NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Core built (B11): undo of a 10,000 character paste is under 16 ms in Node (`docs/BENCHMARKS.md`, "Undo and redo"). The keys and the time in a browser come with B12 |
 | NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Measured on one machine (B27): with 100 present and 10 typing, p95 from typed to applied at another client was between 3.0 and 5.5 ms in seven runs on two virtual machines and 11.1 ms in one run on Cris's Mac, and the relay used between a tenth and a sixth of one core. With 10 and 50 people it was lower. Not measured over a real network or in a browser (`docs/BENCHMARKS.md`, "Load") |
@@ -209,7 +209,7 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 - `Snapshot` is `{algorithm, version, heads, maxLamport, runs}`. A run packs typed text of one agent, with a list of
   visible and deleted lengths. Tombstones stay in runs because later ops may name them.
 
-### 5.3 Wire protocol (version 4)
+### 5.3 Wire protocol (version 5)
 
 | Message | From | Fields | Meaning |
 | --- | --- | --- | --- |
@@ -219,12 +219,14 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 | `ack` | relay | `version` | These are in my log |
 | `presence` | both | `agent, state` | Caret and selection as anchors, or null when gone |
 | `meta` | both | `title` | From a client: rename the document. From the relay: the title is now this, sent to everyone in the document (B24, version 3) |
+| `ping` | client | none | Are you there? Sent every 15 s while the socket is open, also before `hello` (B2, version 5) |
+| `pong` | relay | none | The answer to a `ping`, to the client that asked and to nobody else |
 | `delete` | client | none | Delete the document this connection has open, for everyone. The relay answers every session in it with the error `gone` (B26, version 4) |
 | `error` | relay | `code, message` | `bad-message`, `unsupported-version`, `algorithm-mismatch`, `agent-in-use`, `not-ready`, `gap`, `gone` (the document was deleted) |
 
 Every message carries `v` (protocol version) and `algorithm`. A peer on another version is refused, not half
-understood. The build plan adds `ping` and `pong` (B2), `start-over` in `welcome` (B4) and `token` in `hello` (B6).
-Each one bumps the version.
+understood. The build plan adds `start-over` in `welcome` (B4) and `token` in `hello` (B6). Each one bumps the
+version. A page that gets an answer in another version stops and says to reload (B2): it does not retry.
 
 ## 6. Deep dives
 
@@ -433,7 +435,7 @@ Cassandra or a CDN. They answer traffic and features Dipper does not have.
 | Relay crashes mid batch | The half written last line is dropped on open. Clients resend what was not acked | None |
 | Relay restarts | Snapshot may be up to a third of the log behind. First empty join waits one build | None needed. After B9 the gap is at most `k` snapshots of bytes |
 | Disk full when saving a snapshot | Retried with every batch of ops, which is slow on a large document | B1: wait before the next try |
-| Link goes silent without closing | The client does not notice and shows itself as live | B2: ping and pong |
+| Link goes silent without closing | Built (B2): the client pings every 15 s, and closes and retries a socket on which nothing arrived for 30 s | The relay side is B15 |
 | Tab killed right after a keystroke | That keystroke may be lost (IndexedDB write is async) | Accepted limit |
 | Relay loses its log | A client with full history refills it. A client that began from a snapshot waits for one | After B5, only clients holding history past the base help (section 6.3) |
 | Client away longer than the base | Today the full log covers it | B4 and B5 |

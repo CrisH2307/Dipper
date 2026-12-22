@@ -22,6 +22,8 @@ export const refusalText = (detail: string | undefined): string => {
     return `${why} The document on the relay uses another ordering, and replicas that order differently would not converge. Open it with the same "algorithm" as the other tabs, or choose another "doc" name.`
   }
   if (detail?.startsWith('agent-in-use')) return `${why} Reload the page to get a new replica ID.`
+  // A page left open across an update of Dipper. It must not retry forever: the answer would not change.
+  if (detail?.startsWith('unsupported-version')) return `${why} This page and the relay are from different versions of Dipper. Reload the page to get the current one.`
   return why
 }
 

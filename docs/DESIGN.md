@@ -560,6 +560,34 @@ Brief B26, design in `docs/SYSTEM-DESIGN.md` section 6.11. A delete takes a docu
 
 **Not built:** removing files, a trash view, restore from the page, locking the editor of a deleted document, delete on the Cloudflare relay (B22).
 
+## A link that goes silent
+
+Brief B2. A link can stop carrying data without closing: a laptop that sleeps, Wi-Fi that drops with no reset. The socket then still looks open, the page still says Live, and edits pile up unsent.
+
+**Ping and pong, and the client decides.** While its socket is open the client sends `{t: 'ping'}` every 15 s (`PING_MS`). The relay answers `{t: 'pong'}` to that client only. If nothing at all arrived for 30 s (`SILENCE_MS`), the client closes the socket and the retry that already exists connects again. The relay only answers. It keeps no time, so it stays without a clock, and the fuzzer and the relay tests need no time either.
+
+**Any message is a sign of life.** Not only a pong: a long welcome or a relay busy with other people's edits must not look like a dead link. `onMessage` notes the time of every frame before it reads it.
+
+**From the open, not from the welcome.** The watch starts when the socket opens, and the relay answers a ping before `hello` too. So a link that dies during the handshake is also noticed, and a handshake that is only slow is not cut off, as long as the relay gets to answer.
+
+**One timer, moved by the clock and not by messages.** A message does not reset the silence timer. It only writes `lastHeard`. When the timer runs and something was heard since it was set, it sets itself for the rest of the 30 s. Cost on a busy link: one clock read per message, no timer churn. A dead link is still given up exactly 30 s after the last thing heard. This is why the sync client takes a `now` option. The core still has no clock.
+
+**When the silence is not the link's fault.** Two cases, both handled by not judging: the client pings and counts a full 30 s from that moment.
+- The page is hidden. Chrome slows the timers of a hidden tab, down to about one run a minute, so pings go out late and silence there proves nothing (`isVisible`). When the page is shown again, `main.ts` calls `pingNow()`: a ping at once, and 30 s to answer it.
+- The timer ran more than 1 s late (`LATE_MS`). That means the page was not running: the laptop slept, or a huge paste held the main thread. This check does not depend on the order in which a browser delivers the "shown again" event and the overdue timers.
+
+**What the person sees.** Status goes from Live to Connecting, with the line "nothing arrived from the relay for 30 seconds: connecting again". Unsent edits stay pending and in the offline queue, as for any dropped connection.
+
+**A page from another version of Dipper stops and says to reload.** Every protocol change so far left tabs of the old page behind. The relay answers such a tab with an error in its own version, which the old page cannot read at all. Until now the page treated that as a broken frame and retried for ever. Now a frame that fails only on the version number ends in the status Refused, with "Reload the page to get the current one." Any other unreadable frame still starts a new handshake.
+
+**Switching the watch off.** `watchLink: false` sends no ping and never gives up a quiet link. It exists for the sync fuzz test, which runs every timer it is handed until none is left: a ping timer sets itself again for ever. Nothing in the product sets it.
+
+**Cost.** One small frame each way per client every 15 s. With 100 clients that is under 7 frames a second in each direction, next to the hundreds of edit frames the load test sends. Not measured apart.
+
+**Tests.** `packages/client/test/sync.test.ts`, "a link that goes silent" (9 tests with a clock the test moves): closed 30 s after the last thing heard, live for 10 minutes with pongs, any message counts, the handshake is watched too, hidden page, late timer, no timer left after stop, offline, refusal and gone. "another protocol version" (2 tests). Relay: `relay.test.ts`, "ping" (5 tests): pong to the sender only, before the handshake too. Real sockets and real time with short limits: `integration.test.ts` (2 tests). Written before the code, except the two over real sockets.
+
+**Not built:** the relay dropping sockets that went silent (B15), a ping from the relay to the client, any change to how long a retry waits.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

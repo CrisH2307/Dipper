@@ -36,6 +36,8 @@ export type {
   Message,
   MetaMessage,
   OpsMessage,
+  PingMessage,
+  PongMessage,
   PresenceMessage,
   ServerMessage,
   WelcomeMessage,

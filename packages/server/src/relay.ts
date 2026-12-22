@@ -110,6 +110,12 @@ export class Relay {
       return
     }
     const room = session.room
+    if (message.t === 'ping') {
+      // Answered at any time, also before the handshake, and to the sender alone. The relay only answers:
+      // it keeps no time and decides nothing about the link. Before a document is known the tag is the ping's own.
+      this.send(session, { t: 'pong' }, room?.log.algorithm ?? message.algorithm)
+      return
+    }
     if (message.t === 'hello') {
       if (room !== null) this.fail(session, 'bad-message', 'hello sent twice', room.log.algorithm)
       else this.onHello(session, message)
