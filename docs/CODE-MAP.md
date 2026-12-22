@@ -7,7 +7,7 @@ Where things are, in names and paths. The reasons are in [DESIGN.md](DESIGN.md) 
 | Package | Owns | May import |
 | --- | --- | --- |
 | `packages/core` | The document (`doc.ts`), the two orderings (`integrate/`), the two stores (`store/`), snapshots, presence, undo, the wire messages (`protocol.ts`), the simulated network and fuzzer (`sim/`) | Only its own files |
-| `packages/server` | The relay (`relay.ts`), the WebSocket server (`server.ts`, `main.ts`), when a snapshot is taken (`snapshot.ts`), the files on disk (`store/file.ts`) | `@dipper/core`, `ws`, `node:` |
+| `packages/server` | The relay (`relay.ts`), its check of an op before it is logged (`logged.ts`), the WebSocket server (`server.ts`, `main.ts`), when a snapshot is taken (`snapshot.ts`), the files on disk (`store/file.ts`) | `@dipper/core`, `ws`, `node:` |
 | `packages/client` | The editor page (`main.ts`), the two editors, the connection (`sync.ts`), the offline queue, the start page, and the learning pages (`pages/`, served by `npm run dev` only) | `@dipper/core`, `@codemirror/*` |
 
 The arrows point one way: client and server import the core, the core imports neither, and client and server never

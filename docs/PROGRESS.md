@@ -548,3 +548,17 @@ Checked: `npm run build`, `npm run typecheck`, `npm test`. The script ran three 
 A mistake caught on the way: the first two versions of the heap measurement reported that the store shrank to nothing. Both measured a store that was being freed at that moment. The numbers above come from a version that builds a fresh store for every sample, and they match a separate check by hand (4.94 MB to 3.72 MB on a store kept by the document).
 
 Not checked here: any machine but this one. The size of a snapshot from the product, where agent IDs are longer than in the traces.
+
+## The relay can open a document from its snapshot, B3 (2026-12-22)
+
+Nothing changes for a person using Dipper. This is the first step toward cutting old history out of the log (B5), and it is switched off until then.
+
+To check a new edit, the relay must know for every logged op whether it added a character or deleted one. Until now it found that out by reading the whole log each time it opened a document. It can now also work it out from the snapshot plus the ops logged after it: every character that was ever added is still in the snapshot, also when it was deleted later, so an op with a character in the snapshot added one, and any other op was a delete. Notes in `docs/DESIGN.md`, "The relay's flags from a snapshot".
+
+The relay falls back to reading the whole log when there is no snapshot, or when the snapshot does not fit the log as far as that can be seen without the old ops. What it cannot see: it trusts the snapshot for the ops the snapshot covers. That is why the option stays off while the whole log is still there.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (51 files, 740 tests pass, 12 of them new), `npm run fuzz` (10,000 seeds for each ordering). The tests were written before the code and failed first. On 40 seeds, with a snapshot at 4 points of each log, the result from the snapshot equals the result from the whole log, and two relays, one opened each way, give the same answer to every batch they are sent. The sync fuzzer runs its 300 seeds a second time with the option on: a restarted relay opened a document from its snapshot 1,598 times in that run. The new code was also broken on purpose in six ways, one at a time. Five were caught at once. The sixth showed that one test did not test what its name said, and that test was rewritten until it caught it.
+
+Also changed: the relay's check of an op moved from `relay.ts` into `logged.ts`, with no change to what it does. When a document fails to open, the relay now always closes the log it had opened.
+
+Not checked here: how much time it saves. On a log that is still whole it only skips ops that are already in memory, so the saving belongs to B5. A snapshot file that is damaged in a way the four checks cannot see.

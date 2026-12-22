@@ -1,5 +1,7 @@
 import { PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
+import { judge, loggedFromSnapshot, record, sameVersion, sizeOf, versionOf } from './logged.ts'
+import type { Logged } from './logged.ts'
 import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue, snapshotRetryWait } from './snapshot.ts'
 import type { DocRecord, OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
@@ -37,6 +39,12 @@ export interface RelayOptions {
    * always 0, for callers that never look at a record's times.
    */
   readonly now?: () => number
+  /**
+   * Open a document from its snapshot and the log after it, and not from the
+   * whole log. Off by default: nothing is cut from a log yet, so the whole log
+   * is there to read, and reading it checks every op of it.
+   */
+  readonly flagsFromSnapshot?: boolean
 }
 
 /** What the relay holds for one open document. All of it can be rebuilt from the log. */
@@ -47,7 +55,7 @@ interface Room {
    * Per agent, one flag per logged op: true for an insert. The length is the
    * agent's next seq, so this is the version vector plus one bit per op.
    */
-  readonly logged: Map<string, boolean[]>
+  readonly logged: Logged
   /** Live connections by agent. At most one per agent. */
   readonly sessions: Map<string, Session>
   /** Newest saved snapshot that fits the log, sent to clients that join with nothing. */
@@ -64,12 +72,6 @@ interface Room {
    */
   snapshotRetryAt: number
 }
-
-type Verdict =
-  | 'new' // next op of its agent, and everything it names is logged
-  | 'duplicate' // already logged
-  | 'gap' // names an op the log does not have yet, or skips a seq
-  | 'invalid' // names an op that can never be what it has to be
 
 /**
  * The relay: checks messages, appends ops to the log, fans them out.
@@ -92,6 +94,7 @@ export class Relay {
   private readonly snapshotEvery: number
   private readonly onSnapshotError: (docName: string, error: unknown) => void
   private readonly now: () => number
+  private readonly flagsFromSnapshot: boolean
 
   constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
@@ -99,6 +102,7 @@ export class Relay {
     if (!Number.isInteger(this.snapshotEvery) || this.snapshotEvery < 1) throw new RangeError(`snapshotEvery must be a whole number above 0, got ${this.snapshotEvery}`)
     this.onSnapshotError = options.onSnapshotError ?? (() => {})
     this.now = options.now ?? (() => 0)
+    this.flagsFromSnapshot = options.flagsFromSnapshot ?? false
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
@@ -353,22 +357,14 @@ export class Relay {
   /** Open the log of a document and rebuild the room from it. */
   private load(name: string, algorithm: string): Room {
     const log = this.stores.open(name, algorithm)
-    const logged = new Map<string, boolean[]>()
-    let snapshot = log.loadSnapshot()
-    // A snapshot file may be left over from another log of the same name. It
-    // is used only if it covers exactly the ops the log starts with.
-    const check = (seq: number): void => {
-      if (snapshot !== null && snapshot.seq === seq && !sameVersion(snapshot.snapshot.version, versionOf(logged))) snapshot = null
+    let rebuilt: Rebuilt
+    try {
+      rebuilt = (this.flagsFromSnapshot ? fromSnapshot(log) : null) ?? fromWholeLog(log)
+    } catch (e) {
+      log.close()
+      throw e
     }
-    for (const { seq, op } of log.readFrom(0)) {
-      check(seq)
-      if (judge(logged, op) !== 'new') {
-        log.close()
-        throw new Error(`log of ${name} is not in causal order at sequence number ${seq}`)
-      }
-      record(logged, op)
-    }
-    check(log.size)
+    const { logged, snapshot } = rebuilt
     let kept: DocRecord | null
     try {
       kept = log.loadRecord()
@@ -446,33 +442,50 @@ const envelope = (body: Body, algorithm: string): string => encode({ v: PROTOCOL
 
 const goneText = (name: string): string => `document ${name} was deleted`
 
-const versionOf = (logged: ReadonlyMap<string, boolean[]>): Version =>
-  Object.fromEntries(Array.from(logged, ([agent, flags]) => [agent, flags.length]))
-
-const sameVersion = (a: Version, b: Version): boolean => {
-  const agents = new Set([...Object.keys(a), ...Object.keys(b)])
-  return [...agents].every((agent) => nextSeq(a, agent) === nextSeq(b, agent))
+/** What `load` rebuilds from a log: the flags, and the saved snapshot if it fits the log. */
+interface Rebuilt {
+  readonly logged: Logged
+  readonly snapshot: SavedSnapshot | null
 }
 
-const record = (logged: Map<string, boolean[]>, op: Op): void => {
-  const flags = logged.get(op.id.agent)
-  if (flags === undefined) logged.set(op.id.agent, [op.kind === 'ins'])
-  else flags.push(op.kind === 'ins')
-}
-
-/** May `op` be appended to a log that holds exactly the ops in `logged`? */
-const judge = (logged: ReadonlyMap<string, boolean[]>, op: Op): Verdict => {
-  const next = logged.get(op.id.agent)?.length ?? 0
-  if (op.id.seq < next) return 'duplicate'
-  if (op.id.seq > next) return 'gap'
-  const has = (id: Id): boolean => id.seq < (logged.get(id.agent)?.length ?? 0)
-  if (!op.parents.every(has)) return 'gap'
-  // Origins and delete targets are characters, so they must name inserts. A
-  // replica throws on anything else, and one such op would break every client.
-  for (const ref of op.kind === 'ins' ? [op.originLeft, op.originRight] : [op.target]) {
-    if (ref === null) continue
-    if (!has(ref)) return 'gap'
-    if (logged.get(ref.agent)?.[ref.seq] !== true) return 'invalid'
+/** Read every op of the log. Throws when the log is not in causal order. */
+const fromWholeLog = (log: OpLogStore): Rebuilt => {
+  const logged: Logged = new Map()
+  let snapshot = log.loadSnapshot()
+  // A snapshot file may be left over from another log of the same name. It
+  // is used only if it covers exactly the ops the log starts with.
+  const check = (seq: number): void => {
+    if (snapshot !== null && snapshot.seq === seq && !sameVersion(snapshot.snapshot.version, versionOf(logged))) snapshot = null
   }
-  return 'new'
+  for (const { seq, op } of log.readFrom(0)) {
+    check(seq)
+    if (judge(logged, op) !== 'new') throw new Error(`log of ${log.docName} is not in causal order at sequence number ${seq}`)
+    record(logged, op)
+  }
+  check(log.size)
+  return { logged, snapshot }
+}
+
+/**
+ * Read the snapshot and only the ops logged after it. Null when there is no
+ * snapshot, or when it does not fit the log as far as can be seen without the
+ * ops it covers: the caller then reads the whole log. See docs/DESIGN.md,
+ * "The relay's flags from a snapshot".
+ */
+const fromSnapshot = (log: OpLogStore): Rebuilt | null => {
+  const snapshot = log.loadSnapshot()
+  if (snapshot === null || snapshot.seq > log.size) return null
+  let logged: Logged
+  try {
+    logged = loggedFromSnapshot(snapshot.snapshot)
+  } catch {
+    return null
+  }
+  // A log holds one op per seq of every agent, so the snapshot must cover as many ops as it says.
+  if (sizeOf(logged) !== snapshot.seq) return null
+  for (const { op } of log.readFrom(snapshot.seq)) {
+    if (judge(logged, op) !== 'new') return null
+    record(logged, op)
+  }
+  return { logged, snapshot }
 }

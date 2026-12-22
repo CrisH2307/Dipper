@@ -4,8 +4,9 @@ import type { Op } from '@dipper/core'
 import { SyncClient } from '../../client/src/sync.ts'
 import type { SocketHandlers, SocketLike } from '../../client/src/sync.ts'
 import { Relay } from '../src/relay.ts'
-import type { Connection } from '../src/relay.ts'
+import type { Connection, RelayOptions } from '../src/relay.ts'
 import { MemoryStores } from '../src/store/memory.ts'
+import type { OpLogStores } from '../src/store/types.ts'
 
 /**
  * The sync client and the relay wired together in memory, with every
@@ -100,14 +101,28 @@ interface Timer {
 
 const tick = (): Promise<void> => Promise.resolve()
 
-const simulate = async (seed: number, steps: number) => {
+/** `stores`, counting in `counts.resumed` each time the relay opens a log and starts to read it after its beginning. */
+const countResumed = (stores: OpLogStores, counts: { resumed: number }): OpLogStores => ({
+  open: (docName, algorithm) => {
+    const log = stores.open(docName, algorithm)
+    const readFrom = log.readFrom
+    let first = true
+    log.readFrom = (seq) => {
+      if (first && seq > 0) counts.resumed++
+      first = false
+      return readFrom(seq)
+    }
+    return log
+  },
+})
+
+const simulate = async (seed: number, steps: number, options: RelayOptions = {}) => {
   const rand = mulberry32(seed)
   let stores = new MemoryStores()
-  let relay = new Relay(stores)
+  const counts = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0 }
+  let relay = new Relay(countResumed(stores, counts), options)
   const links: Link[] = []
   const timers: Timer[] = []
-  const counts = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0 }
-
   const peers = ['ann', 'bob', 'cat'].map((agent) => {
     const doc = new Doc(agent)
     const client = new SyncClient({
@@ -157,7 +172,7 @@ const simulate = async (seed: number, steps: number) => {
     relay.close()
     for (const link of links) link.sever(false)
     if (wipe) stores = new MemoryStores()
-    relay = new Relay(stores)
+    relay = new Relay(countResumed(stores, counts), options)
   }
 
   for (let step = 0; step < steps; step++) {
@@ -221,10 +236,11 @@ const simulate = async (seed: number, steps: number) => {
 }
 
 describe('sync client and relay, simulated network', () => {
-  it('converges on 300 seeds of edits, drops, offline spells, restarts and lost logs', async () => {
-    const totals = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0 }
-    for (let seed = 0; seed < 300; seed++) {
-      const { peers, log, counts } = await simulate(seed, 250)
+  /** Run `seeds` simulations and check each one. Returns how often each kind of event happened. */
+  const converge = async (seeds: number, options: RelayOptions) => {
+    const totals = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0 }
+    for (let seed = 0; seed < seeds; seed++) {
+      const { peers, log, counts } = await simulate(seed, 250, options)
       for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += counts[key]
       const [first, ...rest] = peers
       const label = `seed ${seed}`
@@ -246,6 +262,19 @@ describe('sync client and relay, simulated network', () => {
       expect(replica.text(), label).toBe(first!.doc.text())
     }
     // The generator must keep exercising every kind of event.
-    for (const [key, total] of Object.entries(totals)) expect(total, key).toBeGreaterThan(key === 'wipes' ? 100 : 500)
+    for (const [key, total] of Object.entries(totals)) if (key !== 'resumed') expect(total, key).toBeGreaterThan(key === 'wipes' ? 100 : 500)
+    return totals
+  }
+
+  it('converges on 300 seeds of edits, drops, offline spells, restarts and lost logs', async () => {
+    const totals = await converge(300, {})
+    // By default the relay reads every log from its first op.
+    expect(totals.resumed).toBe(0)
+  })
+
+  it('converges on the same 300 seeds when the relay opens a document from its snapshot', async () => {
+    const totals = await converge(300, { flagsFromSnapshot: true })
+    // The seeds must keep opening documents that have a snapshot.
+    expect(totals.resumed).toBeGreaterThan(1000)
   })
 })
