@@ -17,6 +17,22 @@ export const SNAPSHOT_GROWTH = 0.5
 /** True when `size` logged ops are enough for a new snapshot after one that covers `covered` of them. */
 export const snapshotDue = (size: number, covered: number, every: number): boolean => size - covered >= Math.max(every, covered * SNAPSHOT_GROWTH)
 
+/**
+ * After a snapshot could not be built or saved, the next try waits for
+ * `every` more logged ops, then twice that, then four times, and so on. This
+ * is the highest factor: from the seventh failure in a row on, the wait stays
+ * at 64 times `every`.
+ */
+export const SNAPSHOT_RETRY_CAP = 64
+
+/**
+ * How many more ops must be logged before the next try, after `failures`
+ * failures in a row (1 or more). Counted in ops and not in seconds, because
+ * the relay has no clock: a document nobody types in costs nothing to leave
+ * without a snapshot, and one that many type in reaches the next try soon.
+ */
+export const snapshotRetryWait = (failures: number, every: number): number => every * Math.min(2 ** (failures - 1), SNAPSHOT_RETRY_CAP)
+
 /** The server replays logs and never edits, so its replica name only has to be a valid one. */
 const REPLICA = 'relay'
 

@@ -340,6 +340,14 @@ Building the snapshot from a loaded `Doc` took 33 ms. The snapshot has 10,824 ru
 2. When a client joins with nothing and 1,000 or more ops were logged since the last snapshot.
 3. When the last client leaves a document.
 
+**When one fails (brief B1).** A snapshot that cannot be built or saved (a full disk, say) used to be tried again at each of those three moments. With every batch of ops the relay then built the whole document again, only to fail the same way: a full disk made the relay slow in proportion to the document. Now a failure starts a wait. Nothing is tried until 1,000 more ops are logged (`SNAPSHOT_EVERY`), then 2,000 after the next failure in a row, then 4,000, doubling up to 64,000 (`SNAPSHOT_RETRY_CAP`). A snapshot that works resets the wait.
+
+- **Counted in ops, not seconds.** The relay has no clock and its tests feed it frames. A document nobody types in costs nothing to leave without a snapshot. One that many type in reaches the next try soon.
+- **One rule for all three moments.** The wait sits at the top of `takeSnapshot`, which every caller goes through. So during a wait a client that joins with nothing gets the ops as a plain list, as it would with no snapshot at all, and the last leave tries nothing either.
+- **Kept in memory, per open document.** A document that is unloaded, or a relay that restarts, forgets the wait and tries once at the next chance. That is one extra try, and it lets a disk that was freed in the meantime be used at once.
+- **Cost of waiting.** A welcome carries more loose ops, which makes a join slower. It is still correct: a snapshot is a cache of the log.
+- **Tests.** `packages/server/test/snapshot.test.ts`, "after a snapshot failed to save" (4 tests): 20 batches that each make a snapshot due give 5 tries (after batch 1, 2, 4, 8 and 16) where they gave 20, the room keeps taking ops through every failure, a success resets the wait, and a join with nothing or the last leave during a wait tries nothing.
+
 The first version took one every 1,000 logged ops. A snapshot costs time in proportion to the document, so a run of n ops cost n / 1,000 builds of a growing document: O(n²). One paste of 320,000 characters kept the relay busy for 28 s, against 1.2 s with snapshots switched off (`npm run bench:relay`, `docs/BENCHMARKS.md`). Options:
 
 | Option | For | Against |
