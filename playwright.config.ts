@@ -1,8 +1,27 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
+import { PAGES_PORT_ENV, RELAY_PORT_ENV } from './e2e/ports.ts'
+import { freePort } from './packages/server/src/free-port.ts'
 
-const PAGES = 'http://localhost:5173'
+/**
+ * The port the tests use for `what`: `wanted`, or the next one no other program has.
+ *
+ * Picked once, by the first process that reads this file, and kept in the environment: Playwright reads this file
+ * again in every test process, after the servers have started, and those must get the same answer.
+ */
+const pickPort = async (name: string, what: string, wanted: number): Promise<number> => {
+  const picked = process.env[name]
+  if (picked !== undefined) return Number(picked)
+  const port = await freePort(wanted)
+  if (port === null) throw new Error(`Port ${wanted} and the 19 after it are all taken, so ${what} cannot start for the browser tests.`)
+  process.env[name] = String(port)
+  return port
+}
+
+const pagesPort = await pickPort(PAGES_PORT_ENV, 'the pages', 5173)
+const relayPort = await pickPort(RELAY_PORT_ENV, 'the relay', 8787)
+const PAGES = `http://localhost:${pagesPort}`
 
 export default defineConfig({
   testDir: 'e2e',
@@ -28,12 +47,13 @@ export default defineConfig({
     { name: 'latency', testMatch: '**/*.latency.ts', timeout: 120_000, use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
   ],
   webServer: {
-    // The same command a person runs: the relay on 8787 and the pages on 5173.
+    // The same command a person runs, on the two ports picked above.
     command: 'npm run dev',
     url: PAGES,
-    // Locally a running `npm run dev` is used as it is. Its documents then land in its own data folder.
-    reuseExistingServer: process.env.CI === undefined,
-    env: { DATA_DIR: join(tmpdir(), 'dipper-e2e-data') },
+    // Never a server that is already there. Whatever answers on a port is not known to be Dipper: with another
+    // program on 5173 the tests once opened that program's page and failed with "element not found".
+    reuseExistingServer: false,
+    env: { DATA_DIR: join(tmpdir(), 'dipper-e2e-data'), PORT: String(relayPort), PAGES_PORT: String(pagesPort) },
     stdout: 'pipe',
     stderr: 'pipe',
   },
