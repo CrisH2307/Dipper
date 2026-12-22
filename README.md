@@ -88,6 +88,7 @@ Other commands:
 | `npm run bench:order` | Times a document that receives its ops in order, reversed and shuffled. |
 | `npm run bench:undo` | Times one undo and one redo of a paste and of a cut. |
 | `npm run bench:tombstones` | Counts the deleted characters in the editing traces and what their text costs in a snapshot and in memory. |
+| `npm run bench:yardstick` | Measures Dipper next to Yjs and Loro on the same traces: time, saved size, bytes sent and memory. For development only, the two libraries are never in the product. |
 | `npm run bench:editor` | Times the CodeMirror binding on large documents, without a browser. |
 | `npm run bench:relay` | Times the relay and its file store under one large paste, and a join afterwards. |
 | `npm run bench:load` | Load test: 10, 50 and 100 clients in one document on the real relay. Takes about 4 minutes. |
