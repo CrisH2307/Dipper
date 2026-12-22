@@ -83,6 +83,8 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     onAcked: (version) => ackeds.push(version),
     onPresence: (who, state) => seen.push([who, state]),
     onTitle: (title) => titles.push(title),
+    // The watch for a silent link has timers of its own. It is tested apart, with a clock, in "a link that goes silent".
+    watchLink: false,
     setTimer: (fn, ms) => {
       const timer: Timer = { fn, ms, cancelled: false }
       timers.push(timer)
@@ -518,6 +520,256 @@ describe('a deleted document', () => {
     socket().open()
     socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
     expect(socket().take().filter((m) => m.t === 'delete')).toEqual([])
+  })
+})
+
+describe('a link that goes silent', () => {
+  const quietDetail = 'nothing arrived from the relay for 30 seconds: connecting again'
+
+  /** A client with the watch on, a clock the test moves, and timers that run when the clock reaches them. */
+  const timed = () => {
+    const doc = new Doc('ann')
+    const sockets: FakeSocket[] = []
+    const statuses: [SyncStatus, string?][] = []
+    let now = 1_000_000
+    let visible = true
+    let order = 0
+    const timers: { fn: () => void; at: number; order: number; cancelled: boolean }[] = []
+    const client = new SyncClient({
+      url: 'ws://relay.test',
+      docName: 'notes',
+      doc,
+      createSocket: (url, handlers) => {
+        const socket = new FakeSocket(url, handlers)
+        sockets.push(socket)
+        return socket
+      },
+      onStatus: (status, detail) => statuses.push(detail === undefined ? [status] : [status, detail]),
+      now: () => now,
+      isVisible: () => visible,
+      setTimer: (fn, ms) => {
+        const timer = { fn, at: now + ms, order: order++, cancelled: false }
+        timers.push(timer)
+        return timer
+      },
+      clearTimer: (handle) => {
+        ;(handle as { cancelled: boolean }).cancelled = true
+      },
+    })
+    const left = () => timers.filter((t) => !t.cancelled)
+    /** Move the clock forward and run every timer it reaches, in the order a browser would. */
+    const advance = (ms: number): void => {
+      const end = now + ms
+      for (;;) {
+        const next = left()
+          .filter((t) => t.at <= end)
+          .sort((a, b) => a.at - b.at || a.order - b.order)[0]
+        if (next === undefined) break
+        now = Math.max(now, next.at)
+        next.cancelled = true
+        next.fn()
+      }
+      now = end
+    }
+    /** The clock moves and no timer runs: a laptop asleep, or a page too busy to run timers. The timers run late, on the next `advance`. */
+    const freeze = (ms: number): void => {
+      now += ms
+    }
+    const socket = (): FakeSocket => sockets[sockets.length - 1]!
+    const goLive = (): FakeSocket => {
+      client.start()
+      socket().open()
+      socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+      socket().take()
+      return socket()
+    }
+    const pings = (s: FakeSocket): number => s.sent.filter((m) => m.t === 'ping').length
+    return {
+      doc,
+      client,
+      sockets,
+      statuses,
+      socket,
+      goLive,
+      advance,
+      freeze,
+      left,
+      pings,
+      show: (shown: boolean): void => {
+        visible = shown
+      },
+    }
+  }
+
+  it('closes a socket that takes sends and never answers, 30 seconds after the last thing it heard, and retries', () => {
+    const { client, statuses, sockets, goLive, advance, pings } = timed()
+    const s = goLive()
+    advance(14_999)
+    expect(pings(s)).toBe(0)
+    advance(1)
+    expect(s.take()).toEqual([{ ...envelope, t: 'ping' }])
+    advance(14_999)
+    expect(client.status).toBe('live')
+    expect(s.closed).toBe(false)
+    advance(1)
+    expect(s.closed).toBe(true)
+    expect(client.status).toBe('connecting')
+    expect(statuses.at(-1)).toEqual(['connecting', quietDetail])
+    // The usual retry takes over.
+    advance(250)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('stays live for 10 minutes on a socket that answers each ping with a pong', () => {
+    const { client, sockets, goLive, advance, pings } = timed()
+    const s = goLive()
+    for (let i = 0; i < 40; i++) {
+      advance(15_000)
+      expect(s.take()).toEqual([{ ...envelope, t: 'ping' }])
+      s.receive({ t: 'pong' })
+    }
+    expect(client.status).toBe('live')
+    expect(sockets).toHaveLength(1)
+    expect(pings(s)).toBe(0)
+  })
+
+  it('takes any message as a sign of life, not only a pong', () => {
+    const { doc, client, goLive, advance } = timed()
+    const s = goLive()
+    const bob = new Doc('bob')
+    // The relay is busy sending other people's edits and never gets to the pongs.
+    for (let i = 0; i < 12; i++) {
+      advance(20_000)
+      s.receive({ t: 'ops', ops: bob.insert(i, 'x') })
+    }
+    expect(client.status).toBe('live')
+    expect(s.closed).toBe(false)
+    expect(doc.text()).toBe('x'.repeat(12))
+    // Then nothing at all: 30 seconds after the last message the link counts as dead.
+    advance(29_999)
+    expect(s.closed).toBe(false)
+    advance(1)
+    expect(s.closed).toBe(true)
+  })
+
+  it('watches from the moment the socket opens, so a handshake that never ends is noticed too', () => {
+    const { client, statuses, socket, advance, pings } = timed()
+    client.start()
+    socket().open()
+    expect(client.status).toBe('syncing')
+    advance(15_000)
+    expect(pings(socket())).toBe(1)
+    // A relay that is only slow answers the ping, and is given more time.
+    socket().receive({ t: 'pong' })
+    advance(29_999)
+    expect(socket().closed).toBe(false)
+    advance(1)
+    expect(socket().closed).toBe(true)
+    expect(statuses.at(-1)).toEqual(['connecting', quietDetail])
+  })
+
+  it('does not judge the link while the page is hidden, pings at once when it is shown again, and then gives it 30 seconds', () => {
+    const { client, goLive, advance, show, pings } = timed()
+    const s = goLive()
+    show(false)
+    // A hidden page gets slow timers, so silence there proves nothing.
+    advance(5 * 60_000)
+    expect(client.status).toBe('live')
+    expect(s.closed).toBe(false)
+    s.take()
+    show(true)
+    client.pingNow()
+    expect(s.take()).toEqual([{ ...envelope, t: 'ping' }])
+    advance(29_999)
+    expect(s.closed).toBe(false)
+    advance(1)
+    expect(s.closed).toBe(true)
+    expect(pings(s)).toBeGreaterThan(0)
+  })
+
+  it('does not judge the link by a timer that ran late: it pings and waits a full 30 seconds more', () => {
+    const { client, goLive, advance, freeze, pings } = timed()
+    const s = goLive()
+    advance(10_000)
+    // The laptop sleeps for an hour. Nothing was heard, but nothing could have been.
+    freeze(3_600_000)
+    advance(0)
+    expect(client.status).toBe('live')
+    expect(s.closed).toBe(false)
+    expect(pings(s)).toBeGreaterThan(0)
+    // A link that died in that hour is noticed 30 seconds after waking.
+    advance(29_999)
+    expect(s.closed).toBe(false)
+    advance(1)
+    expect(s.closed).toBe(true)
+  })
+
+  it('leaves no timer behind after stop, after going offline, after a refusal and after gone', () => {
+    for (const end of ['stop', 'offline', 'refused', 'gone'] as const) {
+      const { client, goLive, left, advance } = timed()
+      const s = goLive()
+      advance(20_000)
+      s.receive({ t: 'pong' })
+      expect(left().length, end).toBeGreaterThan(0)
+      if (end === 'stop') client.stop()
+      else if (end === 'offline') client.setOnline(false)
+      else if (end === 'refused') s.receive({ t: 'error', code: 'agent-in-use', message: 'no' })
+      else s.receive({ t: 'error', code: 'gone', message: 'document notes was deleted' })
+      expect(left(), end).toEqual([])
+      // Nothing comes back later either.
+      advance(120_000)
+      expect(left(), end).toEqual([])
+      expect(s.sent.filter((m) => m.t === 'ping').length, end).toBe(1)
+    }
+  })
+
+  it('sends no ping and never gives up on a quiet link when the watch is switched off', () => {
+    const { client, goLive, due, timers } = harness()
+    const s = goLive()
+    expect(due()).toEqual([])
+    expect(timers).toEqual([])
+    client.pingNow()
+    expect(s.take()).toEqual([])
+    expect(client.status).toBe('live')
+  })
+
+  it('sends no ping when asked while there is no open socket', () => {
+    const { client, sockets, socket, goLive, advance } = timed()
+    client.pingNow()
+    expect(sockets).toEqual([])
+    const s = goLive()
+    s.drop()
+    client.pingNow()
+    expect(s.take()).toEqual([])
+    // The new socket is not open yet.
+    advance(250)
+    client.pingNow()
+    expect(socket().take()).toEqual([])
+  })
+})
+
+describe('another protocol version', () => {
+  it('stops with a refusal when the relay answers in another protocol version, and does not retry', () => {
+    const { client, statuses, sockets, socket, due } = harness()
+    client.start()
+    socket().open()
+    // What a newer relay sends to an older page: an error this page cannot even read, because its version differs.
+    socket().receiveRaw(JSON.stringify({ v: PROTOCOL_VERSION + 1, algorithm: 'fuguemax', t: 'error', code: 'unsupported-version', message: 'expected protocol version 99' }))
+    expect(client.status).toBe('refused')
+    expect(statuses.at(-1)?.[1]).toMatch(/^unsupported-version/)
+    expect(socket().closed).toBe(true)
+    socket().drop()
+    expect(due()).toEqual([])
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('still starts over on any other frame it cannot read', () => {
+    const { client, socket, due } = harness()
+    client.start()
+    socket().open()
+    socket().receiveRaw('not json')
+    expect(client.status).toBe('connecting')
+    expect(due()).toHaveLength(1)
   })
 })
 

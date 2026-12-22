@@ -902,6 +902,61 @@ describe('deleting a document', () => {
   })
 })
 
+describe('ping', () => {
+  const pong = (algorithm = FUGUE) => ({ v: PROTOCOL_VERSION, algorithm, t: 'pong' })
+  const ping = (relay: Relay, conn: FakeConn, algorithm?: string): void => relay.receive(conn, frame({ t: 'ping' }, algorithm))
+
+  it('answers a ping with a pong to the sender only, and the others in the document get nothing', () => {
+    const { relay, join } = setup()
+    const a = join('ann')
+    const b = join('bob')
+    ping(relay, a)
+    expect(a.take()).toEqual([pong()])
+    expect(b.take()).toEqual([])
+    expect(a.closed).toBe(false)
+  })
+
+  it('answers before the handshake, so a slow handshake does not look like a dead link, and the handshake still works after', () => {
+    const { relay, hello } = setup()
+    const early = new FakeConn()
+    // No document is known yet: the pong carries the tag the ping came with.
+    ping(relay, early, 'rga')
+    expect(early.take()).toEqual([pong('rga')])
+    expect(early.closed).toBe(false)
+    hello(early, 'ann')
+    expect(early.take().map((m) => m.t)).toEqual(['welcome'])
+  })
+
+  it('answers every ping, changes nothing in the document, and tags the pong with the ordering of the document', () => {
+    const { relay, join, send, logOf } = setup()
+    const a = join('ann')
+    const ops = new Doc('ann').insert(0, 'hi')
+    send(a, ops)
+    a.take()
+    for (let i = 0; i < 3; i++) ping(relay, a)
+    expect(a.take()).toEqual([pong(), pong(), pong()])
+    relay.disconnect(a)
+    expect(logOf()).toEqual(ops)
+  })
+
+  it('does not take a pong from a client', () => {
+    const { relay, join } = setup()
+    const a = join('ann')
+    relay.receive(a, frame({ t: 'pong' }))
+    expect(a.take()).toMatchObject([{ t: 'error', code: 'bad-message' }])
+    expect(a.closed).toBe(true)
+  })
+
+  it('answers nothing to a connection it has already closed', () => {
+    const { relay, join } = setup()
+    const a = join('ann')
+    relay.receive(a, frame({ t: 'delete' }))
+    a.take()
+    ping(relay, a)
+    expect(a.take()).toEqual([])
+  })
+})
+
 describe('store failures', () => {
   /** A store whose next append fails after `failAfter` good ones. */
   const flaky = (inner: OpLogStores, failAfter: number): OpLogStores => ({
