@@ -1,7 +1,10 @@
 /**
  * What ships is the editor alone. The comparison page and the fault lab
  * explain how Dipper works to the person building it: `npm run dev` serves
- * them, and the product build (`npm run build:client`) leaves them out.
+ * them, and the product build (`npm run build:client`) leaves them out. The
+ * same goes for the parts of the editor page that are tools for that person:
+ * the line that explains the CRDT, the "Go offline" switch, the box of facts
+ * and the hints under the editor.
  *
  * A page marks what belongs to them with these two comments, each on a line
  * of its own. The build drops the marked lines, so the built editor page holds

@@ -6,6 +6,12 @@ export const byId = <T extends HTMLElement = HTMLElement>(id: string): T => {
 }
 
 /**
+ * The element with this id, or null. For the parts of a page that the product
+ * build leaves out (`product.ts`): the script then skips them.
+ */
+export const findId = <T extends HTMLElement = HTMLElement>(id: string): T | null => document.getElementById(id) as T | null
+
+/**
  * Create an element. Children that are strings become text nodes, never
  * markup, so text from the network or from a document cannot inject HTML.
  */

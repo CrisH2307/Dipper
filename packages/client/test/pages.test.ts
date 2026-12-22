@@ -25,7 +25,7 @@ describe('pages', () => {
 
     it(`${html} has every element ${script} looks up`, () => {
       const ids = new Set(Array.from(markup.matchAll(/\sid="([^"]+)"/g), (m) => m[1]))
-      const wanted = Array.from(read(script).matchAll(/byId(?:<[^>]+>)?\('([^']+)'\)/g), (m) => m[1])
+      const wanted = Array.from(read(script).matchAll(/(?:byId|findId)(?:<[^>]+>)?\('([^']+)'\)/g), (m) => m[1])
       expect(wanted.length).toBeGreaterThan(3)
       expect(wanted.filter((id) => !ids.has(id))).toEqual([])
     })
