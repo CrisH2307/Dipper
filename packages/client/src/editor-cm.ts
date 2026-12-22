@@ -1,10 +1,12 @@
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
-import { bindDoc, bindingExtension, countCodePoints, fromDoc, toText } from './binding.ts'
+import { bindDoc, bindingExtension, countCodePoints, fromDoc, offsetOfCodePoint, toText } from './binding.ts'
 import type { Binding } from './binding.ts'
 import { caretExtension, placeCarets, setCarets } from './carets-cm.ts'
-import { EDITOR_LABEL, PLACEHOLDER, isHistoryInput } from './editor.ts'
+import { EDITOR_LABEL, PLACEHOLDER } from './editor.ts'
 import type { CreateEditor } from './editor.ts'
+import { History, historyInput, historyKey } from './history.ts'
+import type { HistoryAction } from './history.ts'
 
 // Colors come from the page stylesheet, so the editor follows light and dark with the rest of the page.
 const theme = EditorView.theme({
@@ -29,6 +31,16 @@ const insertNewline = (view: EditorView): boolean => {
  */
 export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) => {
   let binding: Binding | null = null
+  const history = new History(doc)
+  // True while the transaction being handed to the binding comes from an input method that is still composing.
+  let composing = false
+  // Undo or redo by ID, then the caret goes to where the change was. The changed text reaches the view
+  // through the binding, like any change of the document.
+  const run = (view: EditorView, action: HistoryAction): void => {
+    const caret = action === 'undo' ? history.undo() : history.redo()
+    if (caret === null) return
+    view.dispatch({ selection: { anchor: offsetOfCodePoint(view.state.doc, caret, binding?.pairs) }, scrollIntoView: true })
+  }
   // The binding's pair positions are in step with the editor text here. Before the binding exists the text is read.
   const reportSelection = (state: EditorState): void => {
     const { head, anchor } = state.selection.main
@@ -43,16 +55,39 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
         caretExtension,
         EditorView.updateListener.of((update) => {
           // The document takes the edit first, so the selection is reported against text it already holds.
-          for (const tr of update.transactions) binding?.handle(tr)
+          for (const tr of update.transactions) {
+            composing = tr.isUserEvent('input.type.compose')
+            binding?.handle(tr)
+            // The user moved the caret without typing: the run of typed characters ends here.
+            if (tr.selection !== undefined && !tr.docChanged && tr.annotation(fromDoc) !== true) history.settle()
+          }
           const ownEdit = update.transactions.some((tr) => tr.docChanged && tr.annotation(fromDoc) !== true)
           if (update.selectionSet || ownEdit) reportSelection(update.state)
         }),
         keymap.of([{ key: 'Enter', run: insertNewline }]),
         EditorView.domEventHandlers({
-          beforeinput: (event) => {
-            if (!isHistoryInput(event)) return false
+          // The keys are taken here and cancelled, so the browser sends no `beforeinput` for them
+          // and one key press is one step.
+          keydown: (event, view) => {
+            const action = historyKey(event)
+            if (action === null) return false
             event.preventDefault()
+            if (!view.composing) run(view, action)
             return true
+          },
+          // Undo from the Edit menu, the right click menu or a gesture has no key. The browser's own
+          // undo is always cancelled: it knows nothing about what other tabs wrote.
+          beforeinput: (event, view) => {
+            const action = historyInput(event)
+            if (action === null) return false
+            event.preventDefault()
+            run(view, action)
+            return true
+          },
+          // What was typed before an input method starts is a step of its own.
+          compositionstart: () => {
+            history.settle()
+            return false
           },
         }),
         EditorView.lineWrapping,
@@ -62,7 +97,9 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
       ],
     }),
   })
-  const bound = bindDoc(doc, { state: () => view.state, dispatch: (spec) => view.dispatch(spec) })
+  const bound = bindDoc(doc, { state: () => view.state, dispatch: (spec) => view.dispatch(spec) }, (ops, removed) =>
+    history.record(ops, removed, composing),
+  )
   binding = bound
   reportSelection(view.state)
   return {
