@@ -279,6 +279,39 @@ The 320,000 run with growth 0.5 took 1,815 ms in the sweep and 1,975 ms in the t
 
 What this does not show: no sockets and no browser. One sender and one paste, so every op is an insert at the end of a run and the snapshot packs well. A long session of scattered edits has more runs and a larger snapshot. The temporary folder is on this machine's disk, and how long a sync takes differs between disks.
 
+### Snapshot by bytes (B9)
+
+Added 2026-12-22. Brief B9 asked for a second snapshot rule: take a snapshot when the log after the last one takes `k` times the bytes of that snapshot, and never before 1,000 ops. The point is disk: once the log is cut at a snapshot (B5), the log that is kept stays within a few times the snapshot. The brief asked to pick `k` from 2, 4 and 8, and to check that the relay does not get more than about 10 percent slower.
+
+```
+node packages/server/bench/bulk.ts --rounds 3 --factors 2,4,8
+```
+
+Same benchmark as above, on two documents: the paste of 320,000 characters, and the automerge-paper trace sent through the relay (259,778 ops of one writer who inserts and deletes all over the text). Median of 3. "Log after" is the log after the last snapshot when the run ended. Same machine as the yardstick section, Node v22.24.0.
+
+| Document | Rule | Run, ms | Ops per s | Snapshots | Last snapshot | Log after it | Log after, in snapshots |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Paste | no snapshots | 1,440 | 222,248 | 0 | | 66,540 KB | |
+| Paste | by ops (today) | 1,933 | 165,576 | 14 | 271 KB | 9,659 KB | 35.6 |
+| Paste | by bytes, k = 2 | 19,795 | 16,165 | 207 | 314 KB | 525 KB | 1.7 |
+| Paste | by bytes, k = 4 | 11,805 | 27,107 | 138 | 315 KB | 420 KB | 1.3 |
+| Paste | by bytes, k = 8 | 7,347 | 43,557 | 87 | 316 KB | 210 KB | 0.7 |
+| automerge-paper | no snapshots | 1,208 | 215,126 | 0 | | 55,022 KB | |
+| automerge-paper | by ops (today) | 1,674 | 155,201 | 13 | 1,218 KB | 15,988 KB | 13.1 |
+| automerge-paper | by bytes, k = 2 | 4,208 | 61,729 | 52 | 1,737 KB | 3,180 KB | 1.8 |
+| automerge-paper | by bytes, k = 4 | 3,260 | 79,678 | 31 | 1,729 KB | 3,714 KB | 2.1 |
+| automerge-paper | by bytes, k = 8 | 2,326 | 111,673 | 19 | 1,787 KB | 852 KB | 0.5 |
+
+**The rule by bytes does what it is for.** The log after the last snapshot ends at 0.5 to 2.1 times the snapshot, against 13 and 36 times under today's rule.
+
+**It costs far more than 10 percent, for every k.** The run takes 1.4 times as long at best (automerge-paper, k = 8) and 10.2 times as long at worst (paste, k = 2). An earlier run of the same sweep gave 6,702 to 18,245 ms for the paste and 2,269 to 3,357 ms for automerge-paper, so this is not noise. No `k` from the brief's list passes the brief's own check, so none was picked and the rule is not switched on (`docs/DESIGN.md`, "Snapshot by bytes, measured and left off").
+
+**Why.** A logged op takes about 215 bytes in this benchmark, and the snapshot grows by about 7 bytes per op for typed text and by about 1 byte per op for a paste. So a few snapshots' worth of log is few ops: under the rule by bytes the relay builds 19 to 207 snapshots where today's rule builds 13 or 14. Each build makes the whole document again. One build at the end of automerge-paper, taken apart (4 rounds, one-off script): loading the last snapshot 90 to 115 ms, applying 20,000 ops 19 to 30 ms, making the new snapshot 32 to 86 ms, turning it into JSON 8 to 14 ms. Writing it to disk comes on top and was not timed alone.
+
+**What would change the result.** Smaller ops (B8): the same `k` then waits for more ops, so there are fewer builds. That was not measured. Keeping the document in the relay's memory between builds would save the load, which is about 60 percent of a build in the split above, at the price of memory per open document. That would not be enough for the paste, where the builds are 6 to 15 times as many.
+
+What this does not show: one machine, one sender, no sockets. Whether the slower relay would be felt by people typing was not measured: these are long runs sent as fast as the relay takes them, and one person types a few ops per second.
+
 ## Undo and redo
 
 Added with `UndoManager` (brief B11, 2026-12-21). Run with `npm run bench:undo`. A document of 100,000 characters with a change listener attached, as an editor has one. A paste of N characters into the middle is recorded, and one `undo()` and then one `redo()` are timed. The same for a cut of N characters. "Paste" and "cut" are the plain `Doc.insert` and `Doc.delete` of the same text, for scale. Median of 5 runs, each on a fresh document, in ms. Machine: `Intel(R) Xeon(R) Processor @ 2.30GHz`, 4 cores, a virtual machine, Node v22.24.0.
