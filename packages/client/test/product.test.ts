@@ -17,9 +17,33 @@ describe('the product build of the editor page', () => {
     expect(built).not.toContain('learning:')
   })
 
+  it('holds none of the tools for the person building Dipper', () => {
+    const built = withoutLearning(editorPage)
+    for (const part of ['id="offline"', 'Go offline', 'class="facts', 'Replica ID', 'Ordering', 'class="lede"', 'CRDT', 'second-tab', 'other-editor']) {
+      expect(editorPage, part).toContain(part)
+      expect(built, part).not.toContain(part)
+    }
+  })
+
+  it('still has every element the page script cannot do without, and the script only asks softly for the rest', () => {
+    const built = withoutLearning(editorPage)
+    const script = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8')
+    const ids = (html: string): Set<string> => new Set(Array.from(html.matchAll(/\sid="([^"]+)"/g), (m) => m[1]!))
+    const looked = (how: string): string[] => Array.from(script.matchAll(new RegExp(`${how}(?:<[^>]+>)?\\('([^']+)'\\)`, 'g')), (m) => m[1]!)
+    const must = looked('byId')
+    const may = looked('findId')
+    expect(must.length).toBeGreaterThan(5)
+    expect(may.length).toBeGreaterThan(5)
+    // `byId` throws on a missing element, so each of these must survive the cut.
+    expect(must.filter((id) => !ids(built).has(id))).toEqual([])
+    // What the cut removed is exactly what the script looks up with `findId`.
+    const cut = [...ids(editorPage)].filter((id) => !ids(built).has(id)).sort()
+    expect(cut).toEqual([...may].sort())
+  })
+
   it('keeps the editor itself', () => {
     const built = withoutLearning(editorPage)
-    for (const part of ['class="brand"', 'id="editor"', 'id="status"', 'id="offline"', './src/main.ts']) expect(built, part).toContain(part)
+    for (const part of ['class="brand"', 'id="title"', 'id="editor"', 'id="status"', 'id="pending"', 'id="people"', './src/main.ts']) expect(built, part).toContain(part)
   })
 
   it('cuts every marked part, with its lines, and nothing else', () => {

@@ -1,7 +1,7 @@
 import { Doc } from '@dipper/core'
 import { RELAY_PORT, newReplicaId, readConfig } from './config.ts'
 import { Cursors, colorOf, shortName } from './cursors.ts'
-import { byId, el } from './dom.ts'
+import { byId, el, findId } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
 import { createTextareaEditor } from './editor-textarea.ts'
 import type { Editor } from './editor.ts'
@@ -37,7 +37,9 @@ if (!result.ok) {
   const statusPill = byId('status')
   const pendingLabel = byId('pending')
   const notice = byId('notice')
-  const offlineButton = byId<HTMLButtonElement>('offline')
+  // A switch that plays a lost connection, for trying offline edits by hand. The product page has none:
+  // there the connection is lost and found for real.
+  const offlineButton = findId<HTMLButtonElement>('offline')
 
   const showNotice = (text: string | null, info = false): void => {
     notice.textContent = text ?? ''
@@ -135,7 +137,7 @@ if (!result.ok) {
     onTitle: showTitle,
   })
   let online = true
-  offlineButton.addEventListener('click', () => {
+  offlineButton?.addEventListener('click', () => {
     online = !online
     sync.setOnline(online)
     offlineButton.setAttribute('aria-pressed', String(!online))
@@ -163,18 +165,25 @@ if (!result.ok) {
     }
   })
 
-  byId('fact-doc').textContent = docName
-  byId('fact-ordering').textContent = `${ordering.label} (${ordering.id})`
-  byId('fact-replica').textContent = doc.agent
-  byId('fact-relay').textContent = relayUrl
-  byId('fact-editor').textContent = made.kind === 'textarea' ? 'textarea (fallback)' : 'CodeMirror 6'
-  byId<HTMLAnchorElement>('second-tab').href = location.href
-
-  const other = new URL(location.href)
-  other.searchParams.set('editor', made.kind === 'textarea' ? 'codemirror' : 'textarea')
-  const otherLink = byId<HTMLAnchorElement>('other-editor')
-  otherLink.href = other.href
-  otherLink.textContent = made.kind === 'textarea' ? 'Switch to the CodeMirror editor.' : 'Switch to the textarea editor.'
+  // What follows fills the box of facts and the hints under the editor. They are for the person building
+  // Dipper: `npm run dev` shows them, the product page does not hold them, and each is skipped when missing.
+  const show = (node: HTMLElement | null, text: string): void => {
+    if (node !== null) node.textContent = text
+  }
+  show(findId('fact-doc'), docName)
+  show(findId('fact-ordering'), `${ordering.label} (${ordering.id})`)
+  show(findId('fact-replica'), doc.agent)
+  show(findId('fact-relay'), relayUrl)
+  show(findId('fact-editor'), made.kind === 'textarea' ? 'textarea (fallback)' : 'CodeMirror 6')
+  const secondTab = findId<HTMLAnchorElement>('second-tab')
+  if (secondTab !== null) secondTab.href = location.href
+  const otherLink = findId<HTMLAnchorElement>('other-editor')
+  if (otherLink !== null) {
+    const other = new URL(location.href)
+    other.searchParams.set('editor', made.kind === 'textarea' ? 'codemirror' : 'textarea')
+    otherLink.href = other.href
+    otherLink.textContent = made.kind === 'textarea' ? 'Switch to the CodeMirror editor.' : 'Switch to the textarea editor.'
+  }
 
   document.title = `Dipper: ${docName}`
   byId('app').hidden = false

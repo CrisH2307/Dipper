@@ -70,7 +70,7 @@ This starts the relay on port 8787 and the pages on port 5173. Open http://local
 | `http://localhost:5173/compare.html` | The same concurrent edits under RGA and under FugueMax, side by side. For study, not shipped. |
 | `http://localhost:5173/lab.html` | One fuzz seed, step by step. For study, not shipped. |
 
-What ships is the editor alone. `npm run build:client` builds only the editor page, with no link to the other two pages, and the built editor runs only the default ordering (FugueMax). The two study pages and `?algorithm=rga` work under `npm run dev`.
+What ships is the editor alone. `npm run build:client` builds only the editor page, with no link to the other two pages, and the built editor runs only the default ordering (FugueMax). The built editor page also leaves out the tools for the person building Dipper: the line that explains the CRDT, the "Go offline" switch, the box of facts and the hints under the editor. All of these, the two study pages and `?algorithm=rga` work under `npm run dev`.
 
 Things to try in the editor: give the document a title in the field above the text and watch it change in the other tab, type in both tabs at once, press "Go offline" in one tab and edit in both and go back online, reload a tab while it is offline, stop and restart `npm run dev`, move the caret in one tab and watch it in the other.
 
