@@ -555,13 +555,43 @@ Resident memory is rough for the two libraries: the same code gave Loro 3.0 MB i
 
 Dipper's time to apply automerge-paper is higher here than the 357 ms in the section "automerge-paper" at the top of this page, which was measured on 2026-12-11. Why was not looked into. The two measurements differ in date, in Node version and in the length of the replica ID.
 
+### On Cris's Mac
+
+Cris ran the script once on his own machine on 2026-12-22: `Apple M5`, 10 cores, 16.0 GiB RAM, Darwin 27.2.0 arm64, Node v24.20.0, Yjs 13.6.33, Loro 1.21.2. Same plan: 3 runs to warm up, then 10 measured. It ended with code 0.
+
+| automerge-paper | Dipper | Dipper, op log | Yjs | Loro |
+| --- | --- | --- | --- | --- |
+| Apply all edits | 130.0 ms (123.7 to 182.5) | as Dipper | 586.5 ms (559.7 to 610.6) | 214.5 ms (209.5 to 238.2) |
+| Load from the saved form | 61.4 ms (50.6 to 102.3) | 255.4 ms (241.4 to 301.1) | 3.8 ms (3.5 to 4.3) | 0.4 ms (0.4 to 0.5) |
+| Heap after load, after GC | 4.82 MB | 113.18 MB | 2.94 MB | 0.13 MB, data is outside the heap |
+| Resident memory after load | 70.48 MB | 284.87 MB | 3.85 MB | 1.59 MB |
+| Heap after all edits, after GC | 75.03 MB | as Dipper | 3.85 MB | 0.22 MB, data is outside the heap |
+| Resident memory after all edits | 138.56 MB | as Dipper | 104.32 MB | 7.52 MB |
+
+| friendsforever | Dipper | Dipper, op log | Yjs | Loro |
+| --- | --- | --- | --- | --- |
+| Apply all edits | 81.1 ms (73.1 to 90.6) | as Dipper | 112.2 ms (111.1 to 118.3) | 326.3 ms (310.7 to 682.8) |
+| Load from the saved form | 5.7 ms (5.5 to 6.9) | 27.4 ms (24.7 to 38.8) | 0.7 ms (0.6 to 0.7) | 0.2 ms (0.2 to 3.8) |
+| Heap after load, after GC | 1.15 MB | 12.35 MB | 0.79 MB | 0.13 MB, data is outside the heap |
+| Resident memory after load | 8.45 MB | 40.81 MB | 2.13 MB | 1.21 MB |
+
+Every saved size, every size after gzip and every "sent to a peer" number on the Mac is the same as in the tables above, to the byte. They depend on the data and not on the machine.
+
+What the second machine adds:
+
+- The order is the same on both machines for every row: Dipper applies edits fastest, Loro loads fastest, Dipper loads slowest.
+- On the Mac Dipper applies automerge-paper 4.5 times as fast as Yjs and 1.6 times as fast as Loro. On the virtual machine it was only a little ahead of Loro.
+- Load is where Dipper is behind: 61.4 ms against 3.8 ms for Yjs (16 times) and 0.4 ms for Loro (about 150 times).
+- Heap after all edits: 75.03 MB against 3.85 MB for Yjs, 19.5 times. That is inside the range seen on the virtual machine.
+- Resident memory is far above the heap on the Mac: Yjs shows 104.32 MB resident with 3.85 MB of heap after all edits. The script measures the difference before and after the work, and the engine had not given back the memory of its short lived data. That reading was not checked further. It is one more reason that no target is built on resident memory.
+
 ### Reading the numbers
 
-- **Applying edits, Dipper is not behind.** With one writer it was a little faster than Loro in each of the four runs (445 to 556 ms against 568 to 671 ms), and about 3.5 to 4 times as fast as Yjs used this way (one transaction per character). With two writers it was the fastest of the three in every run. This is one machine and two traces, not a general result.
+- **Applying edits, Dipper is the fastest of the three here.** With one writer it was a little faster than Loro in each of the four runs (445 to 556 ms against 568 to 671 ms), and about 3.5 to 4 times as fast as Yjs used this way (one transaction per character). With two writers it was the fastest of the three in every run. On the Mac it is ahead by more. This is two machines and two traces, not a general result.
 - **Sent to a peer: Dipper sends 11.4 times the bytes of Yjs** (278.6 against 24.3 per edit on automerge-paper, 11.7 times on friendsforever) and 3 times those of Loro. A frame for one typed character near the start of a document is 245 bytes of JSON: 49 for the envelope, the rest for the op, in which the replica ID of 12 characters appears at least three times.
 - **Memory after typing a whole document: Dipper's heap is 18.8 to 20.5 times that of Yjs** (75.0 MB against 3.66 to 4.00 MB). Dipper keeps one object for every op ever made. A tab that loads from a snapshot starts at 4.89 MB, which is 1.6 times Yjs, and then grows with every edit.
 - **Saved size: Dipper's snapshot is 6.9 times the size of Yjs's saved document** and 9.3 times Loro's, and Dipper's snapshot holds no history. Loro's snapshot holds the whole history in 230 KB. Dipper's whole history is the op log: 59.9 MB. After gzip the snapshot gap shrinks to 2.4 times Yjs.
-- **Load: Dipper is the slowest,** about 9 to 14 times Yjs and over 100 times Loro, which reads its snapshot lazily. 160 ms for a document of 104,852 characters is still short for a person.
+- **Load: Dipper is the slowest, on both machines.** About 9 to 16 times Yjs and over 100 times Loro, which reads its snapshot lazily. 160 ms on the virtual machine and 61 ms on the Mac for a document of 104,852 characters is still short for a person, but it is a real gap and it grows with the document.
 
 The saved forms are not the same thing: Yjs with its default setting drops the text of deleted characters, Loro keeps everything, and Dipper's snapshot keeps deleted text but no history. Dipper sends JSON and the libraries send binary.
 

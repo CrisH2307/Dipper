@@ -569,12 +569,13 @@ Nothing changes for a person using Dipper. Until now every comparison with a CRD
 
 Result on the larger trace (259,778 edits, numbers in `docs/BENCHMARKS.md`):
 
-- Applying edits, Dipper is not behind: a little faster than Loro and about 3.5 to 4 times as fast as Yjs.
+- Applying edits, Dipper is the fastest of the three: a little faster than Loro and about 3.5 to 4 times as fast as Yjs.
+- Loading a saved document, Dipper is the slowest: about 9 to 16 times slower than Yjs and over 100 times slower than Loro.
 - Dipper sends 11.4 times the bytes of Yjs for one edit (278.6 against 24.3).
 - After typing the whole document, Dipper's heap is about 19 to 20 times that of Yjs (75.0 MB against about 4 MB).
 - Dipper's snapshot is 6.9 times the size of Yjs's saved document, and it holds no history.
 
-So the gap is size, not speed. That is what brief B8 (compact ops) is for. Two targets for B8 are proposed, and Cris decides: at most 4 times Yjs on the wire (about 97 bytes per edit) and at most 3 times Yjs in heap (about 11 to 12 MB). Both are estimates.
+So the gap is size and load time, not the speed of editing. That is what brief B8 (compact ops) is for. Two targets for B8 are proposed, and Cris decides: at most 4 times Yjs on the wire (about 97 bytes per edit) and at most 3 times Yjs in heap (about 11 to 12 MB). Both are estimates.
 
 Also found: the docs gave about 205 bytes per op, measured with short replica IDs. With the IDs of 12 characters that the pages use, it is about 231 in a list of ops and 278.6 as one frame.
 
@@ -582,4 +583,6 @@ Checked: `npm run build`, `npm run typecheck` (now also the new package), `npm t
 
 `AGENTS.md` changed in one line: no CRDT library "in shipped code", and `packages/yardstick` may use them to compare.
 
-Not checked here: any other machine. Automerge and Diamond Types. Why Dipper's apply time is higher here than in the run of 2026-12-11. Whether the two proposed targets can be reached.
+Cris ran the script once on his Mac (Apple M5). Every size is the same to the byte, the order in every row is the same, and Dipper is further ahead on applying edits there (130 ms against 586 ms for Yjs and 214 ms for Loro). His numbers are in `docs/BENCHMARKS.md`, "On Cris's Mac".
+
+Not checked here: more than these two machines. Automerge and Diamond Types. Why Dipper's apply time is higher here than in the run of 2026-12-11. Whether the two proposed targets can be reached.
