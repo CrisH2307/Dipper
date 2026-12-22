@@ -5,21 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
 import type { Op } from '@dipper/core'
 import { FileStores, restoreDoc } from '../src/store/file.ts'
-import type { LogEntry, OpLogStore, SavedSnapshot } from '../src/store/types.ts'
+import type { OpLogStore, SavedSnapshot } from '../src/store/types.ts'
+import { readArchive } from './helpers.ts'
 import { storeContract } from './store-contract.ts'
 
 const freshDir = (): string => mkdtempSync(join(tmpdir(), 'dipper-store-'))
-
-/** The entries of an archive file, checked line by line: a header, then one entry per line, each ending in a newline. */
-const readArchive = (dir: string, docName: string): LogEntry[] => {
-  const file = join(dir, `${docName}.archive.jsonl`)
-  if (!existsSync(file)) return []
-  const text = readFileSync(file, 'utf8')
-  expect(text.endsWith('\n'), 'the archive ends in a newline').toBe(true)
-  const [header, ...lines] = text.slice(0, -1).split('\n')
-  expect(JSON.parse(header!)).toMatchObject({ format: 'dipper-archive', doc: docName })
-  return lines.map((line) => JSON.parse(line) as LogEntry)
-}
 
 storeContract('file', (run) => {
   const dir = freshDir()

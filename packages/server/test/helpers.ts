@@ -1,7 +1,10 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, fugueMaxIntegrate, mulberry32, randInt } from '@dipper/core'
 import type { Integrate, Op, ServerMessage } from '@dipper/core'
 import type { Connection } from '../src/relay.ts'
-import type { OpLogStore } from '../src/store/types.ts'
+import type { LogEntry, OpLogStore } from '../src/store/types.ts'
 
 /** A connection that records what the relay sends. */
 export class Conn implements Connection {
@@ -68,4 +71,15 @@ export const passOn = (log: OpLogStore, replace: Partial<OpLogStore> = {}): OpLo
     close: () => log.close(),
   }
   return Object.assign(passed, replace)
+}
+
+/** The entries of an archive file, checked line by line: a header, then one entry per line, each ending in a newline. */
+export const readArchive = (dir: string, docName: string): LogEntry[] => {
+  const file = join(dir, `${docName}.archive.jsonl`)
+  if (!existsSync(file)) return []
+  const text = readFileSync(file, 'utf8')
+  expect(text.endsWith('\n'), 'the archive ends in a newline').toBe(true)
+  const [header, ...lines] = text.slice(0, -1).split('\n')
+  expect(JSON.parse(header!)).toMatchObject({ format: 'dipper-archive', doc: docName })
+  return lines.map((line) => JSON.parse(line) as LogEntry)
 }
