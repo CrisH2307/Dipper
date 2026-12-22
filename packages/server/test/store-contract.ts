@@ -22,6 +22,30 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
       })
     })
 
+    it('counts the bytes of the log from any entry on, the same after close and open', () => {
+      withStores((stores) => {
+        // The third character takes 2 bytes as UTF-8, and it must count as 2.
+        const ops = new Doc('ann').insert(0, 'ab\u00e9de')
+        let log = stores.open('notes', 'fuguemax')
+        expect(log.bytesFrom(0)).toBe(0)
+        log.append(ops.slice(0, 2))
+        log.append(ops.slice(2))
+        const from = (): number[] => [0, 1, 2, 3, 4, 5].map((seq) => log.bytesFrom(seq))
+        const before = from()
+        expect(before[5]).toBe(0)
+        // Each entry is a line of JSON that holds its op, and counts for at least the bytes of that op.
+        for (let seq = 0; seq < 5; seq++) expect(before[seq]! - before[seq + 1]!).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify(ops[seq])))
+        // Entries 0, 1, 3 and 4 differ only in digits and one ASCII letter. Entry 2 holds the character of 2 bytes.
+        expect(before[2]! - before[3]!).toBe(before[3]! - before[4]! + 1)
+        for (const bad of [-1, 6, 1.5]) expect(() => log.bytesFrom(bad)).toThrow(RangeError)
+        log.close()
+        expect(() => log.bytesFrom(0)).toThrow(/closed/)
+        log = stores.open('notes', 'fuguemax')
+        expect(from()).toEqual(before)
+        log.close()
+      })
+    })
+
     it('keeps the log and its algorithm across close and open', () => {
       withStores((stores) => {
         const ops = new Doc('ann').insert(0, 'abc')

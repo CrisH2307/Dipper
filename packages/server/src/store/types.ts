@@ -54,6 +54,13 @@ export interface OpLogStore {
   /** Entries with a server sequence number of `seq` or higher, in log order. */
   readFrom(seq: number): readonly LogEntry[]
   /**
+   * How many bytes the entries with a server sequence number of `seq` or
+   * higher take in the log, as UTF-8. 0 for `seq` equal to `size`. The relay
+   * weighs this against the size of a snapshot. Answered without reading the
+   * entries, so it may be asked after every batch.
+   */
+  bytesFrom(seq: number): number
+  /**
    * Keep `saved` in place of any earlier snapshot. It must cover at least one
    * logged op and none beyond the log. A snapshot is a cache of the log:
    * losing one costs time, never data.
