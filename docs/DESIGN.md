@@ -434,11 +434,15 @@ Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md
 
 **Typing keeps its rate.** A timer that fires late types the characters it missed. Otherwise a busy machine would quietly test a lighter load than a fast one, and the numbers of two machines could not be compared.
 
+**Memory sets how long a case types.** All copies of the document are in the one test program, every copy keeps every op, and an op lists one parent for each person who typed at the same moment. With 100 typing that is about 5 KB per op in each of 100 copies, which fills Node's heap limit in well under a minute. The second run on a faster machine ended that way, with Node's out of memory abort and no report. So the script works out, from the measured cost per op and the heap limit, how long a case can type and stay within half of the limit. That shortens only the worst case, to a few seconds at a 4 GB limit. Spreading the clients over several processes was the other choice. It was not taken: the total memory would be the same, and the processes would have to pass each other the send time of every op.
+
+**It stops before Node would abort.** While a case waits, the script checks its own heap and whether the relay process is still there. Past 85% of the heap limit, or when the relay has ended, the case ends with one line that says why, the cases that ran keep their rows, and the script exits 1. An abort prints a stack trace of the engine and loses every number.
+
 **A typing client sends its caret with every character.** The page does, since the caret moves when a character is typed. The other clients move their caret once a second.
 
 **The worst case is 100 people who put the caret at one place and type.** Each then types on at its own caret, so the first characters collide and the runs sit next to each other. That is what people can do. Always inserting at the very same position, so that every character collides, is not something a person does.
 
-**Limits.** One machine and the loopback address, no browser, inserts only, one document. The clients' process is the limit before the relay is, so this script cannot find the relay's ceiling.
+**Limits.** One machine and the loopback address, no browser, inserts only, one document. The clients' process is the limit before the relay is, in time and in memory, so this script cannot find the relay's ceiling, and its worst case is short.
 
 ## Tooling
 
