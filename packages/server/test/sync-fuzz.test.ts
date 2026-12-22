@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, PROTOCOL_VERSION, decode, mulberry32, pick, randInt } from '@dipper/core'
-import type { Op, Version } from '@dipper/core'
+import { Doc, mulberry32, pick, randInt } from '@dipper/core'
+import type { Op } from '@dipper/core'
 import { SyncClient } from '../../client/src/sync.ts'
 import type { SocketHandlers, SocketLike } from '../../client/src/sync.ts'
 import { Relay } from '../src/relay.ts'
@@ -103,10 +103,10 @@ const tick = (): Promise<void> => Promise.resolve()
 
 /**
  * `stores`, counting in `counts.resumed` each time the relay opens a log and
- * starts to read it after its beginning, and noting in `seen.snapshot` the
- * version of the newest snapshot the relay saved.
+ * starts to read it after its beginning, and in `counts.cuts` each time it
+ * cuts one.
  */
-const watched = (stores: OpLogStores, counts: { resumed: number }, seen: { snapshot: Version | null }): OpLogStores => ({
+const watched = (stores: OpLogStores, counts: { resumed: number; cuts: number }): OpLogStores => ({
   open: (docName, algorithm) => {
     const log = stores.open(docName, algorithm)
     const readFrom = log.readFrom
@@ -116,10 +116,10 @@ const watched = (stores: OpLogStores, counts: { resumed: number }, seen: { snaps
       first = false
       return readFrom(seq)
     }
-    const saveSnapshot = log.saveSnapshot
-    log.saveSnapshot = (saved) => {
-      saveSnapshot(saved)
-      seen.snapshot = saved.snapshot.version
+    const cutBelow = log.cutBelow
+    log.cutBelow = (base) => {
+      cutBelow(base)
+      counts.cuts++
     }
     return log
   },
@@ -127,28 +127,23 @@ const watched = (stores: OpLogStores, counts: { resumed: number }, seen: { snaps
 
 interface SimOptions extends RelayOptions {
   /**
-   * Move the base at random points, to the newest snapshot the relay saved,
-   * as cutting the log will. Clients that are behind it are then told to
-   * start over. The log itself stays whole: nothing cuts it yet.
+   * Whether the relay loses its log at random points, with every snapshot
+   * and base. Only in runs that never cut a log.
    *
-   * These runs restart the relay but never lose its log. A client that
-   * started over holds the ops below its snapshot only as a snapshot, its own
-   * ops too, so it cannot fill a lost log in again: it waits for a client that
-   * can, and here there may be none. Lost logs are covered by the runs
-   * without a base. See docs/DESIGN.md, "Start over".
+   * A client that was told to start over holds the ops below its snapshot
+   * only as a snapshot, its own ops too, so it cannot fill a lost log in
+   * again: it waits for a client that can, and here there may be none. So
+   * the runs that cut restart the relay but never lose what it stored. See
+   * docs/DESIGN.md, "Start over".
    */
-  readonly movingBase?: boolean
+  readonly losesLogs: boolean
 }
 
-const simulate = async (seed: number, steps: number, { movingBase = false, ...options }: SimOptions = {}) => {
+const simulate = async (seed: number, steps: number, { losesLogs, ...relayOptions }: SimOptions) => {
   const rand = mulberry32(seed)
   let stores = new MemoryStores()
-  const counts = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, moves: 0, startOvers: 0 }
-  const seen: { snapshot: Version | null } = { snapshot: null }
-  // Where the relay is told the log begins. It belongs to the store: a relay that restarts keeps it, a lost log loses it.
-  let base: Version | null = null
-  const relayOptions: RelayOptions = { ...options, baseOf: () => base }
-  let relay = new Relay(watched(stores, counts, seen), relayOptions)
+  const counts = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, cuts: 0, startOvers: 0 }
+  let relay = new Relay(watched(stores, counts), relayOptions)
   const links: Link[] = []
   const timers: Timer[] = []
   /** What each client last said about its connection, for the message of a run that never ends. */
@@ -205,20 +200,11 @@ const simulate = async (seed: number, steps: number, { movingBase = false, ...op
   const restart = (wipe: boolean): void => {
     relay.close()
     for (const link of links) link.sever(false)
-    if (wipe) {
-      stores = new MemoryStores()
-      seen.snapshot = null
-      base = null
-    }
-    relay = new Relay(watched(stores, counts, seen), relayOptions)
+    if (wipe) stores = new MemoryStores()
+    relay = new Relay(watched(stores, counts), relayOptions)
   }
 
   for (let step = 0; step < steps; step++) {
-    // Drawn only in a run with a moving base, so the other runs keep the events their seeds always gave.
-    if (movingBase && rand() < 0.08 && seen.snapshot !== null && seen.snapshot !== base) {
-      base = seen.snapshot
-      counts.moves++
-    }
     const roll = rand()
     if (roll < 0.3) {
       const { doc } = pick(rand, peers)
@@ -242,8 +228,7 @@ const simulate = async (seed: number, steps: number, { movingBase = false, ...op
       peer.online = !peer.online
       peer.client.setOnline(peer.online)
       counts.toggles++
-    } else if (roll < 0.995 || movingBase) {
-      // With a moving base the log is never lost: see `movingBase`.
+    } else if (roll < 0.995 || !losesLogs) {
       restart(false)
       counts.restarts++
     } else {
@@ -257,35 +242,27 @@ const simulate = async (seed: number, steps: number, { movingBase = false, ...op
   // Heal: everyone online, then let the network and the timers run dry.
   for (const peer of peers) peer.client.setOnline(true)
   for (let round = 0; ; round++) {
-    if (round > 100_000) throw new Error(`seed ${seed}: the network never went quiet: ${JSON.stringify(said)} ${JSON.stringify(peers.map((p) => p.doc.version()))} base ${JSON.stringify(base)}`)
+    if (round > 100_000) throw new Error(`seed ${seed}: the network never went quiet: ${JSON.stringify(said)} ${JSON.stringify(peers.map((p) => p.doc.version()))} cut at ${stores.archiveOf('notes').length}`)
     await tick()
     const actions = pending()
     if (actions.length === 0) break
     actions[0]!()
   }
 
-  // The whole log. The version is not empty, so the relay sends ops and never a snapshot.
-  // The base is lifted for this reader, or it would be told to start over.
-  base = null
-  let log: readonly Op[] = []
-  const reader: Connection = {
-    send: (data) => {
-      const message = decode(data)
-      if (message.t === 'welcome') log = message.ops
-    },
-    close: () => {},
-    isOpen: () => true,
-  }
-  relay.receive(reader, JSON.stringify({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'hello', doc: 'notes', agent: 'reader', version: { reader: 0 } }))
-  relay.disconnect(reader)
+  // Everything the relay ever logged: the archive, then the log. Read from the store, because
+  // the relay no longer sends the ops below the base of a log that was cut.
+  const entries = stores.historyOf('notes')
+  // An entry keeps its sequence number through every cut, and none is there twice or missing.
+  expect(entries.map((entry) => entry.seq), `seed ${seed}`).toEqual(entries.map((_, seq) => seq))
+  const log: readonly Op[] = entries.map((entry) => entry.op)
+  relay.close()
   return { peers, log, counts }
 }
 
 describe('sync client and relay, simulated network', () => {
   /** Run `seeds` simulations and check each one. Returns how often each kind of event happened. */
   const converge = async (seeds: number, options: SimOptions) => {
-    const loses = options.movingBase !== true
-    const totals = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, moves: 0, startOvers: 0 }
+    const totals = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, cuts: 0, startOvers: 0 }
     for (let seed = 0; seed < seeds; seed++) {
       const { peers, log, counts } = await simulate(seed, 250, options)
       for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += counts[key]
@@ -300,7 +277,7 @@ describe('sync client and relay, simulated network', () => {
         expect(peer.doc.text(), label).toBe(first!.doc.text())
         expect(peer.doc.itemIds(), label).toEqual(first!.doc.itemIds())
       }
-      // The relay's log holds every op once and replays, front to back, to the same document.
+      // The archive and the log together hold every op once and replay, front to back, to the same document.
       // Counted from the version: a peer that began as a snapshot does not hold the ops before it.
       expect(log.length, label).toBe(Object.values(first!.doc.version()).reduce((sum, seq) => sum + seq, 0))
       const replica = new Doc('replica')
@@ -310,38 +287,49 @@ describe('sync client and relay, simulated network', () => {
     }
     // The generator must keep exercising every kind of event.
     for (const [key, total] of Object.entries(totals)) {
-      if (key === 'resumed' || key === 'moves' || key === 'startOvers') continue
-      if (key === 'wipes') expect(total, key).toBeGreaterThan(loses ? 100 : -1)
+      if (key === 'resumed' || key === 'cuts' || key === 'startOvers') continue
+      if (key === 'wipes') expect(total, key).toBeGreaterThan(options.losesLogs ? 100 : -1)
       else expect(total, key).toBeGreaterThan(500)
     }
     return totals
   }
 
-  it('converges on 300 seeds of edits, drops, offline spells, restarts and lost logs', async () => {
-    const totals = await converge(300, {})
-    // By default the relay reads every log from its first op.
+  it('converges on 300 seeds of edits, drops, offline spells, restarts and lost logs, with logs that are never cut', async () => {
+    const totals = await converge(300, { losesLogs: true, cutLog: false })
+    // Without cuts the relay reads every log from its first op.
     expect(totals.resumed).toBe(0)
-    // And no document has a base, so nobody is told to start over.
-    expect([totals.moves, totals.startOvers]).toEqual([0, 0])
+    // And no log has a base, so nobody is told to start over.
+    expect([totals.cuts, totals.startOvers]).toEqual([0, 0])
   })
 
   it('converges on the same 300 seeds when the relay opens a document from its snapshot', async () => {
-    const totals = await converge(300, { flagsFromSnapshot: true })
+    const totals = await converge(300, { losesLogs: true, cutLog: false, flagsFromSnapshot: true })
     // The seeds must keep opening documents that have a snapshot.
     expect(totals.resumed).toBeGreaterThan(1000)
   })
 
-  it('converges on the same 300 seeds when the base moves at random points and clients behind it start over', async () => {
-    // A snapshot every 8 ops, so there is often a newer one for the base to move to.
-    const totals = await converge(300, { movingBase: true, snapshotEvery: 8 })
-    // The seeds must keep moving the base and leaving clients behind it: 1,776 moves and 1,554 start overs when written.
-    expect(totals.moves).toBeGreaterThan(1000)
-    expect(totals.startOvers).toBeGreaterThan(1000)
+  it('converges on the same 300 seeds when the log is cut at every second snapshot and clients behind it start over', async () => {
+    // A snapshot every 8 ops, so the log is cut again and again in each run.
+    const totals = await converge(300, { losesLogs: false, snapshotEvery: 8 })
+    // The seeds must keep cutting logs and leaving clients behind the base: 1,967 cuts and 941 start overs when written.
+    expect(totals.cuts).toBeGreaterThan(1000)
+    expect(totals.startOvers).toBeGreaterThan(500)
+    // A relay that restarts opens a cut log from its base.
+    expect(totals.resumed).toBeGreaterThan(1000)
   })
 
-  it('converges with a moving base when the relay also opens documents from their snapshot', async () => {
-    const totals = await converge(300, { movingBase: true, snapshotEvery: 8, flagsFromSnapshot: true })
-    expect(totals.startOvers).toBeGreaterThan(1000)
+  it('converges with cuts when the relay also opens documents from their snapshot', async () => {
+    const totals = await converge(300, { losesLogs: false, snapshotEvery: 8, flagsFromSnapshot: true })
+    expect(totals.cuts).toBeGreaterThan(1000)
+    expect(totals.startOvers).toBeGreaterThan(500)
     expect(totals.resumed).toBeGreaterThan(1000)
+  })
+
+  it('converges with the default rule, where a log is cut only as clients come and go', async () => {
+    // No run here reaches the 1,000 ops of the default rule. A snapshot is saved when the last
+    // client leaves a document, and the second one cuts: 784 cuts and 497 start overs when written.
+    const totals = await converge(300, { losesLogs: false })
+    expect(totals.cuts).toBeGreaterThan(400)
+    expect(totals.startOvers).toBeGreaterThan(200)
   })
 })
