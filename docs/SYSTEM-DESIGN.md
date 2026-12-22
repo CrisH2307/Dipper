@@ -99,7 +99,7 @@ the same code path as a slow network (Cris, 2026-12-21).
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed (B2) |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
 | NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Core built (B11): undo of a 10,000 character paste is under 16 ms in Node (`docs/BENCHMARKS.md`, "Undo and redo"). The keys and the time in a browser come with B12 |
-| NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Measured on one machine (B27): with 100 present and 10 typing, p95 from typed to applied at another client was between 3.0 and 5.5 ms in four runs on two virtual machines, and the relay used between a tenth and a sixth of one core. With 10 and 50 people it was lower. Not measured over a real network or in a browser (`docs/BENCHMARKS.md`, "Load") |
+| NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Measured on one machine (B27): with 100 present and 10 typing, p95 from typed to applied at another client was between 3.0 and 5.5 ms in six runs on two virtual machines, and the relay used between a tenth and a sixth of one core. With 10 and 50 people it was lower. Not measured over a real network or in a browser (`docs/BENCHMARKS.md`, "Load") |
 | NFR24 | A very large document opens fast. | 1,000,000 characters with a history of about 5,000,000 ops: usable in under 2 s | Not met by design: the join message is one frame of about 18 bytes per character. B8, then B29 (section 6.13) |
 | NFR25 | A tab that stays open does not grow without limit. | Memory target set after B28, from the yardstick | Not met: one object per op, about 300 bytes each (`docs/BENCHMARKS.md`). B8 |
 | NFR26 | One authority for document records and access. | Title, delete and access are decided by the relay that owns the document, never merged | Not built (B24, B26, B6). The relay already decides what is saved (NFR5) |
@@ -520,7 +520,7 @@ every page load makes a new ID.
 | 2 | A tab keeps one object per op | About 300 bytes per op. 79.3 MB for automerge-paper, of which the text structure is 5.6 MB. A tab that joins from a snapshot starts small and then grows | B8, then keep ops as runs (NFR25) |
 | 3 | The join message is one frame | About 18 bytes per visible character as JSON. 1,000,000 characters would be about 18 MB, parsed in one go | B29, after B8 shrinks it |
 | 4 | Tombstones stay forever | 42 percent of the items in automerge-paper, stored inside runs | B7 measures it. Section 6.4 |
-| 5 | Many inserts at the same spot at the same time | Measured by B27 with 100 clients typing at one place: all end with the same text. The ordering was not the cost. The op was: it lists one causal parent per person typing at the same time, so it grows from about 229 bytes with 1 typing to about 2,700 when 100 type at the very same time (`docs/BENCHMARKS.md`, "Load") | B8, compact ops, should also shrink the parent list. No separate brief yet |
+| 5 | Many inserts at the same spot at the same time | Measured by B27 with 100 clients typing at one place: all end with the same text. The ordering was not the cost. The op was: it lists one causal parent per person typing at the same time, so it grows from about 229 bytes with 1 typing to about 2,700 when 100 type at the very same time. In memory the same op takes about 460 bytes in each replica with 1 parent and about 5,100 with 100 (`docs/BENCHMARKS.md`, "Load") | B8, compact ops, should also shrink the parent list. No separate brief yet |
 | 6 | The version vector gets one entry per page load that edited | Sent in every `hello`. Not measured | B7 records its size. No fix planned. Yjs has the same shape: a random client ID for each open copy of a document |
 | 7 | No move. Cut and paste is delete plus insert | Two people moving the same text at once duplicate it | Nothing. For a range of text "there is no known algorithm" ([Kleppmann 2020][move-list]). Accepted |
 | 8 | Plain text only | No bold, links or blocks | Future. Inline marks can anchor to character IDs. Blocks and tables are open research ([Peritext][peritext]) |
@@ -594,6 +594,11 @@ matches the sum above for that case (4,950 ops frames, about 13,900 caret frames
 tenth and a sixth of one core on it and p95 was 3 to 6 ms, so NFR23 holds there and none of the three fixes below is
 asked for. With all 100 typing, the process that plays the clients was the limit, not the relay
 (`docs/BENCHMARKS.md`, "Load").
+
+**Found next to it (2026-12-22): the relay has no limit for a client that reads slowly.** It hands each frame to the
+socket and keeps what the client has not read, about one byte per byte, for as long as the connection is open
+(measured: 99 MB more for 101 MB unread, 174 MB more for 203 MB). No brief covers it yet. A limit on waiting bytes
+per socket fits in B14.
 
 **Three fixes, built only if B27 misses NFR23.** Each is its own small brief.
 
