@@ -403,17 +403,23 @@ Not proven, not done:
 
 Brief B27. It changes no shipped code. `npm run bench:load` starts the real relay in one process and 10, 50 or 100 real clients in a second one, and measures how long an edit takes to reach the others.
 
-Numbers (`docs/BENCHMARKS.md`, "Load"), four runs on two virtual machines: with 100 people and 10 typing, p95 from typed to applied at another client was between 3.0 and 5.5 ms, and the relay used between a tenth and a sixth of one core. NFR23 holds there, so B30, B31 and B32 are not asked for by this test. Every client ended with the same text in every case.
+Numbers (`docs/BENCHMARKS.md`, "Load"), six runs on two virtual machines: with 100 people and 10 typing, p95 from typed to applied at another client was between 3.0 and 5.5 ms, and the relay used between a tenth and a sixth of one core. NFR23 holds there, so B30, B31 and B32 are not asked for by this test. Every client ended with the same text in every case.
 
 Found on the way: an op lists one causal parent per person typing at the same time, so it grows from about 229 bytes with 1 person typing to about 2,700 when 100 type at the very same time. Recorded in `docs/SYSTEM-DESIGN.md`, 6.10, row 5, for B8.
 
-Fixed after Cris ran it: on his machine the first version printed FAILED for the worst case. The script gave up 60 s after the typing stopped, while the clients were still applying a backlog. It now waits until every client holds every op, says how long that took, and names the check that failed. Typing also keeps its rate when a timer is late.
+Fixed after Cris ran it, twice. Both times it was the worst case and the script, not the relay.
 
-Checked: `npm run build` and `npm run typecheck` pass. `npm test`: 40 files, 567 tests pass, none new, since this brief adds a script and no tests. `npm run bench:load` ran to the end twice with the fixed script and exited 0. A copy of the script with clients held 24 to 40 s behind failed with a 1 s wait and passed with the full wait, with every delivery timed and the same text everywhere.
+1. On his machine the first version printed FAILED. The script gave up 60 s after the typing stopped, while the clients were still applying a backlog. It now waits until every client holds every op, says how long that took, and names the check that failed. Typing also keeps its rate when a timer is late.
+2. His run of that version ended with Node's "heap out of memory" at about 4 GB (2026-12-22). The test program holds all 100 copies of the document, and with 100 typing at once one op takes about 5,100 bytes in each copy, against about 456 with one person typing (measured). A worst case of 70 s needs up to about 18 GB. The script now types only as long as a case fits in half of the heap limit (the worst case: 2 s of warm up and 6 s measured at a 4 GB limit), stops with a clear line instead of an abort if a case still passes 85% of the limit or the relay process ends, and prints the memory of the test program and of the relay per case.
+
+Found while checking the relay for the same problem: it keeps without limit what a client has not read, about one byte per byte (measured with a client that joined and then read nothing: 99 MB more for 101 MB unread). No brief covers it. Noted at B14 as open.
+
+Checked: `npm run build` and `npm run typecheck` pass. `npm test`: 40 files, 567 tests pass, none new, since this brief adds a script and no tests. `npm run bench:load` ran to the end twice with the script as it is now, under a 4,144 MB heap limit, and exited 0. A copy with the shortening off and a 648 MB limit stopped at 560 MB with a FAILED line and exit 1, no abort. Killing the relay during a run gave a FAILED line that says the relay ended. Earlier: a copy of the script with clients held 24 to 40 s behind failed with a 1 s wait and passed with the full wait, with every delivery timed and the same text everywhere.
 
 Not proven, not done:
 
-- The fixed script was not run on Cris's machine by me. His next run is the check.
-- The worst case (100 people all typing at one place) says little about the relay. The process that plays the clients falls behind first.
+- The script as it is now was not run on Cris's machine. His next run is the check. The crash itself was not reproduced here: this machine never filled 4 GB, because it types in bursts and its ops stay small. The cause rests on the measured cost per op and on his output.
+- The worst case now lasts a few seconds and says little about the relay. The process that plays the clients falls behind first.
+- The relay's limit for slow clients is not built. That is a change to the relay and not part of this brief.
 - One machine, loopback, no browser, inserts only, one document, a data center disk. Nothing here is a number for the internet or for Cris's Mac.
 - The relay's ceiling was not found. At 100 people and 10 typing it had most of a core left.
