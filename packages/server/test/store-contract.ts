@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
-import type { OpLogStores } from '../src/store/types.ts'
+import type { DocRecord, OpLogStores } from '../src/store/types.ts'
 
 /** What the relay relies on from any store. Run against each implementation. */
 export const storeContract = (name: string, withStores: (run: (stores: OpLogStores) => void) => void): void => {
@@ -121,6 +121,83 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
         expect(b.loadSnapshot()).toBeNull()
         a.close()
         b.close()
+      })
+    })
+
+    const record: DocRecord = { id: 'notes', title: 'Kế hoạch \u{1F600}', createdAt: 1000, updatedAt: 2000, deletedAt: null }
+
+    it('has no record for a document that was never given one', () => {
+      withStores((stores) => {
+        const log = stores.open('notes', 'fuguemax')
+        expect(log.loadRecord()).toBeNull()
+        log.append(new Doc('ann').insert(0, 'abc'))
+        expect(log.loadRecord()).toBeNull()
+        log.close()
+      })
+    })
+
+    it('reads a saved record back the same after a reopen, and the newest one wins', () => {
+      withStores((stores) => {
+        const log = stores.open('notes', 'fuguemax')
+        log.saveRecord(record)
+        expect(log.loadRecord()).toEqual(record)
+        log.close()
+        const again = stores.open('notes', 'fuguemax')
+        expect(again.loadRecord()).toEqual(record)
+        const renamed: DocRecord = { ...record, title: 'Second', updatedAt: 3000, deletedAt: 4000 }
+        again.saveRecord(renamed)
+        again.close()
+        const third = stores.open('notes', 'fuguemax')
+        expect(third.loadRecord()).toEqual(renamed)
+        third.close()
+      })
+    })
+
+    it('keeps the record of a document with no ops, without pinning its ordering', () => {
+      withStores((stores) => {
+        const first = stores.open('notes', 'rga')
+        first.saveRecord({ ...record, title: null })
+        first.close()
+        const second = stores.open('notes', 'fuguemax')
+        expect(second.algorithm).toBe('fuguemax')
+        expect(second.size).toBe(0)
+        expect(second.loadRecord()).toEqual({ ...record, title: null })
+        second.close()
+      })
+    })
+
+    it('keeps the records of two documents apart, and gives each caller its own copy', () => {
+      withStores((stores) => {
+        const a = stores.open('a', 'fuguemax')
+        const b = stores.open('b', 'fuguemax')
+        a.saveRecord({ ...record, id: 'a' })
+        expect(b.loadRecord()).toBeNull()
+        expect(a.loadRecord()).not.toBe(a.loadRecord())
+        a.close()
+        b.close()
+      })
+    })
+
+    it('refuses a record of another document, a record that is not well formed, and any use after close', () => {
+      withStores((stores) => {
+        const log = stores.open('notes', 'fuguemax')
+        const bad: unknown[] = [
+          { ...record, id: 'other' },
+          { ...record, title: '' },
+          { ...record, title: ' padded ' },
+          { ...record, title: 'two\nlines' },
+          { ...record, title: 7 },
+          { ...record, createdAt: -1 },
+          { ...record, createdAt: 1.5 },
+          { ...record, updatedAt: '2026' },
+          { ...record, deletedAt: undefined },
+          { ...record, deletedAt: 'never' },
+        ]
+        for (const b of bad) expect(() => log.saveRecord(b as DocRecord), JSON.stringify(b)).toThrow()
+        expect(log.loadRecord()).toBeNull()
+        log.close()
+        expect(() => log.saveRecord(record)).toThrow(/closed/)
+        expect(() => log.loadRecord()).toThrow(/closed/)
       })
     })
   })

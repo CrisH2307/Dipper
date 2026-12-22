@@ -170,7 +170,7 @@ describe('relay over real WebSockets', () => {
     expect(server.port).toBeGreaterThan(0)
     const c = await raw(url)
     c.hello('ann')
-    expect(await c.message(0)).toEqual({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(await c.message(0)).toEqual({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } })
   })
 
   it('two core clients send interleaved edits and both end with equal text', async () => {

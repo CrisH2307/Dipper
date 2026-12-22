@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, PROTOCOL_VERSION, ProtocolError, decode, encode, isValidDocName } from '../src/index.ts'
+import { Doc, MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, isValidDocName } from '../src/index.ts'
 import type { ErrorCode, Message } from '../src/index.ts'
 
 const base = { v: PROTOCOL_VERSION, algorithm: 'fuguemax' } as const
@@ -20,7 +20,9 @@ describe('protocol', () => {
     const ops = [...d.insert(0, 'hi'), ...d.delete(0, 1)]
     const messages: Message[] = [
       { ...base, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 3 } },
-      { ...base, t: 'welcome', doc: 'notes', version: { ann: 3, bob: 1 }, ops },
+      { ...base, t: 'welcome', doc: 'notes', version: { ann: 3, bob: 1 }, ops, meta: { title: 'Kế hoạch' } },
+      { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } },
+      { ...base, t: 'meta', title: 'Notes for Monday' },
       { ...base, t: 'ops', ops },
       { ...base, t: 'ack', version: { ann: 3 } },
       { ...base, t: 'error', code: 'algorithm-mismatch', message: 'this document uses rga' },
@@ -51,7 +53,17 @@ describe('protocol', () => {
       { ...base, t: 'hello', doc: 'notes', agent: 'a:b', version: {} },
       { ...base, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: -1 } },
       { ...base, t: 'hello', doc: 'notes', agent: 'ann', version: [] },
-      { ...base, t: 'welcome', doc: 'notes', version: {}, ops: 'x' },
+      { ...base, t: 'welcome', doc: 'notes', version: {}, ops: 'x', meta: { title: null } },
+      { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [] },
+      { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: {} },
+      { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: '' } },
+      { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: ' padded ' } },
+      { ...base, t: 'meta' },
+      { ...base, t: 'meta', title: 7 },
+      { ...base, t: 'meta', title: '' },
+      { ...base, t: 'meta', title: '   ' },
+      { ...base, t: 'meta', title: 'two\nlines' },
+      { ...base, t: 'meta', title: 'x'.repeat(MAX_TITLE_LENGTH + 1) },
       { ...base, t: 'ops', ops: [{ kind: 'ins' }] },
       { ...base, t: 'ops' },
       { ...base, t: 'ack', version: { ann: 1.5 } },
@@ -70,7 +82,7 @@ describe('protocol', () => {
   it('carries a snapshot in a welcome and rejects a broken one', () => {
     const d = new Doc('ann')
     d.insert(0, 'hi')
-    const welcome = { ...base, t: 'welcome', doc: 'notes', version: d.version(), ops: [], snapshot: d.snapshot() }
+    const welcome = { ...base, t: 'welcome', doc: 'notes', version: d.version(), ops: [], meta: { title: null }, snapshot: d.snapshot() }
     expect(decode(JSON.stringify(welcome))).toEqual(welcome)
     expect(codeOf(JSON.stringify({ ...welcome, snapshot: { ...d.snapshot(), format: 0 } }))).toBe('bad-message')
     expect(codeOf(JSON.stringify({ ...welcome, snapshot: null }))).toBe('bad-message')
@@ -83,5 +95,27 @@ describe('protocol', () => {
     expect(codeOf(JSON.stringify({ ...here, agent: '' }))).toBe('bad-message')
     expect(codeOf(JSON.stringify({ ...here, state: { head: 1, anchor: null } }))).toBe('bad-message')
     expect(codeOf(JSON.stringify({ ...base, t: 'presence', agent: 'ann' }))).toBe('bad-message')
+  })
+
+  it('takes a title in any language, trims it, and counts characters, not bytes', () => {
+    expect(cleanTitle('Notes')).toBe('Notes')
+    expect(cleanTitle('  Kế hoạch tuần này \t')).toBe('Kế hoạch tuần này')
+    expect(cleanTitle('会議のメモ')).toBe('会議のメモ')
+    expect(cleanTitle('x'.repeat(MAX_TITLE_LENGTH))).toBe('x'.repeat(MAX_TITLE_LENGTH))
+    // 200 characters that each take two UTF-16 units still fit.
+    expect(cleanTitle('\u{1F600}'.repeat(MAX_TITLE_LENGTH))).toBe('\u{1F600}'.repeat(MAX_TITLE_LENGTH))
+    expect(cleanTitle('\u{1F600}'.repeat(MAX_TITLE_LENGTH + 1))).toBeNull()
+    expect(cleanTitle(` ${'x'.repeat(MAX_TITLE_LENGTH)} `)).toBe('x'.repeat(MAX_TITLE_LENGTH))
+  })
+
+  it('refuses a title that is empty, too long, not text, or more than one line', () => {
+    for (const bad of ['', '   ', '\n', 'x'.repeat(MAX_TITLE_LENGTH + 1), 'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', 'a\u0085b', 'a\u000Bb', 'a\u000Cb', 7, null, undefined, ['a']]) {
+      expect(cleanTitle(bad), JSON.stringify(bad)).toBeNull()
+    }
+  })
+
+  it('reads a meta message with a title that is not trimmed yet, and leaves the trimming to the relay', () => {
+    const meta = { ...base, t: 'meta', title: '  Plan  ' }
+    expect(decode(JSON.stringify(meta))).toEqual(meta)
   })
 })
