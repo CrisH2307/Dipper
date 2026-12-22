@@ -103,7 +103,7 @@ the same code path as a slow network (Cris, 2026-12-21).
 | NFR24 | A very large document opens fast. | 1,000,000 characters with a history of about 5,000,000 ops: usable in under 2 s | Not met by design: the join message is one frame of about 18 bytes per character. B8, then B29 (section 6.13) |
 | NFR25 | A tab that stays open does not grow without limit. | Memory target set after B28, from the yardstick | Not met: one object per op, about 300 bytes each (`docs/BENCHMARKS.md`). B8 |
 | NFR26 | One authority for document records and access. | Title, delete and access are decided by the relay that owns the document, never merged | Not built (B24, B26, B6). The relay already decides what is saved (NFR5) |
-| NFR27 | The code stays easy to change. | Dependencies point one way: client and server import the core, the core imports neither. Each core algorithm has a note with what it guarantees, its cost and its test. One page maps the packages | Partly: the core is pure (NFR11) and `docs/DESIGN.md` has the reasons. No check and no map yet (B33) |
+| NFR27 | The code stays easy to change. | Dependencies point one way: client and server import the core, the core imports neither. Each core algorithm has a note with what it guarantees, its cost and its test. One page maps the packages | Partly. Checked: `imports.test.ts` in each package fails on an import that breaks the rule. Mapped: `docs/CODE-MAP.md`. Not done: five of the nine core algorithms have a note that lacks its guarantee, its cost or its test. The map lists them |
 
 ### 3.2 Why these numbers
 
