@@ -469,3 +469,11 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (44 files, 640 tests p
 
 Not checked here: the page in a browser. The new browser test (rename in one tab, shown in the other, kept across a reload, no address changed, markup shown as text) runs only on GitHub. No test types a title through a real input method. Chromium only.
 
+## The product editor page without its developer tools (2026-12-22)
+
+Not a brief. Follows Cris's rule that users see the text editor and nothing made for study. The built editor page no longer holds the line that explains the CRDT, the "Go offline" switch, the box of facts, or the hints under the editor. `npm run dev` shows all of them as before.
+
+Checked: `npm test`: 45 files, 647 tests pass, 2 of them new. A product build made here: the built page holds the title field, the status, the list of people and the editor, and none of the words "offline", "fact-", "CRDT".
+
+Not checked: the built page in a browser. The browser tests on GitHub run against `npm run dev`.
+
