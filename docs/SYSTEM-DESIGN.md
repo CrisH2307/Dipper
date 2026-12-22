@@ -374,7 +374,12 @@ back at any time.
 Option B and the new requirements: undo keeps its own copy of the text it deleted (section 6.8), and version history
 would read deleted text from the archive (section 6.2). So dropping deleted text from the snapshot blocks neither.
 
-**Plan: measure first (B7), then B if the numbers say it pays.** C stays a design note: it trades a correctness
+**Measured (B7, 2026-12-22): option B pays little.** On automerge-paper, where 42.5 percent of the items are deleted,
+taking the deleted text out makes the snapshot 4.3 percent smaller as JSON and 14.2 percent after gzip, and the store
+1.3 MB smaller, which is under 2 percent of what a tab holds for that document. On friendsforever it saves next to
+nothing. It would cost a new snapshot format and changes in both stores, because the snapshot counts the items of a
+run by its text (`docs/BENCHMARKS.md`, "What the text of deleted characters costs"). Recommendation: do not build B
+now. The memory is in the op log, which B8 goes after. Cris decides. C stays a design note: it trades a correctness
 guarantee for memory that runs already compress. This is the answer to give in an interview: tombstone removal needs
 causal stability, which needs to know who all the replicas are.
 
@@ -523,9 +528,9 @@ every page load makes a new ID.
 | 1 | An op is large on the wire and in the log | About 205 bytes per op. Their numbers: Yjs 29, the Fugue authors' TypeScript version 46. The log of automerge-paper is 53.2 MB; Automerge stores that document with its full history in 129 KB | B8, compact ops. The largest measured gap |
 | 2 | A tab keeps one object per op | About 300 bytes per op. 79.3 MB for automerge-paper, of which the text structure is 5.6 MB. A tab that joins from a snapshot starts small and then grows | B8, then keep ops as runs (NFR25) |
 | 3 | The join message is one frame | About 18 bytes per visible character as JSON. 1,000,000 characters would be about 18 MB, parsed in one go | B29, after B8 shrinks it |
-| 4 | Tombstones stay forever | 42 percent of the items in automerge-paper, stored inside runs | B7 measures it. Section 6.4 |
+| 4 | Tombstones stay forever | 42 percent of the items in automerge-paper, stored inside runs. Their text is 4.3 percent of the snapshot and 1.3 MB of the store (B7) | Nothing planned: B7 measured that dropping the text pays little. Section 6.4 |
 | 5 | Many inserts at the same spot at the same time | Measured by B27 with 100 clients typing at one place: all end with the same text. The ordering was not the cost. The op was: it lists one causal parent per person typing at the same time, so it grows from about 229 bytes with 1 typing to about 2,700 when 100 type at the very same time. In memory the same op takes about 460 bytes in each replica with 1 parent and about 5,100 with 100 (`docs/BENCHMARKS.md`, "Load") | B8, compact ops, should also shrink the parent list. No separate brief yet |
-| 6 | The version vector gets one entry per page load that edited | Sent in every `hello`. Not measured | B7 records its size. No fix planned. Yjs has the same shape: a random client ID for each open copy of a document |
+| 6 | The version vector gets one entry per page load that edited | Sent in every `hello`: 20 bytes for each entry (B7). The relay reads frames of at most 1 MiB, so after about 52,000 page loads that edited, a client that holds the version can no longer join. Tried by hand: 49,000 entries pass, 53,000 are refused | No fix planned. Far away for the MVP, a hard stop when it comes. Yjs has the same shape: a random client ID for each open copy of a document |
 | 7 | No move. Cut and paste is delete plus insert | Two people moving the same text at once duplicate it | Nothing. For a range of text "there is no known algorithm" ([Kleppmann 2020][move-list]). Accepted |
 | 8 | Plain text only | No bold, links or blocks | Future. Inline marks can anchor to character IDs. Blocks and tables are open research ([Peritext][peritext]) |
 | 9 | Memory between merges | The whole CRDT structure is always in memory | Stretch, only if Cris asks: the eg-walker idea, section 6.13 |
