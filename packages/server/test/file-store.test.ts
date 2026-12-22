@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -234,5 +234,89 @@ describe('file store', () => {
     const log = new FileStores(dir).open('notes', 'fuguemax')
     expect(log.loadSnapshot()).toEqual({ seq: 3, snapshot: doc.snapshot() })
     log.close()
+  })
+
+  describe('the record of a document', () => {
+    const record = { id: 'notes', title: 'Kế hoạch', createdAt: 1000, updatedAt: 2000, deletedAt: null }
+    const recordPath = (): string => join(dir, 'notes.meta.json')
+
+    it('writes the record to its own file and leaves no temporary file behind', () => {
+      const log = new FileStores(dir).open('notes', 'fuguemax')
+      log.saveRecord(record)
+      log.saveRecord({ ...record, title: 'Second', updatedAt: 3000 })
+      log.close()
+      // No log file: a title alone does not start a log.
+      expect(readdirSync(dir)).toEqual(['notes.meta.json'])
+      expect(JSON.parse(readFileSync(recordPath(), 'utf8'))).toEqual({
+        format: 'dipper-meta',
+        version: 1,
+        id: 'notes',
+        title: 'Second',
+        createdAt: 1000,
+        updatedAt: 3000,
+        deletedAt: null,
+      })
+    })
+
+    it('keeps the old record when a crash left a torn temporary file', () => {
+      const first = new FileStores(dir).open('notes', 'fuguemax')
+      first.saveRecord(record)
+      first.close()
+      // A crash after the temporary file was started and before the rename.
+      const whole = JSON.stringify({ format: 'dipper-meta', version: 1, ...record, title: 'Never renamed to' })
+      writeFileSync(`${recordPath()}.tmp`, whole.slice(0, whole.length / 2))
+      const log = reopen()
+      expect(log.loadRecord()).toEqual(record)
+      // The next save writes over the leftover and removes it.
+      log.saveRecord({ ...record, title: 'Third', updatedAt: 4000 })
+      expect(log.loadRecord()).toEqual({ ...record, title: 'Third', updatedAt: 4000 })
+      log.close()
+      expect(readdirSync(dir)).toEqual(['notes.meta.json'])
+    })
+
+    it('keeps the old record when a save fails before the rename', () => {
+      const log = new FileStores(dir).open('notes', 'fuguemax')
+      log.saveRecord(record)
+      // A directory where the temporary file has to go makes the write fail.
+      mkdirSync(`${recordPath()}.tmp`)
+      expect(() => log.saveRecord({ ...record, title: 'Lost' })).toThrow()
+      expect(log.loadRecord()).toEqual(record)
+      log.close()
+    })
+
+    it('fails loudly on a record file it cannot trust, and leaves the file as found', () => {
+      const first = new FileStores(dir).open('notes', 'fuguemax')
+      first.saveRecord(record)
+      first.close()
+      const good = readFileSync(recordPath(), 'utf8')
+      const file = JSON.parse(good) as Record<string, unknown>
+      const corrupt = [
+        good.slice(0, good.length / 2),
+        'not json',
+        '[]',
+        JSON.stringify({ ...file, format: 'something-else' }),
+        JSON.stringify({ ...file, version: 2 }),
+        // Also what two names that differ only by case give on a file system that folds case.
+        JSON.stringify({ ...file, id: 'Notes' }),
+        JSON.stringify({ ...file, title: 'two\nlines' }),
+        JSON.stringify({ ...file, createdAt: 'yesterday' }),
+      ]
+      for (const text of corrupt) {
+        writeFileSync(recordPath(), text)
+        const log = reopen()
+        expect(() => log.loadRecord(), text.slice(0, 60)).toThrow(/corrupt record/)
+        log.close()
+        expect(readFileSync(recordPath(), 'utf8')).toBe(text)
+      }
+    })
+
+    it('opens a document from before records existed with no record and no error', () => {
+      seed()
+      const log = reopen()
+      expect(log.loadRecord()).toBeNull()
+      expect(log.size).toBe(ops.length)
+      log.close()
+      expect(readdirSync(dir)).toEqual(['notes.jsonl'])
+    })
   })
 })

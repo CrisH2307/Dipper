@@ -267,6 +267,28 @@ input[type='range'] {
   flex: 1;
 }
 
+/* The document title above the editor: reads as a heading, edits as a field. */
+.doc-title {
+  width: 100%;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+
+.doc-title:hover:not(:disabled),
+.doc-title:focus {
+  border-color: var(--border);
+}
+
+.doc-title:disabled {
+  color: var(--muted);
+}
+
 .editor {
   height: min(60vh, 34rem);
   background: var(--surface);

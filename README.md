@@ -72,7 +72,7 @@ This starts the relay on port 8787 and the pages on port 5173. Open http://local
 
 What ships is the editor alone. `npm run build:client` builds only the editor page, with no link to the other two pages, and the built editor runs only the default ordering (FugueMax). The two study pages and `?algorithm=rga` work under `npm run dev`.
 
-Things to try in the editor: type in both tabs at once, press "Go offline" in one tab and edit in both and go back online, reload a tab while it is offline, stop and restart `npm run dev`, move the caret in one tab and watch it in the other.
+Things to try in the editor: give the document a title in the field above the text and watch it change in the other tab, type in both tabs at once, press "Go offline" in one tab and edit in both and go back online, reload a tab while it is offline, stop and restart `npm run dev`, move the caret in one tab and watch it in the other.
 
 Other commands:
 
@@ -143,7 +143,7 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 
 ## What is not proven and not done
 
-- The pages are tested in headless Chromium only, and only in CI (14 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
+- The pages are tested in headless Chromium only, and only in CI (15 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
 - The tree store and the FugueMax list form are tested against simpler versions (10,000 seeds per ordering, a real trace), not proven equal to them.
 - No auth, no Origin check, no back pressure and no rate limits on the relay. It is a demo relay for a trusted network.
 - The op log is never truncated and tombstones are never collected.

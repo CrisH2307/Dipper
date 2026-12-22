@@ -1,3 +1,4 @@
+import { cleanTitle } from '@dipper/core'
 import type { Op, Snapshot } from '@dipper/core'
 
 /** One logged op. `seq` is its position in this document's log, from 0 with no gaps. */
@@ -16,7 +17,23 @@ export interface SavedSnapshot {
 }
 
 /**
- * The op log of one document, append only.
+ * What the relay keeps about a document besides its ops. Times are
+ * milliseconds since 1970, handed in by whoever starts the relay.
+ */
+export interface DocRecord {
+  /** The document's name on the relay. It never changes. */
+  readonly id: string
+  /** Null until someone names the document. */
+  readonly title: string | null
+  /** When the record was first written. */
+  readonly createdAt: number
+  readonly updatedAt: number
+  /** Null for a document that is not deleted. Nothing sets it yet. */
+  readonly deletedAt: number | null
+}
+
+/**
+ * The op log of one document, append only, and the record kept beside it.
  *
  * The calls are synchronous on purpose: the relay then handles one message
  * from start to finish with nothing interleaved, at the price of blocking the
@@ -44,7 +61,16 @@ export interface OpLogStore {
   saveSnapshot(saved: SavedSnapshot): void
   /** The saved snapshot, or null when there is none that fits this log. */
   loadSnapshot(): SavedSnapshot | null
-  /** Release what the store holds open. The log itself stays. */
+  /**
+   * Keep `record` in place of any earlier one. When this returns the record
+   * is as durable as the store makes it. When it throws, the earlier record
+   * is still the one kept, and the store can be used on. A record needs no
+   * ops: naming a document does not start its log or pin its algorithm.
+   */
+  saveRecord(record: DocRecord): void
+  /** The saved record, or null for a document that never got one. */
+  loadRecord(): DocRecord | null
+  /** Release what the store holds open. The log and the record stay. */
   close(): void
 }
 
@@ -65,4 +91,20 @@ export const assertFits = (saved: SavedSnapshot, algorithm: string, size: number
     throw new RangeError(`a snapshot must cover between 1 and ${size} logged ops, got ${saved.seq}`)
   }
   if (saved.snapshot.algorithm !== algorithm) throw new Error(`a ${saved.snapshot.algorithm} snapshot does not fit a ${algorithm} log`)
+}
+
+const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
+
+/** Throws unless `record` is a well formed record of the document `docName`. Used on the way in and on the way out. */
+export const assertRecord = (record: unknown, docName: string): DocRecord => {
+  const fail = (why: string): never => {
+    throw new Error(`not a record of ${docName}: ${why}`)
+  }
+  if (typeof record !== 'object' || record === null || Array.isArray(record)) return fail('not an object')
+  const r = record as Record<string, unknown>
+  if (r.id !== docName) return fail(`it names ${JSON.stringify(r.id)}`)
+  if (r.title !== null && (typeof r.title !== 'string' || cleanTitle(r.title) !== r.title)) return fail('the title is not a trimmed line of 1 to 200 characters')
+  if (!isTime(r.createdAt) || !isTime(r.updatedAt)) return fail('a time is not a whole number of milliseconds')
+  if (r.deletedAt !== null && !isTime(r.deletedAt)) return fail('deletedAt is neither null nor a time')
+  return { id: docName, title: r.title, createdAt: r.createdAt, updatedAt: r.updatedAt, deletedAt: r.deletedAt }
 }

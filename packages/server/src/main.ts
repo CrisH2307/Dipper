@@ -11,7 +11,8 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 }
 
 try {
-  const server = await startServer({ port, host, dataDir })
+  // The one place a clock enters the relay: it stamps the record of a document when its title changes.
+  const server = await startServer({ port, host, dataDir, now: () => Date.now() })
   console.log(`dipper relay listening on ws://${host.includes(':') ? `[${host}]` : host}:${server.port} (data: ${dataDir})`)
   // `once`: a second signal while closing falls through to the default and ends the process.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {

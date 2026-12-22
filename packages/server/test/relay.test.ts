@@ -4,7 +4,7 @@ import type { DeleteOp, InsertOp, Op, ServerMessage, Version } from '@dipper/cor
 import { NO_ALGORITHM, Relay } from '../src/relay.ts'
 import type { Connection } from '../src/relay.ts'
 import { MemoryStores } from '../src/store/memory.ts'
-import type { OpLogStore, OpLogStores } from '../src/store/types.ts'
+import type { DocRecord, OpLogStore, OpLogStores } from '../src/store/types.ts'
 
 const FUGUE = 'fuguemax'
 
@@ -43,8 +43,8 @@ interface HelloOptions {
   readonly algorithm?: string
 }
 
-const setup = (stores: OpLogStores = new MemoryStores()) => {
-  const relay = new Relay(stores)
+const setup = (stores: OpLogStores = new MemoryStores(), now: () => number = () => 0) => {
+  const relay = new Relay(stores, { now })
   const hello = (conn: FakeConn, agent: string, options: HelloOptions = {}): void =>
     relay.receive(conn, frame({ t: 'hello', doc: options.doc ?? 'notes', agent, version: options.version ?? {} }, options.algorithm))
   /** Connect, finish the handshake and drop the welcome. */
@@ -121,7 +121,7 @@ describe('handshake', () => {
   it('answers messages only a relay may send with bad-message', () => {
     const { relay, join } = setup()
     const bodies = [
-      { t: 'welcome', doc: 'notes', version: {}, ops: [] },
+      { t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } },
       { t: 'ack', version: {} },
       { t: 'error', code: 'gap', message: 'x' },
     ]
@@ -247,7 +247,7 @@ describe('handshake', () => {
       return c.take()[0]!
     }
     const relayVersion = { ann: 3, bob: 2 }
-    const expected = (ops: Op[]) => ({ v: PROTOCOL_VERSION, algorithm: FUGUE, t: 'welcome', doc: 'notes', version: relayVersion, ops })
+    const expected = (ops: Op[]) => ({ v: PROTOCOL_VERSION, algorithm: FUGUE, t: 'welcome', doc: 'notes', version: relayVersion, ops, meta: { title: null } })
 
     expect(welcome({})).toEqual(expected(log))
     expect(welcome({ ann: 2 })).toEqual(expected([...b1, ...a2]))
@@ -545,6 +545,185 @@ describe('connections and documents', () => {
   })
 })
 
+describe('document title', () => {
+  const meta = (title: string) => ({ v: PROTOCOL_VERSION, algorithm: FUGUE, t: 'meta', title })
+  const rename = (relay: Relay, conn: FakeConn, title: unknown, algorithm?: string): void => relay.receive(conn, frame({ t: 'meta', title }, algorithm))
+  /** The record as the store holds it, read through a log nobody else has open. */
+  const recordOf = (stores: OpLogStores, doc = 'notes'): DocRecord | null => {
+    const log = stores.open(doc, FUGUE)
+    try {
+      return log.loadRecord()
+    } finally {
+      log.close()
+    }
+  }
+  const titleInWelcome = (relay: Relay, doc = 'notes'): unknown => {
+    const conn = new FakeConn()
+    relay.receive(conn, frame({ t: 'hello', doc, agent: 'title-reader', version: {} }))
+    const [welcome] = conn.take()
+    relay.disconnect(conn)
+    if (welcome?.t !== 'welcome') throw new Error(`expected a welcome, got ${JSON.stringify(welcome)}`)
+    return welcome.meta
+  }
+
+  it('welcomes with no title for a document that was never named', () => {
+    const { relay } = setup()
+    expect(titleInWelcome(relay)).toEqual({ title: null })
+  })
+
+  it('sends a rename to the other client and to the sender, and saves it', () => {
+    const stores = new MemoryStores()
+    const { relay, join } = setup(stores, () => 5000)
+    const a = join('ann')
+    const b = join('bob')
+    const elsewhere = join('cat', { doc: 'other' })
+    rename(relay, a, 'Kế hoạch tuần này')
+    expect(a.take()).toEqual([meta('Kế hoạch tuần này')])
+    expect(b.take()).toEqual([meta('Kế hoạch tuần này')])
+    expect(elsewhere.take()).toEqual([])
+    for (const c of [a, b, elsewhere]) relay.disconnect(c)
+    expect(recordOf(stores)).toEqual({ id: 'notes', title: 'Kế hoạch tuần này', createdAt: 5000, updatedAt: 5000, deletedAt: null })
+    expect(recordOf(stores, 'other')).toBeNull()
+  })
+
+  it('gives the title in the welcome to a client that joins later, also from a new relay', () => {
+    const stores = new MemoryStores()
+    const first = setup(stores)
+    const a = first.join('ann')
+    rename(first.relay, a, 'Plan')
+    expect(titleInWelcome(first.relay)).toEqual({ title: 'Plan' })
+    first.relay.close()
+    expect(titleInWelcome(setup(stores).relay)).toEqual({ title: 'Plan' })
+  })
+
+  it('leaves the second of two renames, whoever sent them, and keeps when the document was first named', () => {
+    const stores = new MemoryStores()
+    let clock = 1000
+    const { relay, join } = setup(stores, () => clock)
+    const a = join('ann')
+    const b = join('bob')
+    rename(relay, a, 'First')
+    clock = 2000
+    rename(relay, b, 'Second')
+    expect(a.take()).toEqual([meta('First'), meta('Second')])
+    expect(b.take()).toEqual([meta('First'), meta('Second')])
+    expect(titleInWelcome(relay)).toEqual({ title: 'Second' })
+    relay.close()
+    expect(recordOf(stores)).toEqual({ id: 'notes', title: 'Second', createdAt: 1000, updatedAt: 2000, deletedAt: null })
+  })
+
+  it('trims a title before it saves and sends it', () => {
+    const { relay, join } = setup()
+    const a = join('ann')
+    rename(relay, a, '  Plan \t')
+    expect(a.take()).toEqual([meta('Plan')])
+    expect(titleInWelcome(relay)).toEqual({ title: 'Plan' })
+  })
+
+  it('takes a title of 200 characters in any script', () => {
+    const { relay, join } = setup()
+    const a = join('ann')
+    const long = '\u{1F600}'.repeat(200)
+    rename(relay, a, long)
+    expect(a.take()).toEqual([meta(long)])
+  })
+
+  it('refuses a title of 0 or 201 characters, or with a line break, with bad-message, and saves nothing', () => {
+    for (const bad of ['', '   ', 'x'.repeat(201), '\u{1F600}'.repeat(201), 'two\nlines', 'two\rlines', 'two\u2028lines', 7, null]) {
+      const stores = new MemoryStores()
+      const { relay, join } = setup(stores)
+      const a = join('ann')
+      const b = join('bob')
+      rename(relay, a, 'Good')
+      a.take()
+      b.take()
+      rename(relay, a, bad)
+      expect(a.take(), JSON.stringify(bad)).toEqual([error('bad-message')])
+      expect(a.closed).toBe(true)
+      expect(b.take()).toEqual([])
+      expect(titleInWelcome(relay)).toEqual({ title: 'Good' })
+      relay.close()
+      expect(recordOf(stores)?.title).toBe('Good')
+    }
+  })
+
+  it('does not write again for a rename to the title the document already has, and still answers', () => {
+    const stores = new MemoryStores()
+    let clock = 1000
+    const { relay, join } = setup(stores, () => clock)
+    const a = join('ann')
+    rename(relay, a, 'Plan')
+    clock = 2000
+    rename(relay, a, ' Plan ')
+    expect(a.take()).toEqual([meta('Plan'), meta('Plan')])
+    relay.close()
+    expect(recordOf(stores)?.updatedAt).toBe(1000)
+  })
+
+  it('answers a rename before the handshake with not-ready, and one tagged with another ordering with algorithm-mismatch', () => {
+    const { relay, join } = setup()
+    const early = new FakeConn()
+    rename(relay, early, 'Plan')
+    expect(early.take()).toEqual([error('not-ready')])
+    expect(early.closed).toBe(true)
+    const a = join('ann')
+    rename(relay, a, 'Plan', 'rga')
+    expect(a.take()).toEqual([error('algorithm-mismatch')])
+    expect(titleInWelcome(relay)).toEqual({ title: null })
+  })
+
+  it('tells nobody and keeps the old title when the save fails', () => {
+    const inner = new MemoryStores()
+    let fail = false
+    const stores: OpLogStores = {
+      open: (name, algorithm) => {
+        const log = inner.open(name, algorithm)
+        return {
+          docName: log.docName,
+          algorithm: log.algorithm,
+          get size() {
+            return log.size
+          },
+          append: (ops) => log.append(ops),
+          readFrom: (seq) => log.readFrom(seq),
+          saveSnapshot: (saved) => log.saveSnapshot(saved),
+          loadSnapshot: () => log.loadSnapshot(),
+          saveRecord: (record) => {
+            if (fail) throw new Error('disk full')
+            log.saveRecord(record)
+          },
+          loadRecord: () => log.loadRecord(),
+          close: () => log.close(),
+        }
+      },
+    }
+    const { relay, join } = setup(stores)
+    const a = join('ann')
+    const b = join('bob')
+    rename(relay, a, 'Kept')
+    a.take()
+    b.take()
+    fail = true
+    expect(() => rename(relay, a, 'Lost')).toThrow('disk full')
+    expect(a.take()).toEqual([])
+    expect(b.take()).toEqual([])
+    fail = false
+    expect(titleInWelcome(relay)).toEqual({ title: 'Kept' })
+    // The document itself is untouched: ops still flow.
+    relay.receive(b, frame({ t: 'ops', ops: new Doc('bob').insert(0, 'x') }))
+    expect(b.take()).toEqual([ack({ bob: 1 })])
+  })
+
+  it('keeps the title of a document with no ops after everyone left', () => {
+    const stores = new MemoryStores()
+    const { relay, join } = setup(stores)
+    const a = join('ann')
+    rename(relay, a, 'Empty but named')
+    relay.disconnect(a)
+    expect(titleInWelcome(relay)).toEqual({ title: 'Empty but named' })
+  })
+})
+
 describe('store failures', () => {
   /** A store whose next append fails after `failAfter` good ones. */
   const flaky = (inner: OpLogStores, failAfter: number): OpLogStores => ({
@@ -564,6 +743,8 @@ describe('store failures', () => {
         readFrom: (seq) => log.readFrom(seq),
         saveSnapshot: (saved) => log.saveSnapshot(saved),
         loadSnapshot: () => log.loadSnapshot(),
+        saveRecord: (record) => log.saveRecord(record),
+        loadRecord: () => log.loadRecord(),
         close: () => log.close(),
       }
       return wrapped

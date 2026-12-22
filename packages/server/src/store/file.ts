@@ -2,13 +2,15 @@ import { appendFileSync, closeSync, fsyncSync, ftruncateSync, mkdirSync, openSyn
 import { dirname, join, resolve } from 'node:path'
 import { assertOpShape, assertSnapshotShape, isValidDocName } from '@dipper/core'
 import type { Op } from '@dipper/core'
-import type { LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
-import { assertFits } from './types.ts'
+import type { DocRecord, LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
+import { assertFits, assertRecord } from './types.ts'
 
 const FORMAT = 'dipper-oplog'
 const FORMAT_VERSION = 1
 const SNAPSHOT_FORMAT = 'dipper-snapshot'
 const SNAPSHOT_FORMAT_VERSION = 1
+const RECORD_FORMAT = 'dipper-meta'
+const RECORD_FORMAT_VERSION = 1
 const NEWLINE = 0x0a
 
 /**
@@ -31,6 +33,16 @@ const NEWLINE = 0x0a
  * a crash leaves either the old snapshot or the new one, never half of one. A
  * snapshot file that cannot be read, or that does not fit the log beside it,
  * is treated as absent: the log is the truth and the snapshot can be rebuilt.
+ *
+ * The record of a document is a third file, `<dataDir>/<docName>.meta.json`:
+ *
+ *   {"format":"dipper-meta","version":1,"id":"notes","title":"Plan","createdAt":0,"updatedAt":0,"deletedAt":null}
+ *
+ * It is written the same way as a snapshot, so a crash leaves the old record
+ * or the new one. Unlike a snapshot it cannot be rebuilt from the log, so a
+ * record file that cannot be read is an error and never "no record": a title
+ * must not turn into "Untitled" without anyone noticing. A document that never
+ * had a record has no such file.
  */
 export class FileStores implements OpLogStores {
   readonly dir: string
@@ -45,7 +57,8 @@ export class FileStores implements OpLogStores {
     const path = this.pathOf(docName)
     if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
     const snapshotPath = join(this.dir, `${docName}.snapshot.json`)
-    const store = new FileStore(path, snapshotPath, docName, algorithm, () => this.opened.delete(docName))
+    const recordPath = join(this.dir, `${docName}.meta.json`)
+    const store = new FileStore(path, snapshotPath, recordPath, docName, algorithm, () => this.opened.delete(docName))
     this.opened.add(docName)
     return store
   }
@@ -65,6 +78,7 @@ class FileStore implements OpLogStore {
   readonly algorithm: string
   private readonly path: string
   private readonly snapshotPath: string
+  private readonly recordPath: string
   private readonly entries: LogEntry[] = []
   private readonly onClose: () => void
   /** False until the header line is on disk. It is written with the first batch. */
@@ -72,9 +86,10 @@ class FileStore implements OpLogStore {
   private fd: number | null = null
   private closed = false
 
-  constructor(path: string, snapshotPath: string, docName: string, algorithm: string, onClose: () => void) {
+  constructor(path: string, snapshotPath: string, recordPath: string, docName: string, algorithm: string, onClose: () => void) {
     this.path = path
     this.snapshotPath = snapshotPath
+    this.recordPath = recordPath
     this.docName = docName
     this.onClose = onClose
     this.algorithm = this.load() ?? algorithm
@@ -116,16 +131,36 @@ class FileStore implements OpLogStore {
     this.assertOpen()
     assertFits(saved, this.algorithm, this.entries.length)
     const data = JSON.stringify({ format: SNAPSHOT_FORMAT, version: SNAPSHOT_FORMAT_VERSION, doc: this.docName, seq: saved.seq, snapshot: saved.snapshot })
-    const temp = `${this.snapshotPath}.tmp`
-    const fd = openSync(temp, 'w')
+    replaceFile(this.snapshotPath, data)
+  }
+
+  saveRecord(record: DocRecord): void {
+    this.assertOpen()
+    const { id, title, createdAt, updatedAt, deletedAt } = assertRecord(record, this.docName)
+    replaceFile(this.recordPath, JSON.stringify({ format: RECORD_FORMAT, version: RECORD_FORMAT_VERSION, id, title, createdAt, updatedAt, deletedAt }))
+  }
+
+  loadRecord(): DocRecord | null {
+    this.assertOpen()
+    let text: string
     try {
-      writeSync(fd, data)
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
+      text = readFileSync(this.recordPath, 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw e
     }
-    renameSync(temp, this.snapshotPath)
-    syncDir(dirname(this.snapshotPath))
+    const fail = (why: string): never => {
+      throw new Error(`corrupt record ${this.recordPath}: ${why}`)
+    }
+    const file = parseObject(text)
+    if (file === null) return fail('not a JSON object')
+    if (file.format !== RECORD_FORMAT || file.version !== RECORD_FORMAT_VERSION) return fail(`expected format ${RECORD_FORMAT} version ${RECORD_FORMAT_VERSION}`)
+    try {
+      // Also catches two names that differ only by case on a file system that folds case.
+      return assertRecord(file, this.docName)
+    } catch (e) {
+      return fail(e instanceof Error ? e.message : String(e))
+    }
   }
 
   loadSnapshot(): SavedSnapshot | null {
@@ -230,6 +265,24 @@ const truncate = (path: string, length: number): void => {
   } finally {
     closeSync(fd)
   }
+}
+
+/**
+ * Put `data` in place of the file at `path`, all of it or none: written to a
+ * temporary file, synced, then renamed over the old one. A crash leaves the
+ * old file or the new one. A leftover temporary file is written over next time.
+ */
+const replaceFile = (path: string, data: string): void => {
+  const temp = `${path}.tmp`
+  const fd = openSync(temp, 'w')
+  try {
+    writeSync(fd, data)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(temp, path)
+  syncDir(dirname(path))
 }
 
 /** Make a new file's directory entry durable. Windows cannot open a directory for this. */

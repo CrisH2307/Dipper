@@ -209,15 +209,16 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 - `Snapshot` is `{algorithm, version, heads, maxLamport, runs}`. A run packs typed text of one agent, with a list of
   visible and deleted lengths. Tombstones stay in runs because later ops may name them.
 
-### 5.3 Wire protocol (version 2)
+### 5.3 Wire protocol (version 3)
 
 | Message | From | Fields | Meaning |
 | --- | --- | --- | --- |
 | `hello` | client | `doc, agent, version` | What I have |
-| `welcome` | relay | `doc, version, ops, snapshot?` | What you lack, and what I have |
+| `welcome` | relay | `doc, version, ops, meta, snapshot?` | What you lack, what I have, and the document's title (`meta.title`, null when it has none) |
 | `ops` | both | `ops` | New ops |
 | `ack` | relay | `version` | These are in my log |
 | `presence` | both | `agent, state` | Caret and selection as anchors, or null when gone |
+| `meta` | both | `title` | From a client: rename the document. From the relay: the title is now this, sent to everyone in the document (B24, version 3) |
 | `error` | relay | `code, message` | `bad-message`, `unsupported-version`, `algorithm-mismatch`, `agent-in-use`, `not-ready`, `gap` |
 
 Every message carries `v` (protocol version) and `algorithm`. A peer on another version is refused, not half
@@ -551,7 +552,9 @@ documents and no delete (FR21 to FR23).
   of randomness (NFR11). Names typed by hand keep working as IDs.
 - **Record.** One file per document, `<data>/<doc>.meta.json`: `{format, id, title, createdAt, updatedAt,
   deletedAt}`. Written as a temp file, synced, renamed. The server passes the time in as an argument, as it does
-  for everything else. A document with no record yet has the title "Untitled".
+  for everything else. A document with no record yet has the title "Untitled". As built (B24): the file also
+  carries `version: 1`, the times are milliseconds since 1970, and a record file that cannot be read is an error,
+  not "no record" (`docs/DESIGN.md`, "Document titles").
 - **Title.** 1 to 200 characters after trimming, no line breaks, any language.
 - **Protocol.** `welcome` carries `meta: {title}`. A new message `meta` goes both ways: a client sends
   `{t: 'meta', title}`, the relay saves it and sends `meta` to everyone in the room, the sender included. The last

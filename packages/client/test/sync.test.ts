@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, encode, rgaIntegrate } from '@dipper/core'
-import type { ClientMessage, Op, PresenceState, ServerMessage, Version } from '@dipper/core'
+import type { ClientMessage, DocMeta, Op, PresenceState, ServerMessage, Version, WelcomeMessage } from '@dipper/core'
 import { SyncClient } from '../src/sync.ts'
 import type { SocketHandlers, SocketLike, SyncStatus } from '../src/sync.ts'
 
 type Body<T> = T extends unknown ? Omit<T, 'v' | 'algorithm'> : never
+/** What a test hands to `receive`. A welcome may leave the title out: most tests are not about it. */
+type Incoming = Body<Exclude<ServerMessage, WelcomeMessage>> | (Omit<WelcomeMessage, 'v' | 'algorithm' | 'meta'> & { readonly meta?: DocMeta })
 
 /** A socket the test drives by hand: it opens, delivers and drops only when told to. */
 class FakeSocket implements SocketLike {
@@ -31,8 +33,9 @@ class FakeSocket implements SocketLike {
     this.handlers.open()
   }
 
-  receive(body: Body<ServerMessage>, algorithm = 'fuguemax'): void {
-    this.handlers.message(encode({ v: PROTOCOL_VERSION, algorithm, ...body } as ServerMessage))
+  receive(body: Incoming, algorithm = 'fuguemax'): void {
+    const whole = body.t === 'welcome' ? { meta: { title: null }, ...body } : body
+    this.handlers.message(encode({ v: PROTOCOL_VERSION, algorithm, ...whole } as ServerMessage))
   }
 
   receiveRaw(data: string): void {
@@ -65,6 +68,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
   const pendings: number[] = []
   const ackeds: Version[] = []
   const seen: [string, PresenceState | null][] = []
+  const titles: (string | null)[] = []
   const client = new SyncClient({
     url: 'ws://relay.test',
     docName: 'notes',
@@ -78,6 +82,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     onPending: (count) => pendings.push(count),
     onAcked: (version) => ackeds.push(version),
     onPresence: (who, state) => seen.push([who, state]),
+    onTitle: (title) => titles.push(title),
     setTimer: (fn, ms) => {
       const timer: Timer = { fn, ms, cancelled: false }
       timers.push(timer)
@@ -108,7 +113,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     s.take()
     return s
   }
-  return { doc, client, sockets, timers, statuses, pendings, ackeds, seen, socket, due, fire, goLive }
+  return { doc, client, sockets, timers, statuses, pendings, ackeds, seen, titles, socket, due, fire, goLive }
 }
 
 /** Local edits are sent in a microtask. */
@@ -756,5 +761,60 @@ describe('presence', () => {
     expect(due()).toEqual([])
     client.stop()
     expect(due()).toEqual([])
+  })
+})
+
+describe('document title', () => {
+  it('reports the title of every welcome, and null for a document with none', () => {
+    const { client, socket, titles, statuses } = harness()
+    client.start()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: 'Kế hoạch' } })
+    expect(titles).toEqual(['Kế hoạch'])
+    // The title is known by the time the page hears that it is live.
+    expect(statuses.at(-1)).toEqual(['live'])
+    socket().drop()
+    client.setOnline(false)
+    client.setOnline(true)
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(titles).toEqual(['Kế hoạch', null])
+  })
+
+  it('reports a rename by anyone, its own included', () => {
+    const { goLive, titles } = harness()
+    const s = goLive()
+    s.receive({ t: 'meta', title: 'From bob' })
+    expect(titles).toEqual([null, 'From bob'])
+  })
+
+  it('sends a rename only while live, trimmed, and does not report it before the relay does', () => {
+    const { client, goLive, titles } = harness()
+    expect(client.rename('Too early')).toBe(false)
+    const s = goLive()
+    expect(client.rename('  Plan  ')).toBe(true)
+    expect(s.take()).toEqual([{ ...envelope, t: 'meta', title: 'Plan' }])
+    expect(titles).toEqual([null])
+    client.setOnline(false)
+    expect(client.rename('While offline')).toBe(false)
+  })
+
+  it('sends nothing for a title the relay would refuse', () => {
+    const { client, goLive } = harness()
+    const s = goLive()
+    for (const bad of ['', '   ', 'x'.repeat(201), 'two\nlines']) expect(client.rename(bad), JSON.stringify(bad)).toBe(false)
+    expect(s.take()).toEqual([])
+  })
+
+  it('does not queue a rename: one made while the connection is down is not sent later', () => {
+    const { client, goLive, socket } = harness()
+    const first = goLive()
+    first.drop()
+    expect(client.rename('Lost')).toBe(false)
+    client.setOnline(false)
+    client.setOnline(true)
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(socket().take().filter((m) => m.t === 'meta')).toEqual([])
   })
 })

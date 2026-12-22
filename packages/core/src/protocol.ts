@@ -20,8 +20,36 @@ import type { Op, Version } from './types.ts'
  * After that both sides send `ops` as edits happen. The relay answers a
  * client's `ops` with `ack` once they are in its log.
  */
-/** 2 since M6: a welcome may carry a snapshot, and `presence` exists. A version 1 peer can read neither. */
-export const PROTOCOL_VERSION = 2
+/**
+ * 2 since M6: a welcome may carry a snapshot, and `presence` exists.
+ * 3 since documents have titles: a welcome carries `meta`, and `meta` exists. An older peer can read neither.
+ */
+export const PROTOCOL_VERSION = 3
+
+/** Longest title, in characters (code points), counted after trimming. */
+export const MAX_TITLE_LENGTH = 200
+
+/** A line break of any kind. A title is one line. */
+const LINE_BREAK = /[\n\r\u000B\u000C\u0085\u2028\u2029]/
+
+/**
+ * The title a person typed, ready to keep: trimmed, 1 to 200 characters, one
+ * line, in any language. Null when it cannot be a title. Characters are
+ * counted as code points, so a title of 200 emoji is as long as one of 200
+ * letters.
+ */
+export const cleanTitle = (raw: unknown): string | null => {
+  if (typeof raw !== 'string') return null
+  const title = raw.trim()
+  // Each character is one or two UTF-16 units. The cheap bound first, so a huge string is never spread.
+  if (title.length === 0 || title.length > 2 * MAX_TITLE_LENGTH || LINE_BREAK.test(title)) return null
+  return [...title].length <= MAX_TITLE_LENGTH ? title : null
+}
+
+/** What the relay keeps about a document besides its text. `title` is null until someone names it. */
+export interface DocMeta {
+  readonly title: string | null
+}
 
 export type ErrorCode =
   | 'bad-message' // not JSON, or the wrong shape
@@ -51,6 +79,8 @@ export interface WelcomeMessage extends Envelope {
   readonly version: Version
   /** Everything the client lacks, in a causal order. With a snapshot: everything after the snapshot. */
   readonly ops: readonly Op[]
+  /** The document's title as the relay holds it now. */
+  readonly meta: DocMeta
   /**
    * Sent only to a client that said it has nothing, when the relay holds a
    * snapshot: the document up to some point, in place of the ops before it.
@@ -84,8 +114,19 @@ export interface PresenceMessage extends Envelope {
   readonly agent: string
   readonly state: PresenceState | null
 }
-export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage
-export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage
+
+/**
+ * A new title. A client sends the one a person typed. The relay trims it,
+ * keeps it, and sends it to everyone in the document, the sender included.
+ * The relay is the one authority: the last rename to reach it wins.
+ */
+export interface MetaMessage extends Envelope {
+  readonly t: 'meta'
+  readonly title: string
+}
+
+export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage | MetaMessage
+export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage | MetaMessage
 export type Message = ClientMessage | ServerMessage
 
 /** Thrown by `decode`. `code` is what the relay reports back before closing. */
@@ -125,6 +166,13 @@ const isSnapshot = (v: unknown): v is Snapshot => {
   }
 }
 
+/** A welcome names a title exactly as the relay keeps it, or null. */
+const isMeta = (v: unknown): v is DocMeta => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+  const title = (v as { title?: unknown }).title
+  return title === null || (typeof title === 'string' && cleanTitle(title) === title)
+}
+
 export const encode = (message: Message): string => JSON.stringify(message)
 
 /**
@@ -145,7 +193,7 @@ export const decode = (raw: string): Message => {
     m.t === 'hello'
       ? isValidDocName(m.doc) && isValidAgent(m.agent) && isVersion(m.version)
       : m.t === 'welcome'
-        ? isValidDocName(m.doc) && isVersion(m.version) && isOps(m.ops) && (m.snapshot === undefined || isSnapshot(m.snapshot))
+        ? isValidDocName(m.doc) && isVersion(m.version) && isOps(m.ops) && isMeta(m.meta) && (m.snapshot === undefined || isSnapshot(m.snapshot))
         : m.t === 'ops'
           ? isOps(m.ops)
           : m.t === 'ack'
@@ -154,7 +202,9 @@ export const decode = (raw: string): Message => {
               ? typeof m.code === 'string' && typeof m.message === 'string'
               : m.t === 'presence'
                 ? isValidAgent(m.agent) && (m.state === null || isPresenceState(m.state))
-                : false
+                : m.t === 'meta'
+                  ? cleanTitle(m.title) !== null
+                  : false
   if (!ok) throw new ProtocolError('bad-message', `malformed ${typeof m.t === 'string' ? m.t : 'message'}`)
   return m as unknown as Message
 }

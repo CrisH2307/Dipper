@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -170,7 +170,53 @@ describe('relay over real WebSockets', () => {
     expect(server.port).toBeGreaterThan(0)
     const c = await raw(url)
     c.hello('ann')
-    expect(await c.message(0)).toEqual({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(await c.message(0)).toEqual({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } })
+  })
+
+  it('keeps a title on disk, tells both sockets, and still has it after a restart', async () => {
+    const first = await start()
+    const a = await raw(first.url)
+    const b = await raw(first.url)
+    a.hello('ann')
+    b.hello('bob')
+    expect(await a.message(0)).toMatchObject({ t: 'welcome', meta: { title: null } })
+    await b.message(0)
+
+    const before = Date.now()
+    a.send({ t: 'meta', title: '  Kế hoạch tuần này ' })
+    const renamed = { v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'meta', title: 'Kế hoạch tuần này' }
+    expect(await a.message(1)).toEqual(renamed)
+    expect(await b.message(1)).toEqual(renamed)
+
+    // On disk by the time anyone was told. Stamped with the real clock, which only `main.ts` and this default bring in.
+    const file = JSON.parse(readFileSync(join(first.dataDir, 'notes.meta.json'), 'utf8')) as Record<string, unknown>
+    expect(file).toMatchObject({ format: 'dipper-meta', version: 1, id: 'notes', title: 'Kế hoạch tuần này', deletedAt: null })
+    expect(file.createdAt).toBeGreaterThanOrEqual(before)
+    expect(file.updatedAt).toBe(file.createdAt)
+    // A title alone starts no log.
+    expect(existsSync(join(first.dataDir, 'notes.jsonl'))).toBe(false)
+
+    await first.server.close()
+    const second = await start(first.dataDir)
+    const c = await raw(second.url)
+    c.hello('cat')
+    expect(await c.message(0)).toMatchObject({ t: 'welcome', meta: { title: 'Kế hoạch tuần này' } })
+  })
+
+  it('refuses a title it cannot keep and closes that socket only', async () => {
+    const { url, dataDir } = await start()
+    const a = await raw(url)
+    const b = await raw(url)
+    a.hello('ann')
+    b.hello('bob')
+    await a.message(0)
+    await b.message(0)
+    a.send({ t: 'meta', title: 'two\nlines' })
+    expect(await a.message(1)).toMatchObject({ t: 'error', code: 'bad-message' })
+    await a.untilClosed()
+    expect(existsSync(join(dataDir, 'notes.meta.json'))).toBe(false)
+    b.send({ t: 'meta', title: 'Fine' })
+    expect(await b.message(1)).toMatchObject({ t: 'meta', title: 'Fine' })
   })
 
   it('two core clients send interleaved edits and both end with equal text', async () => {
