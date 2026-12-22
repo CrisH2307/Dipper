@@ -492,3 +492,11 @@ A document can now be deleted for everyone: "Delete document" above the editor, 
 Checked: `npm run build`, `npm run typecheck`, `npm test` (47 files, 693 tests pass, 30 of them new), `npm run fuzz` (10,000 seeds for each ordering). The restore script was run by hand on a temporary folder: no ID, an ID with no record, a deleted document, and a document that is not deleted. The relay tests and the first client tests were written before the code and failed first. The tests for the restore function, for the start page's delete and for the texts were written together with their code.
 
 Not checked here: anything in a browser. The two Delete buttons, the question, the notice in the other tab and the return to the start page are covered only by the new browser test, which runs on GitHub in Chromium. Not tried: a delete from the start page of a very large document, where the page first receives the whole document.
+
+## A link that goes silent is noticed, B2 (2026-12-22)
+
+A connection can stop carrying data without closing, for example when a laptop sleeps or Wi-Fi drops. The page used to keep saying Live while edits piled up unsent. Now the page asks the relay "are you there" every 15 seconds, and when nothing at all arrived for 30 seconds it closes the connection and connects again. A hidden tab and a laptop that just woke up are not judged on their silence: the page asks at once and gives the relay 30 seconds to answer. A tab left open from an older version of Dipper no longer retries for ever: it stops and says to reload. The protocol version is now 5 (new messages `ping` and `pong`). Notes: `docs/DESIGN.md`, "A link that goes silent".
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (47 files, 712 tests pass, 19 of them new), `npm run fuzz` (10,000 seeds for each ordering). The new client tests move a clock by hand. Two more run against the real relay with real time and short limits (ping every 10 ms, give up after 30 ms). The tests were written before the code and failed first, except those two.
+
+Not checked here: anything in a browser. A real silent link (sleep, dropped Wi-Fi), a hidden tab in Chrome and a tab from the older version were not tried by hand. The 15 and 30 second limits themselves ran only on a clock the tests move.
