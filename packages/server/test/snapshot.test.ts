@@ -49,6 +49,7 @@ const wrap = (inner: OpLogStores, replace: (log: OpLogStore) => Partial<OpLogSto
       },
       append: (ops) => log.append(ops),
       readFrom: (seq) => log.readFrom(seq),
+      bytesFrom: (seq) => log.bytesFrom(seq),
       saveSnapshot: (snapshot) => log.saveSnapshot(snapshot),
       loadSnapshot: () => log.loadSnapshot(),
       saveRecord: (record) => log.saveRecord(record),

@@ -5,6 +5,8 @@ import { assertFits, assertRecord } from './types.ts'
 interface SavedLog {
   readonly algorithm: string
   readonly entries: LogEntry[]
+  /** `ends[seq]`: the bytes entries 0 to `seq` would take as lines of a file, counted the way the file store counts them. */
+  readonly ends: number[]
   /** Kept as JSON text, so a caller never shares objects with the store, as with a file. */
   snapshot: string | null
 }
@@ -23,7 +25,7 @@ export class MemoryStores implements OpLogStores {
     if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
     this.opened.add(docName)
     const saved = this.logs.get(docName)
-    const log: SavedLog = saved ?? { algorithm, entries: [], snapshot: null }
+    const log: SavedLog = saved ?? { algorithm, entries: [], ends: [], snapshot: null }
     let closed = false
     const check = (): void => {
       if (closed) throw new Error(`log ${docName} is closed`)
@@ -38,7 +40,11 @@ export class MemoryStores implements OpLogStores {
         check()
         if (ops.length === 0) return []
         const seqs = ops.map((_, i) => log.entries.length + i)
-        ops.forEach((op, i) => log.entries.push({ seq: seqs[i]!, op }))
+        ops.forEach((op, i) => {
+          const entry = { seq: seqs[i]!, op }
+          log.entries.push(entry)
+          log.ends.push((log.ends.at(-1) ?? 0) + Buffer.byteLength(`${JSON.stringify(entry)}\n`))
+        })
         this.logs.set(docName, log)
         return seqs
       },
@@ -46,6 +52,11 @@ export class MemoryStores implements OpLogStores {
         check()
         if (!Number.isInteger(seq) || seq < 0) throw new RangeError(`invalid sequence number ${seq}`)
         return log.entries.slice(seq)
+      },
+      bytesFrom: (seq: number): number => {
+        check()
+        if (!Number.isInteger(seq) || seq < 0 || seq > log.entries.length) throw new RangeError(`invalid sequence number ${seq}`)
+        return (log.ends.at(-1) ?? 0) - (seq === 0 ? 0 : log.ends[seq - 1]!)
       },
       saveSnapshot: (saved: SavedSnapshot): void => {
         check()
