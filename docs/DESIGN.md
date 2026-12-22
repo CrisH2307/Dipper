@@ -620,6 +620,28 @@ Why this and not a saved copy of the flags (option A under "Snapshots" above): t
 
 **Tests.** `packages/server/test/flags-from-snapshot.test.ts`, written before the code. On 40 seeds, with a snapshot taken at 4 points of each log, the flags from the snapshot equal the flags from a full replay, before and after the rest of the log is added. On the same 40 seeds two relays open the same log, one from the whole log and one from the snapshot, and get the same batches: good ops, repeated ops, ops that skip ahead, and ops that name a delete where an insert is needed. Every answer and every forwarded message must be equal. Single cases: a character outside the basic plane, an empty document, each of the four refusals above, and that the whole log is read when there is no snapshot or the option is off. `packages/server/test/sync-fuzz.test.ts` now runs its 300 seeds a second time with the option on. In that run a restarted relay opened a document from its snapshot 1,598 times.
 
+## The yardstick: measuring next to Yjs and Loro
+
+Brief B28. Nothing changes for a person using Dipper. The numbers and what they mean are in `docs/BENCHMARKS.md`, "Yardsticks: Dipper next to Yjs and Loro". This note records the choices behind them.
+
+**Two libraries are installed, and only one package may use them.** Dipper's CRDT stays written from scratch. Cris said yes on 2026-12-22 to `yjs` and `loro-crdt` as development dependencies of `packages/yardstick`, for the comparison. `AGENTS.md` now says: no CRDT, OT or sync library in shipped code, and `packages/yardstick` may use them to compare. `packages/client/test/no-libraries.test.ts` holds the line in three ways: no file of the core, the pages or the relay imports either library or the yardstick package, none of the three lists them as a dependency, and a product build made inside the test holds neither name in any file. The third check builds for real because a dependency can reach a bundle without an import in our own files. It was tried: with one import of Yjs added to the editor page, the first and the third test fail.
+
+**Why Yjs and Loro.** The brief names them (`docs/BRIEFS.md`, B28). Yjs is the library the older docs compared with. Loro is written in Rust and runs here as WebAssembly, so it shows what a compiled core gives. Automerge and Diamond Types are out of scope of the brief.
+
+**Every measurement runs in a fresh process.** The script starts itself again for each library, trace and kind of number. Otherwise a library would run in a process that another one had already filled, and resident memory, which Loro needs because its data is outside the JavaScript heap, could not be told apart.
+
+**One edit at a time for all three.** One transaction per edit of the trace. Grouping edits could change the times of all three, and that was not measured. A person types one character at a time, and the comparison must use the same grouping for all, so none is grouped.
+
+**Default settings, except the replica ID.** Each library is used as its own documentation shows. The one setting changed is the replica ID, which is fixed and as long as a random one. The reason is in `packages/yardstick/libraries.ts`: with the IDs the other way round, Yjs ends the two writer trace with a text other than the recorded one.
+
+**"Sent to a peer" is what really goes over the wire.** For Dipper that is the `ops` frame the sync client sends, envelope included, as JSON text. For Yjs it is the `update` event and for Loro `subscribeLocalUpdates`. In the two writer trace the documents talk only through these bytes, so the time there includes building and reading them.
+
+**Two saved forms for Dipper.** The snapshot is what a new tab loads, and the op log is what holds the history. Yjs and Loro have one form each. Both Dipper forms are in the table so that nobody compares Loro's snapshot, which holds the whole history, with Dipper's snapshot, which holds none.
+
+**Cost.** One run takes about 2 minutes. The package adds 4 packages to `node_modules`: yjs, loro-crdt, and lib0 and isomorphic.js, which come with Yjs. Nothing is added to the product.
+
+**Check.** The script exits with 0 only when all three libraries end each trace with the text the trace records, after the edits and again after loading the saved form. It ran four times in full here.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

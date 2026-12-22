@@ -1,0 +1,12 @@
+{
+  "name": "@dipper/yardstick",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Measures Dipper next to Yjs and Loro. For development only: nothing imports this package and it is never part of a build.",
+  "devDependencies": {
+    "@dipper/core": "*",
+    "loro-crdt": "1.21.2",
+    "yjs": "13.6.33"
+  }
+}

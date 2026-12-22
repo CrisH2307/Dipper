@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "build": "tsc -b packages/core/tsconfig.build.json",
-    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p e2e/tsconfig.json --noEmit",
+    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p e2e/tsconfig.json --noEmit && tsc -p packages/yardstick/tsconfig.json --noEmit",
     "test": "vitest run",
     "e2e": "playwright test --project=chromium",
     "walkthrough": "playwright test --project=walkthrough",
@@ -20,6 +20,7 @@
     "bench:order": "node packages/core/bench/out-of-order.ts",
     "bench:undo": "node packages/core/bench/undo.ts",
     "bench:tombstones": "node --expose-gc packages/core/bench/tombstones.ts",
+    "bench:yardstick": "node --expose-gc packages/yardstick/run.ts",
     "bench:editor": "node packages/client/bench/binding.ts",
     "bench:relay": "node packages/server/bench/bulk.ts",
     "bench:load": "node packages/server/bench/load.ts",

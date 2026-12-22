@@ -63,7 +63,8 @@ npm run dev            # relay server plus client, for the two-tab demo (M5 onwa
 
 ## Code
 
-- No CRDT, OT or sync library. Small utility dependencies need Cris's yes first.
+- No CRDT, OT or sync library in shipped code. `packages/yardstick` may use them to compare. Small utility
+  dependencies need Cris's yes first.
 - `packages/core` stays pure: no network, no DOM, no clock. Time and randomness come in as arguments, so tests and the
   fuzzer are deterministic.
 - Comment only what the code cannot say: why a non-obvious choice was made, or a known limit. No commented-out code,
