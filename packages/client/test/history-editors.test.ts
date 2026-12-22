@@ -184,6 +184,48 @@ describe.each(kinds)('undo and redo through the %s binding', (_name, make) => {
   })
 })
 
+describe.each(kinds)('a document that starts over under the %s binding', (_name, make) => {
+  it('shows the new text, still undoes what was typed before, and takes new typing', () => {
+    const clock = { now: 0 }
+    const p = make('me', clock)
+    for (const [i, char] of [...'hello'].entries()) {
+      clock.now += 40
+      p.replace(i, 0, char)
+    }
+    // The relay and someone else go on while this editor is away.
+    const relay = new Doc('relay')
+    relay.mergeFrom(p.doc)
+    const bob = new Doc('bob')
+    bob.mergeFrom(relay)
+    bob.insert(2, 'ö\u{1F600}')
+    bob.delete(0, 1)
+    relay.mergeFrom(bob)
+    // Typed while away, as a step of its own.
+    clock.now += 5000
+    p.replace(5, 0, '!')
+    expect(p.text()).toBe('hello!')
+
+    p.doc.startOver(relay.snapshot(), [])
+    expect(p.doc.text()).toBe('eö\u{1F600}llo!')
+    expect(p.text()).toBe(p.doc.text())
+
+    // The undo list names characters by ID, and each is still in the document.
+    expect(p.history.undo()).not.toBeNull()
+    expect(p.text()).toBe('eö\u{1F600}llo')
+    expect(p.doc.text()).toBe(p.text())
+    expect(p.history.redo()).not.toBeNull()
+    expect(p.text()).toBe('eö\u{1F600}llo!')
+
+    // Typing goes on, at positions of the new text, and reaches the relay.
+    p.replace(0, 0, 'H')
+    p.replace(3, 1, '')
+    expect(p.text()).toBe('Heöllo!')
+    relay.applyAll(p.doc.opsSince(relay.version()))
+    expect(relay.text()).toBe(p.text())
+    expect(relay.itemIds()).toEqual(p.doc.itemIds())
+  })
+})
+
 describe('one CodeMirror transaction that changes several places', () => {
   it('is one step, and undo puts every place back', () => {
     const clock = { now: 0 }

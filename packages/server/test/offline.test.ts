@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
-import type { Op } from '@dipper/core'
+import type { Op, Version } from '@dipper/core'
 import { MemoryQueueStorage, OfflineQueue } from '../../client/src/offline-queue.ts'
 import { SyncClient } from '../../client/src/sync.ts'
 import type { SocketHandlers } from '../../client/src/sync.ts'
@@ -16,7 +16,9 @@ import { Conn, frame } from './helpers.ts'
  */
 const world = () => {
   const stores = new MemoryStores()
-  const relay = new Relay(stores)
+  /** Where the relay is told the log of `notes` begins. Null: the whole log is there, as it is until logs are cut. */
+  const base: { version: Version | null } = { version: null }
+  const relay = new Relay(stores, { baseOf: () => base.version })
   const inFlight: (() => void)[] = []
   const run = (): void => {
     while (inFlight.length > 0) inFlight.shift()!()
@@ -32,11 +34,13 @@ const world = () => {
     /** The relay's frames no longer reach the page, as when it dies with an ack on the way. */
     let deaf = false
     const retries: (() => void)[] = []
+    const startedOver = { times: 0 }
     const client = new SyncClient({
       url: 'memory',
       docName: 'notes',
       doc,
       onAcked: (version) => queue.acked(version),
+      onStartOver: () => startedOver.times++,
       setTimer: (fn) => retries.push(fn),
       clearTimer: () => {},
       createSocket: (_url, handlers: SocketHandlers) => {
@@ -64,6 +68,8 @@ const world = () => {
       queue,
       client,
       restored,
+      /** How often the relay told this page to start over. */
+      startedOver,
       /** Stop hearing the relay. What the page already sent still arrives there. */
       deafen: (): void => {
         deaf = true
@@ -100,7 +106,17 @@ const world = () => {
     for (const op of log()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
     return replica.text()
   }
-  return { relay, stores, open, run, log, replayed }
+  /** The whole log also when a base is set: read with the base lifted, or the reader would be told to start over. */
+  const stored = (): Op[] => {
+    const kept = base.version
+    base.version = null
+    try {
+      return log()
+    } finally {
+      base.version = kept
+    }
+  }
+  return { relay, stores, base, open, run, log, replayed, stored }
 }
 
 describe('a document deleted while a tab was away', () => {
@@ -260,5 +276,94 @@ describe('offline edits', () => {
     expect(storage.size).toBe(0)
     expect(replayed()).toBe('text plus mine')
     expect(log()).toHaveLength(9 + 15)
+  })
+})
+
+describe('a client that was away too long', () => {
+  it('starts over from the snapshot, keeps its offline edits and empties its queue', async () => {
+    const { base, open, stored } = world()
+    const storage = new MemoryQueueStorage()
+    const [a, b] = [await open('ann', storage), await open('bob', new MemoryQueueStorage())]
+    a.doc.insert(0, 'shared text')
+    await a.settle()
+    await b.settle()
+    expect(b.doc.text()).toBe('shared text')
+
+    a.client.setOnline(false)
+    a.doc.insert(11, ' by ann')
+    a.doc.delete(0, 1)
+    a.doc.insert(0, 'S')
+    await a.settle()
+    expect(a.queue.size).toBe(9)
+
+    // Bob keeps typing. Then the relay's log begins past everything Ann has seen.
+    b.doc.insert(6, ' more')
+    b.doc.delete(b.doc.length - 4, 4)
+    await b.settle()
+    expect(b.doc.text()).toBe('shared more ')
+    base.version = b.doc.version()
+
+    a.client.setOnline(true)
+    await a.settle()
+    await b.settle()
+    await a.settle()
+    expect(a.startedOver.times).toBe(1)
+    expect(b.startedOver.times).toBe(0)
+    expect(a.client.status).toBe('live')
+    expect(a.doc.text()).toBe(b.doc.text())
+    expect(a.doc.itemIds()).toEqual(b.doc.itemIds())
+    // Both sides are in it: Ann's capital and her last words, Bob's word and his delete of "text".
+    expect(a.doc.text()).toBe('Shared more  by ann')
+    expect([a.client.pending, a.queue.size, storage.size]).toEqual([0, 0, 0])
+    // The relay holds every op once, and they replay to the same document.
+    const replica = new Doc('replica')
+    for (const op of stored()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
+    expect(replica.itemIds()).toEqual(a.doc.itemIds())
+
+    // Ann keeps editing under the same replica ID, and no ID is used twice.
+    a.doc.insert(0, '>')
+    await a.settle()
+    await b.settle()
+    expect(b.doc.text()).toBe('>Shared more  by ann')
+    expect(stored()).toHaveLength(Object.values(b.doc.version()).reduce((sum, seq) => sum + seq, 0))
+  })
+
+  it('starts over with nothing unsent and ends equal', async () => {
+    const { base, open } = world()
+    const [a, b] = [await open('ann', new MemoryQueueStorage()), await open('bob', new MemoryQueueStorage())]
+    a.doc.insert(0, 'one two three')
+    await a.settle()
+    await b.settle()
+
+    a.client.setOnline(false)
+    b.doc.delete(4, 4)
+    b.doc.insert(b.doc.length, ' four')
+    await b.settle()
+    base.version = b.doc.version()
+
+    a.client.setOnline(true)
+    await a.settle()
+    expect(a.startedOver.times).toBe(1)
+    expect(a.client.status).toBe('live')
+    expect(a.doc.text()).toBe('one three four')
+    expect(a.doc.itemIds()).toEqual(b.doc.itemIds())
+    expect([a.client.pending, a.queue.size]).toEqual([0, 0])
+  })
+
+  it('does not start over a client that has everything below the base', async () => {
+    const { base, open } = world()
+    const [a, b] = [await open('ann', new MemoryQueueStorage()), await open('bob', new MemoryQueueStorage())]
+    a.doc.insert(0, 'abc')
+    await a.settle()
+    await b.settle()
+    base.version = b.doc.version()
+
+    a.client.setOnline(false)
+    b.doc.insert(3, 'def')
+    await b.settle()
+    a.client.setOnline(true)
+    await a.settle()
+    expect(a.startedOver.times).toBe(0)
+    expect(a.doc.text()).toBe('abcdef')
   })
 })

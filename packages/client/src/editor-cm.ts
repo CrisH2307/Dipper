@@ -105,6 +105,10 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
   return {
     kind: 'codemirror',
     focus: () => view.focus(),
+    select: (head, anchor) => {
+      const at = (pos: number): number => offsetOfCodePoint(view.state.doc, pos, bound.pairs)
+      view.dispatch({ selection: { anchor: at(anchor), head: at(head) } })
+    },
     showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc, bound.pairs)) }),
     destroy: () => {
       bound.destroy()

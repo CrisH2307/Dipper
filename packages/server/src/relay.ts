@@ -51,6 +51,14 @@ export interface RelayOptions {
    * is there to read, and reading it checks every op of it.
    */
   readonly flagsFromSnapshot?: boolean
+  /**
+   * Where the log of a document begins: the ops below this version are no
+   * longer in it one by one, only inside a snapshot. A client that is behind
+   * it for any agent is told to start over. Null: the log holds every op.
+   * Nothing cuts a log yet, so by default no document has a base and only
+   * tests hand one in. See docs/DESIGN.md, "Start over".
+   */
+  readonly baseOf?: (docName: string) => Version | null
 }
 
 /** What the relay holds for one open document. All of it can be rebuilt from the log. */
@@ -104,6 +112,7 @@ export class Relay {
   private readonly onSnapshotError: (docName: string, error: unknown) => void
   private readonly now: () => number
   private readonly flagsFromSnapshot: boolean
+  private readonly baseOf: (docName: string) => Version | null
 
   constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
@@ -114,6 +123,7 @@ export class Relay {
     this.onSnapshotError = options.onSnapshotError ?? (() => {})
     this.now = options.now ?? (() => 0)
     this.flagsFromSnapshot = options.flagsFromSnapshot ?? false
+    this.baseOf = options.baseOf ?? (() => null)
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
@@ -212,19 +222,22 @@ export class Relay {
     session.room = room
     session.agent = hello.agent
     room.sessions.set(hello.agent, session)
-    // A client with nothing gets the snapshot and only the ops after it. Any
-    // other client gets ops: a snapshot cannot be merged into a document.
+    // A client with nothing gets the snapshot and only the ops after it. A
+    // client that holds something gets the ops it lacks, as long as the log
+    // still has them all.
     const empty = Object.keys(hello.version).length === 0
+    // Behind the point where the log begins: the ops this client lacks cannot all be sent, so it starts over.
+    const base = empty ? null : this.baseOf(room.name)
+    const behind = base !== null && isBehind(hello.version, base)
     // During a long run the snapshot may be far behind. Catch it up first, so a
     // welcome never carries `snapshotEvery` loose ops or more.
-    if (empty && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
-    const saved = empty ? room.snapshot : null
-    const ops = room.log
-      .readFrom(saved?.seq ?? 0)
-      .filter((entry) => entry.op.id.seq >= nextSeq(hello.version, entry.op.id.agent))
-      .map((entry) => entry.op)
+    if ((empty || behind) && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
+    const saved = empty ? room.snapshot : behind ? this.snapshotPast(room, base) : null
+    const after = room.log.readFrom(saved?.seq ?? 0).map((entry) => entry.op)
+    // With a snapshot the client builds on it, so it needs every op after it, also those it already holds.
+    const ops = saved !== null ? after : after.filter((op) => op.id.seq >= nextSeq(hello.version, op.id.agent))
     const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops, meta: { title: room.record?.title ?? null } }
-    this.send(session, saved === null ? welcome : { ...welcome, snapshot: saved.snapshot }, algorithm)
+    this.send(session, saved === null ? welcome : behind ? { ...welcome, snapshot: saved.snapshot, startOver: true } : { ...welcome, snapshot: saved.snapshot }, algorithm)
     for (const other of [...room.sessions.values()]) {
       if (other !== session && other.presence !== null) this.send(session, { t: 'presence', agent: other.agent, state: other.presence }, algorithm)
     }
@@ -361,6 +374,18 @@ export class Relay {
     return saved === null || this.snapshotTailFactor === null ? null : snapshotBytes(saved)
   }
 
+  /**
+   * The snapshot for a client that is behind `base`: one that holds every op
+   * below the base. Taken now when the newest one does not. Null when there
+   * is none and none could be taken. The whole log is still there today, so
+   * the caller then sends ops as for any other client.
+   */
+  private snapshotPast(room: Room, base: Version): SavedSnapshot | null {
+    const covers = (saved: SavedSnapshot | null): saved is SavedSnapshot => saved !== null && !isBehind(saved.snapshot.version, base)
+    if (!covers(room.snapshot)) this.takeSnapshot(room)
+    return covers(room.snapshot) ? room.snapshot : null
+  }
+
   private takeSnapshot(room: Room): void {
     if (room.log.size < room.snapshotRetryAt) return
     try {
@@ -465,6 +490,9 @@ type Body = DistributiveOmit<ServerMessage, 'v' | 'algorithm'>
 const envelope = (body: Body, algorithm: string): string => encode({ v: PROTOCOL_VERSION, algorithm, ...body } as ServerMessage)
 
 const goneText = (name: string): string => `document ${name} was deleted`
+
+/** True when `version` lacks an op that is below `base`, for any agent. */
+const isBehind = (version: Version, base: Version): boolean => Object.entries(base).some(([agent, seq]) => nextSeq(version, agent) < seq)
 
 /** What `load` rebuilds from a log: the flags, and the saved snapshot if it fits the log. */
 interface Rebuilt {

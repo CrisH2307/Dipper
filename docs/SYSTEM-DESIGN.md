@@ -209,12 +209,12 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 - `Snapshot` is `{algorithm, version, heads, maxLamport, runs}`. A run packs typed text of one agent, with a list of
   visible and deleted lengths. Tombstones stay in runs because later ops may name them.
 
-### 5.3 Wire protocol (version 5)
+### 5.3 Wire protocol (version 6)
 
 | Message | From | Fields | Meaning |
 | --- | --- | --- | --- |
 | `hello` | client | `doc, agent, version` | What I have |
-| `welcome` | relay | `doc, version, ops, meta, snapshot?` | What you lack, what I have, and the document's title (`meta.title`, null when it has none) |
+| `welcome` | relay | `doc, version, ops, meta, snapshot?, startOver?` | What you lack, what I have, and the document's title (`meta.title`, null when it has none). With `startOver: true`: you are behind the base, start over from this snapshot and these ops (B4, version 6) |
 | `ops` | both | `ops` | New ops |
 | `ack` | relay | `version` | These are in my log |
 | `presence` | both | `agent, state` | Caret and selection as anchors, or null when gone |
@@ -225,7 +225,7 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 | `error` | relay | `code, message` | `bad-message`, `unsupported-version`, `algorithm-mismatch`, `agent-in-use`, `not-ready`, `gap`, `gone` (the document was deleted) |
 
 Every message carries `v` (protocol version) and `algorithm`. A peer on another version is refused, not half
-understood. The build plan adds `start-over` in `welcome` (B4) and `token` in `hello` (B6). Each one bumps the
+understood. The build plan adds `token` in `hello` (B6), which bumps the
 version. A page that gets an answer in another version stops and says to reload (B2): it does not retry.
 
 ## 6. Deep dives
@@ -343,20 +343,27 @@ The base file must now be backed up like the log.
 
 ### 6.3 Clients that were away too long (start over)
 
-A client with unsent offline edits and a version older than the base cannot get the ops it lacks. It must start over
-and keep its own work:
+Built in B4 (2026-12-22), in another way than first planned here. The notes are in `docs/DESIGN.md`, "Start over".
 
-1. Throw away the in memory `Doc`.
-2. Load the snapshot from the welcome into a new `Doc`, then the ops after it.
-3. Apply the client's own unacked ops from IndexedDB. They are still there, because the queue drops an op only on ack.
-   Their causes are either in the snapshot (acked earlier) or in the queue itself, so `Doc.apply` and its causal
-   buffer handle them with no new logic.
-4. Rebind the editor to the new `Doc`. The local caret moves to the same character if it still exists.
-5. Send the relay what it lacks, as in any handshake.
+A client whose version is older than the base cannot get the ops it lacks. It starts over and keeps its own work:
 
-Edge case: the client holds ops of other agents that the relay lacks. That happens only when the relay lost its log.
-Those ops are dropped with the old `Doc`, and the page says so. Today the same client would refill the log. After the
-cut it cannot, because the relay already moved past those ops.
+1. The welcome carries `startOver: true`, the newest snapshot and every op after it.
+2. The document builds a new state from them, and applies on top every op it held that the relay lacks
+   (`Doc.startOver`). That is the client's unacked work, and anything else the relay does not have.
+3. The document takes the new state as its own. It stays the same object under the same agent, so the editor, the
+   carets, the undo list and the offline queue are not rebound. The local caret goes back to its character.
+4. The client sends the relay what it lacks, as in any handshake.
+
+The first plan was a new `Doc` filled from the snapshot and from the offline queue in IndexedDB, with the editor
+rebound to it. That drops every op the client holds and the relay lacks unless it is in the queue, and it needs a
+read from disk in the middle. The built way loses nothing and has no wait in it.
+
+Edge case: the client holds ops that the relay lacks and cannot hand them over one by one, because it once loaded
+them as a snapshot. That happens only when the relay lost part of its log. The client then does not start over. It
+waits, as it already does today in that state, and says so.
+
+Limit: a client that started over holds the ops below the snapshot only as a snapshot. It can no longer fill a
+relay's log in again if that log is lost whole. The relay's disk and its backup protect a document, not the clients.
 
 ### 6.4 Tombstones
 
@@ -451,7 +458,7 @@ Cassandra or a CDN. They answer traffic and features Dipper does not have.
 | Link goes silent without closing | Built (B2): the client pings every 15 s, and closes and retries a socket on which nothing arrived for 30 s | The relay side is B15 |
 | Tab killed right after a keystroke | That keystroke may be lost (IndexedDB write is async) | Accepted limit |
 | Relay loses its log | A client with full history refills it. A client that began from a snapshot waits for one | After B5, only clients holding history past the base help (section 6.3) |
-| Client away longer than the base | Today the full log covers it | B4 and B5 |
+| Client away longer than the base | Today the full log covers it. Start over is built (B4) and waits for the cut | B5 |
 | Snapshot file corrupt or mismatched | Treated as no snapshot and rebuilt from the log | After B5, a corrupt base is data loss: back it up |
 | Frame from a client over 1 MiB | The relay closes the socket | Clients batch far below this. The limit is only on frames the relay reads |
 | Welcome for a huge document | Sent as one frame | B29: send it in parts. 1.92 MB for automerge-paper today, about 18 MB at the NFR24 target |

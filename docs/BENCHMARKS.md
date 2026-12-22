@@ -279,6 +279,18 @@ The 320,000 run with growth 0.5 took 1,815 ms in the sweep and 1,975 ms in the t
 
 What this does not show: no sockets and no browser. One sender and one paste, so every op is an insert at the end of a run and the snapshot packs well. A long session of scattered edits has more runs and a larger snapshot. The temporary folder is on this machine's disk, and how long a sync takes differs between disks.
 
+### On Cris's Mac
+
+Run by Cris on 2026-12-22 with `node packages/server/bench/bulk.ts --rounds 3 --factors 2,4,8` on the Apple M5 of the yardstick section. Only this first table was pasted, so the table by snapshot rule is not known for the Mac. Next to it, the same table on the cloud machine the same day (Node v22.24.0). Median of 3, in ms.
+
+| Ops | Mac: run | Mac: no snapshots | Mac: join afterwards | Cloud: run | Cloud: no snapshots | Cloud: join afterwards |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20,000 | 291 | 211 | 19 | 142 | 86 | 14 |
+| 80,000 | 934 | 1,010 | 35 | 470 | 321 | 65 |
+| 320,000 | 4,396 | 4,185 | 132 | 1,991 | 1,262 | 249 |
+
+The Mac takes 2 to 2.2 times as long for the run, although the same Mac is 3 to 4 times faster than the cloud machine at applying ops (yardstick section). Almost all of its time is in the column without snapshots too: 4,185 of 4,396 ms at 320,000 ops. So on the Mac the snapshots cost about 5 percent of this run, and what takes the time is the relay and the file store without them. The join, which is one build of the document in memory, is about twice as fast on the Mac as here at 80,000 and 320,000 ops, and not at 20,000 (19 against 14 ms). A likely cause is the disk: the file store waits for the disk after every batch, 640 times in the largest run, and that wait does not get shorter with a faster processor. This was not checked: the wait was not timed apart on the Mac.
+
 ### Snapshot by bytes (B9)
 
 Added 2026-12-22. Brief B9 asked for a second snapshot rule: take a snapshot when the log after the last one takes `k` times the bytes of that snapshot, and never before 1,000 ops. The point is disk: once the log is cut at a snapshot (B5), the log that is kept stays within a few times the snapshot. The brief asked to pick `k` from 2, 4 and 8, and to check that the relay does not get more than about 10 percent slower.
@@ -311,6 +323,22 @@ Same benchmark as above, on two documents: the paste of 320,000 characters, and 
 **What would change the result.** Smaller ops (B8): the same `k` then waits for more ops, so there are fewer builds. That was not measured. Keeping the document in the relay's memory between builds would save the load, which is about 60 percent of a build in the split above, at the price of memory per open document. That would not be enough for the paste, where the builds are 6 to 15 times as many.
 
 What this does not show: one machine, one sender, no sockets. Whether the slower relay would be felt by people typing was not measured: these are long runs sent as fast as the relay takes them, and one person types a few ops per second.
+
+## Start over
+
+Added with brief B4 (2026-12-22). Run with `npm run bench:start-over`. How long `Doc.startOver` takes: a client saw the first half of automerge-paper (129,889 of 259,778 ops), typed some characters of its own while away, and starts over from a snapshot of the whole trace (1,922,978 bytes of JSON, 104,852 characters shown). A change listener is attached, as an editor has one. Median of 5 per row, in ms, three runs of the script, same machine as the yardstick section, Node v22.24.0.
+
+| Ops kept from before | Start over, run 1 | Run 2 | Run 3 |
+| --- | --- | --- | --- |
+| 0 | 167.1 | 190.8 | 135.4 |
+| 100 | 179.0 | 199.8 | 183.7 |
+| 1,000 | 185.8 | 179.9 | 182.1 |
+| 10,000 | 213.6 | 196.7 | 207.2 |
+| Loading the same snapshot into an empty document | 102.4 | 106.1 | 123.0 |
+
+A start over costs 135 to 214 ms here, which is 1.3 to 1.9 times a plain load of the same snapshot. The load is the largest part. The rest is one pass over the ops the document held, the kept ops applied again, and the whole text read twice to see whether it changed. The runs differ by up to 55 ms on the same row, so the rows cannot be told apart below that.
+
+What this does not show: one machine and one document. Memory was not measured: during the call the document is held twice (`docs/DESIGN.md`, "Start over", Cost). The time an editor then needs to show the new text is not in these numbers: the listener here does nothing.
 
 ## Undo and redo
 
