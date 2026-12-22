@@ -586,3 +586,24 @@ Checked: `npm run build`, `npm run typecheck` (now also the new package), `npm t
 Cris ran the script once on his Mac (Apple M5). Every size is the same to the byte, the order in every row is the same, and Dipper is further ahead on applying edits there (130 ms against 586 ms for Yjs and 214 ms for Loro). His numbers are in `docs/BENCHMARKS.md`, "On Cris's Mac".
 
 Not checked here: more than these two machines. Automerge and Diamond Types. Why Dipper's apply time is higher here than in the run of 2026-12-11. Whether the two proposed targets can be reached.
+
+## A snapshot rule by bytes, built, measured and left off, B9 (2026-12-22)
+
+Nothing changes for a person using Dipper: the relay takes its snapshots by the same rule as before.
+
+The plan was to change when the relay takes a snapshot, so that cutting old history out of the log (B5) saves more disk: take one whenever the log after the last snapshot is `k` times as large as that snapshot. The rule is built and tested. The measurement says it is too expensive today, so it is not switched on.
+
+Measured on two documents sent through the relay as fast as it takes them (`docs/BENCHMARKS.md`, "Snapshot by bytes (B9)"):
+
+- It does what it is for: the log after the last snapshot ends at 0.5 to 2.1 times the snapshot. Today's rule leaves 13 to 36 times.
+- It makes the run 1.4 to 10 times slower, for every `k` the brief names (2, 4 and 8). The brief allowed about 10 percent.
+
+The reason: for every snapshot the relay builds the whole document again, and the new rule asks for 19 to 207 snapshots where today's rule takes 13 or 14.
+
+Open for Cris: wait with this rule until ops are smaller (B8), which should make it cheaper but is not measured, or accept the cost now, or change the plan. Until then B5 can still cut the log, and saves about half the disk as the plan already says.
+
+Also in this PR: a store can now say how many bytes its log takes from any entry on (`bytesFrom`), and the relay benchmark can compare the snapshot rules on a paste and on a long editing session.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (52 files, 748 tests pass, 5 of them new), `npm run fuzz` (10,000 seeds for each ordering). The benchmark sweep ran twice, and the two runs agree. Four planted faults in the new relay code were each caught by the new tests.
+
+Not checked here: any other machine. Whether people typing would feel the slower relay. Whether smaller ops really make the rule affordable.
