@@ -7,6 +7,12 @@ export type EditorKind = 'codemirror' | 'textarea'
 export interface Editor {
   readonly kind: EditorKind
   focus(): void
+  /**
+   * Put the selection at these code point positions, which must lie in the
+   * text. `head` is the end that moves. Does not take the focus. The editor
+   * reports the new selection through `onSelection`.
+   */
+  select(head: number, anchor: number): void
   /** Draw the carets of the other clients, replacing those drawn before. The textarea cannot draw any. */
   showCarets(carets: readonly Caret[]): void
   /** Stop following the document and remove the editor from the page. */

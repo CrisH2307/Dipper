@@ -95,6 +95,20 @@ describe('Doc.startOver', () => {
     expect(ann.version()).toEqual({ ann: 5, bob: 1 })
   })
 
+  it('keeps every character under its ID, so a caret kept by ID is still on its character', () => {
+    const { ann, snapshot, after } = apart()
+    // Ann's text is "hared text by ann". Three carets: after "hared", after "by", at the very end.
+    const carets = [5, 13, ann.length].map((pos) => ({ id: ann.anchorAt(pos), left: [...ann.text()][pos - 1] }))
+    ann.startOver(snapshot, after)
+    expect(ann.text()).toBe('Bob was here. hared text by ann!')
+    for (const { id, left } of carets) {
+      const pos = ann.posOfAnchor(id)
+      expect(pos).toBeDefined()
+      expect([...ann.text()][pos! - 1]).toBe(left)
+      expect(ann.anchorAt(pos!)).toEqual(id)
+    }
+  })
+
   it('keeps ops that were waiting for an op that has not arrived', () => {
     const { relay, bob, ann, snapshot, after } = apart()
     // Two ops of Cy reach Ann out of order: the second waits for the first, which the relay does not have either.

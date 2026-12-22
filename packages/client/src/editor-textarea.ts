@@ -107,6 +107,13 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
   return {
     kind: 'textarea',
     focus: () => area.focus(),
+    select: (head, anchor) => {
+      const from = codePointToUtf16(area.value, Math.min(head, anchor))
+      const to = codePointToUtf16(area.value, Math.max(head, anchor))
+      area.setSelectionRange(from, to, head < anchor ? 'backward' : 'forward')
+      caretLeftAt = from === to ? from : -1
+      reportSelection()
+    },
     showCarets: () => {},
     destroy: () => {
       binding.destroy()

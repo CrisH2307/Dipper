@@ -1,4 +1,5 @@
 import { Doc } from '@dipper/core'
+import type { PresenceState } from '@dipper/core'
 import { RELAY_PORT, isStartPage, newReplicaId, readConfig, startAddress } from './config.ts'
 import { Cursors, colorOf, shortName } from './cursors.ts'
 import { byId, el, findId } from './dom.ts'
@@ -111,6 +112,8 @@ if (isStartPage(location.search)) {
   const cursors = new Cursors(doc)
   const people = byId('people')
   let editor: Editor | null = null
+  // This page's own selection as the editor last reported it, by the IDs of the characters it sits after.
+  let selection: PresenceState | null = null
   let caretsQueued = false
   const showCarets = (): void => {
     if (caretsQueued) return
@@ -180,6 +183,11 @@ if (isStartPage(location.search)) {
       showCarets()
     },
     onTitle: showTitle,
+    onStartOver: () => {
+      // The editor was handed the whole text anew, which leaves a caret at an edge. Every character is still in
+      // the document under its ID, so the selection goes back to the characters it sat after.
+      if (selection !== null) editor?.select(doc.posOfAnchor(selection.head) ?? 0, doc.posOfAnchor(selection.anchor) ?? 0)
+    },
   })
   // A hidden tab gets slow timers, so the sync client does not judge a quiet link there. Back in view, it asks
   // the relay at once, and a link that died meanwhile is noticed within the usual limit.
@@ -203,7 +211,12 @@ if (isStartPage(location.search)) {
   })
 
   const create = editorKind === 'textarea' ? createTextareaEditor : createCodeMirrorEditor
-  const made = create(byId('editor'), doc, { onSelection: (head, anchor) => sync.setPresence(cursors.local(head, anchor)) })
+  const made = create(byId('editor'), doc, {
+    onSelection: (head, anchor) => {
+      selection = cursors.local(head, anchor)
+      sync.setPresence(selection)
+    },
+  })
   editor = made
   showCarets()
 
