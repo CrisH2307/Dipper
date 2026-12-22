@@ -27,6 +27,13 @@
  * process. That process, not the relay, falls behind first. The report says
  * so when it happens: its delays then measure this script.
  *
+ * Memory sets how long a case can type. Every client is a full copy of the
+ * document in this one process, and an op lists one parent for each person
+ * who typed at the same moment, so with 100 typing one op costs about 5 KB in
+ * each of the 100 copies. A case types only as long as that fits in half of
+ * Node's heap limit: the worst case a few seconds, the others the full time.
+ * A case that still passes 85% of the limit is stopped with a clear message.
+ *
  *   node packages/server/bench/load.ts [--cases 10,50,100,worst] [--seconds 60] [--warmup 10] [--settle 600]
  */
 import { fork } from 'node:child_process'
@@ -37,6 +44,7 @@ import { join } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import type { IntervalHistogram } from 'node:perf_hooks'
 import { parseArgs } from 'node:util'
+import { getHeapStatistics } from 'node:v8'
 import { Doc, mulberry32, randInt } from '@dipper/core'
 import type { Id } from '@dipper/core'
 import { MemoryQueueStorage, OfflineQueue } from '../../client/src/offline-queue.ts'
@@ -50,6 +58,14 @@ const CARET_EVERY_MS = 1000
 const SEED_TEXT = 2000
 /** The timer the event loop delay is measured with. The histogram holds the delay on top of it. */
 const LOOP_RESOLUTION_MS = 10
+/** Heap one copy of the document needs for one op, measured: about 460 bytes, and about 48 more for each parent the op lists. */
+const OP_HEAP_BYTES = 460
+const PARENT_HEAP_BYTES = 48
+/** The share of Node's heap limit that the ops of one case may fill. The rest is for the starting text, frames on their way and garbage. */
+const HEAP_SHARE = 0.5
+/** A case is stopped when the heap in use passes this share of the limit. Node would abort the process soon after. */
+const HEAP_STOP = 0.85
+const MB = 1024 * 1024
 
 // ----- the relay process -----
 
@@ -59,10 +75,11 @@ interface LoopStats {
   readonly maxMs: number
 }
 
-type ToRelay = { readonly t: 'start' } | { readonly t: 'stop' } | { readonly t: 'close' }
+type ToRelay = { readonly t: 'start' } | { readonly t: 'stop' } | { readonly t: 'memory' } | { readonly t: 'close' }
 type FromRelay =
   | { readonly t: 'ready'; readonly port: number }
   | { readonly t: 'stats'; readonly cpuMs: number; readonly loop: LoopStats }
+  | { readonly t: 'memory'; readonly peakBytes: number }
   | { readonly t: 'error'; readonly message: string }
 
 const loopStats = (histogram: IntervalHistogram): LoopStats => ({
@@ -85,6 +102,9 @@ const runRelay = async (dataDir: string): Promise<void> => {
     } else if (message.t === 'stop') {
       const used = process.cpuUsage(cpu)
       send({ t: 'stats', cpuMs: (used.user + used.system) / 1000, loop: loopStats(loop) })
+    } else if (message.t === 'memory') {
+      // The most memory the process has held since it started. Node gives it in kilobytes.
+      send({ t: 'memory', peakBytes: process.resourceUsage().maxRSS * 1024 })
     } else {
       void server.close().then(() => process.exit(0))
     }
@@ -98,9 +118,15 @@ class RelayProcess {
   private waiting: ((message: FromRelay) => void) | null = null
   readonly errors: string[] = []
   port = 0
+  /** How the relay process ended, if it ended without being asked to. */
+  ended: string | null = null
+  private closing = false
 
   private constructor(child: ChildProcess) {
     this.child = child
+    child.on('exit', (code, signal) => {
+      if (!this.closing) this.ended = signal ?? `code ${code}`
+    })
     child.on('message', (message: FromRelay) => {
       if (message.t === 'error') {
         this.errors.push(message.message)
@@ -139,9 +165,19 @@ class RelayProcess {
     return stats
   }
 
+  async peakBytes(): Promise<number> {
+    const answer = this.next()
+    this.child.send({ t: 'memory' } satisfies ToRelay)
+    const memory = await answer
+    if (memory.t !== 'memory') throw new Error('the relay process sent no memory figure')
+    return memory.peakBytes
+  }
+
   close(): Promise<void> {
     return new Promise((resolve) => {
+      this.closing = true
       this.child.removeAllListeners('exit')
+      if (this.ended !== null) return resolve()
       this.child.once('exit', () => resolve())
       this.child.send({ t: 'close' } satisfies ToRelay)
     })
@@ -209,8 +245,31 @@ interface Case {
   readonly onePlace: boolean
 }
 
+/** How long one case types. Shorter than asked when the case would not fit in memory. */
+interface Plan {
+  readonly warmup: number
+  readonly seconds: number
+  readonly shortened: boolean
+}
+
+/**
+ * The longest a case can type before its ops fill `HEAP_SHARE` of the heap limit.
+ * An op lists at most one parent for each person who types, and every client keeps every op.
+ */
+const planFor = (test: Case, seconds: number, warmup: number): Plan => {
+  const opsPerSecond = test.typists * (1000 / TYPE_EVERY_MS)
+  const bytesPerSecond = opsPerSecond * test.clients * (OP_HEAP_BYTES + PARENT_HEAP_BYTES * test.typists)
+  const fits = (HEAP_SHARE * getHeapStatistics().heap_size_limit) / bytesPerSecond
+  if (fits >= warmup + seconds) return { warmup, seconds, shortened: false }
+  const shortWarmup = Math.min(warmup, Math.max(1, Math.round(fits / 4)))
+  return { warmup: shortWarmup, seconds: Math.max(1, Math.floor(fits - shortWarmup)), shortened: true }
+}
+
 interface Result {
   readonly name: string
+  readonly warmup: number
+  readonly seconds: number
+  readonly shortened: boolean
   readonly clients: number
   readonly typists: number
   readonly opsIn: number
@@ -232,6 +291,10 @@ interface Result {
   readonly sameText: boolean
   readonly length: number
   readonly relayErrors: number
+  /** The most heap this process had in use during the case, garbage included. */
+  readonly heapPeakBytes: number
+  /** The most memory the relay process held during the case. */
+  readonly relayPeakBytes: number
 }
 
 interface Person {
@@ -242,9 +305,31 @@ interface Person {
   caret: Id | null
 }
 
-const runCase = async (test: Case, seconds: number, warmup: number, settle: number): Promise<Result> => {
+const runCase = async (test: Case, plan: Plan, settle: number): Promise<Result> => {
   const dataDir = mkdtempSync(join(tmpdir(), 'dipper-load-'))
   const relay = await RelayProcess.start(dataDir)
+  const heapLimit = getHeapStatistics().heap_size_limit
+  let heapPeakBytes = 0
+  // Called while the case waits. It ends the case with a reason, before Node would abort without one.
+  const check = (): void => {
+    const used = getHeapStatistics().used_heap_size
+    if (used > heapPeakBytes) heapPeakBytes = used
+    if (used > HEAP_STOP * heapLimit) {
+      throw new Error(
+        `stopped with ${Math.round(used / MB)} MB of this program's ${Math.round(heapLimit / MB)} MB heap limit in use. That is this script, which holds ${test.clients} copies of the document in one process, not the relay. No edit is known to be lost. Use fewer --seconds, or give Node more memory with NODE_OPTIONS=--max-old-space-size=<MB>`,
+      )
+    }
+    if (relay.ended !== null) throw new Error(`the relay process ended by itself (${relay.ended})`)
+  }
+  const pause = async (ms: number): Promise<void> => {
+    const end = performance.now() + ms
+    for (;;) {
+      check()
+      const left = end - performance.now()
+      if (left <= 0) return
+      await sleep(Math.min(100, left))
+    }
+  }
   const rand = mulberry32(test.clients * 31 + test.typists)
   const timers: Array<ReturnType<typeof setTimeout>> = []
   const people: Person[] = []
@@ -349,13 +434,13 @@ const runCase = async (test: Case, seconds: number, warmup: number, settle: numb
     }
     for (const person of people) if (!typing.has(person)) every(CARET_EVERY_MS, () => moveCaret(person))
 
-    await sleep(warmup * 1000)
+    await pause(plan.warmup * 1000)
     const clientLoop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
     const bytesBefore = folderBytes(dataDir)
     relay.startWindow()
     clientLoop.enable()
     measuring = true
-    await sleep(seconds * 1000)
+    await pause(plan.seconds * 1000)
     measuring = false
     clientLoop.disable()
     const relayStats = await relay.stopWindow()
@@ -369,14 +454,19 @@ const runCase = async (test: Case, seconds: number, warmup: number, settle: numb
     const total = (doc: Doc): number => Object.values(doc.version()).reduce((sum, seq) => sum + seq, 0)
     const typingEnded = performance.now()
     const settled = await reached(() => {
+      check()
       const want = Math.max(...people.map((p) => total(p.doc)))
       return people.every((p) => p.sync.pending === 0 && p.doc.pendingCount === 0 && total(p.doc) === want)
     }, settle * 1000)
     const catchUpSeconds = (performance.now() - typingEnded) / 1000
     const logBytes = folderBytes(dataDir) - bytesBefore
+    const relayPeakBytes = await relay.peakBytes()
     const text = people[0]!.doc.text()
     return {
       name: test.name,
+      warmup: plan.warmup,
+      seconds: plan.seconds,
+      shortened: plan.shortened,
       clients: test.clients,
       typists: typists.length,
       opsIn,
@@ -396,6 +486,8 @@ const runCase = async (test: Case, seconds: number, warmup: number, settle: numb
       sameText: people.every((p) => p.doc.text() === text),
       length: people[0]!.doc.length,
       relayErrors: relay.errors.length,
+      heapPeakBytes,
+      relayPeakBytes,
     }
   } finally {
     for (const timer of timers) clearTimeout(timer)
@@ -437,30 +529,46 @@ const main = async (): Promise<void> => {
   })
 
   console.log(`Node ${process.version}, ${os.cpus()[0]?.model ?? 'unknown CPU'}, ${os.cpus().length} cores, ${os.platform()} ${os.release()}`)
-  console.log(`Each case: ${warmup} s warm up, then ${seconds} s measured. Relay and clients on this one machine.\n`)
+  console.log(`Each case: ${warmup} s warm up, then ${seconds} s measured, unless a line below says otherwise. Relay and clients on this one machine.\n`)
 
   const results: Result[] = []
+  const problems: string[] = []
   for (const test of tests) {
-    process.stderr.write(`running: ${test.name}\n`)
-    results.push(await runCase(test, seconds, warmup, settle))
+    const plan = planFor(test, seconds, warmup)
+    process.stderr.write(`running: ${test.name}${plan.shortened ? ` (${plan.warmup} s warm up, ${plan.seconds} s measured)` : ''}\n`)
+    try {
+      results.push(await runCase(test, plan, settle))
+    } catch (error) {
+      // The case is reported as failed, and the cases that ran keep their rows.
+      problems.push(`${test.name}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   const ms = (n: number): string => n.toFixed(1)
-  const perSecond = (n: number): string => Math.round(n / seconds).toLocaleString('en-US')
+  const mb = (bytes: number): string => Math.round(bytes / MB).toLocaleString('en-US')
+  const perSecond = (n: number, r: Result): string => Math.round(n / r.seconds).toLocaleString('en-US')
   // The histogram records the 10 ms timer plus the delay, so the timer is taken off again.
   const loop = (stats: LoopStats): string => `${ms(Math.max(0, stats.meanMs - LOOP_RESOLUTION_MS))} / ${ms(Math.max(0, stats.p99Ms - LOOP_RESOLUTION_MS))} / ${ms(Math.max(0, stats.maxMs - LOOP_RESOLUTION_MS))}`
 
   console.log('| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Of those, ops frames | Relay CPU | Relay loop delay mean / p99 / max | Client loop delay mean / p99 / max | Log bytes | Catch up | Same text |')
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const r of results) {
-    const cpu = `${Math.round(r.relayCpuMs).toLocaleString('en-US')} ms (${Math.round((r.relayCpuMs / (seconds * 1000)) * 100)}% of one core)`
+    const cpu = `${Math.round(r.relayCpuMs).toLocaleString('en-US')} ms (${Math.round((r.relayCpuMs / (r.seconds * 1000)) * 100)}% of one core)`
     console.log(
-      `| ${r.name} | ${ms(r.p50)} ms | ${ms(r.p95)} ms | ${ms(r.max)} ms | ${perSecond(r.opsIn)} | ${perSecond(r.framesOut)} | ${perSecond(r.opsFramesOut)} | ${cpu} | ${loop(r.relayLoop)} ms | ${loop(r.clientLoop)} ms | ${r.logBytes.toLocaleString('en-US')} | ${r.settled ? `${ms(r.catchUpSeconds)} s` : `not in ${settle} s`} | ${r.sameText ? 'yes' : 'NO'} |`,
+      `| ${r.name} | ${ms(r.p50)} ms | ${ms(r.p95)} ms | ${ms(r.max)} ms | ${perSecond(r.opsIn, r)} | ${perSecond(r.framesOut, r)} | ${perSecond(r.opsFramesOut, r)} | ${cpu} | ${loop(r.relayLoop)} ms | ${loop(r.clientLoop)} ms | ${r.logBytes.toLocaleString('en-US')} | ${r.settled ? `${ms(r.catchUpSeconds)} s` : `not in ${settle} s`} | ${r.sameText ? 'yes' : 'NO'} |`,
     )
   }
   console.log('')
   for (const r of results) {
-    console.log(`${r.name}: ${r.opsIn} ops typed, ${r.delivered} of ${r.expected} deliveries timed, text of ${r.length} characters, ${r.relayErrors} relay errors`)
+    console.log(`${r.name}: ${r.opsIn} ops typed, ${r.delivered} of ${r.expected} deliveries timed, text of ${r.length} characters, ${r.relayErrors} relay errors, memory at most ${mb(r.heapPeakBytes)} MB in this program and ${mb(r.relayPeakBytes)} MB in the relay`)
+  }
+
+  // A case that would not fit in memory typed for a shorter time.
+  for (const r of results) {
+    if (!r.shortened) continue
+    console.log(
+      `\nNote, ${r.name}: ${r.warmup} s warm up and ${r.seconds} s measured, not ${warmup} s and ${seconds} s. This program holds all ${r.clients} copies of the document, and with ${r.typists} typing one op costs about ${((OP_HEAP_BYTES + PARENT_HEAP_BYTES * r.typists) / 1024).toFixed(1)} KB in each copy. A longer run would not fit in Node's heap limit of ${mb(getHeapStatistics().heap_size_limit)} MB.`,
+    )
   }
 
   // A process that is this late, or needs this long to catch up, was itself the slow part.
@@ -472,7 +580,6 @@ const main = async (): Promise<void> => {
     )
   }
 
-  const problems: string[] = []
   for (const r of results) {
     if (!r.settled) problems.push(`${r.name}: after ${settle} s some clients still lacked ops (${r.delivered} of ${r.expected} deliveries). Nothing shows them lost: try a longer --settle`)
     else if (!r.sameText) problems.push(`${r.name}: every client holds every op, but the texts differ`)
