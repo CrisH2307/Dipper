@@ -100,8 +100,49 @@ const world = () => {
     for (const op of log()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
     return replica.text()
   }
-  return { relay, open, run, log, replayed }
+  return { relay, stores, open, run, log, replayed }
 }
+
+describe('a document deleted while a tab was away', () => {
+  it('keeps the unsent edits in the queue on gone, and sends them after a restore', async () => {
+    const { relay, stores, open, replayed } = world()
+    const storage = new MemoryQueueStorage()
+    const away = await open('ann', storage)
+    away.doc.insert(0, 'seed')
+    await away.settle()
+    away.client.setOnline(false)
+    away.doc.insert(4, '!!')
+    await away.settle()
+    expect(storage.size).toBe(2)
+
+    // Someone else deletes the document.
+    const other = new Conn()
+    relay.receive(other, frame({ t: 'hello', doc: 'notes', agent: 'bob', version: {} }))
+    relay.receive(other, frame({ t: 'delete' }))
+
+    away.client.setOnline(true)
+    await away.settle()
+    expect(away.client.status).toBe('gone')
+    expect(away.client.pending).toBe(2)
+    expect(storage.size).toBe(2)
+    await away.kill()
+
+    // On the relay's machine: the restore clears `deletedAt`.
+    const log = stores.open('notes', 'fuguemax')
+    const record = log.loadRecord()
+    if (record === null) throw new Error('no record')
+    log.saveRecord({ ...record, deletedAt: null })
+    log.close()
+
+    const back = await open('ann2', storage)
+    expect(back.restored).toBe(2)
+    await back.settle()
+    expect(back.client.status).toBe('live')
+    expect(back.client.pending).toBe(0)
+    expect(storage.size).toBe(0)
+    expect(replayed()).toBe('seed!!')
+  })
+})
 
 describe('offline edits', () => {
   it('lets two clients edit while disconnected and converge when they reconnect', async () => {

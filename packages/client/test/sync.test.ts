@@ -449,6 +449,78 @@ describe('reconnect', () => {
   })
 })
 
+describe('a deleted document', () => {
+  const gone = { t: 'error', code: 'gone', message: 'document notes was deleted' } as const
+
+  it('stops for good on gone: no retry, no new socket, and the unsent edits still count as pending', () => {
+    const { doc, client, statuses, sockets, socket, goLive, due, fire } = harness()
+    const first = goLive()
+    first.drop()
+    doc.insert(0, 'abc')
+    expect(client.pending).toBe(3)
+    // The retry reaches a relay that deleted the document in the meantime.
+    fire()
+    socket().open()
+    socket().take()
+    socket().receive(gone)
+    expect(client.status).toBe('gone')
+    expect(statuses.at(-1)).toEqual(['gone', 'document notes was deleted'])
+    expect(socket().closed).toBe(true)
+    // The relay closing its end afterwards changes nothing.
+    socket().drop()
+    expect(due()).toEqual([])
+    expect(sockets).toHaveLength(2)
+    expect(client.status).toBe('gone')
+    // Nothing was acknowledged, so nothing leaves the offline queue.
+    expect(client.pending).toBe(3)
+    expect(doc.text()).toBe('abc')
+  })
+
+  it('stops on gone while live, when someone else deleted the document', () => {
+    const { client, goLive, due, sockets } = harness()
+    const s = goLive()
+    s.receive(gone)
+    expect(client.status).toBe('gone')
+    expect(s.closed).toBe(true)
+    s.drop()
+    expect(due()).toEqual([])
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('reads gone even when it is tagged with another algorithm', () => {
+    const { client, socket, due } = harness()
+    client.start()
+    socket().open()
+    socket().receive(gone, 'rga')
+    expect(client.status).toBe('gone')
+    expect(due()).toEqual([])
+  })
+
+  it('sends a delete only while live, and calls nothing deleted before the relay says gone', () => {
+    const { client, goLive, statuses } = harness()
+    expect(client.deleteDocument()).toBe(false)
+    const s = goLive()
+    expect(client.deleteDocument()).toBe(true)
+    expect(s.take()).toEqual([{ ...envelope, t: 'delete' }])
+    expect(client.status).toBe('live')
+    expect(statuses.at(-1)).toEqual(['live'])
+    client.setOnline(false)
+    expect(client.deleteDocument()).toBe(false)
+  })
+
+  it('does not queue a delete: one asked for while the connection is down is not sent later', () => {
+    const { client, goLive, socket } = harness()
+    const first = goLive()
+    first.drop()
+    expect(client.deleteDocument()).toBe(false)
+    client.setOnline(false)
+    client.setOnline(true)
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(socket().take().filter((m) => m.t === 'delete')).toEqual([])
+  })
+})
+
 describe('refusal', () => {
   for (const code of ['algorithm-mismatch', 'agent-in-use', 'bad-message', 'unsupported-version'] as const) {
     it(`does not retry after ${code}`, () => {
