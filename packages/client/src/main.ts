@@ -181,6 +181,12 @@ if (isStartPage(location.search)) {
     },
     onTitle: showTitle,
   })
+  // A hidden tab gets slow timers, so the sync client does not judge a quiet link there. Back in view, it asks
+  // the relay at once, and a link that died meanwhile is noticed within the usual limit.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') sync.pingNow()
+  })
+
   deleteButton.addEventListener('click', () => {
     if (!confirm(deleteConfirmText(titleBox.title, docName))) return
     // The connection may have dropped while the question was open.
