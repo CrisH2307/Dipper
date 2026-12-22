@@ -113,7 +113,7 @@ test('the start page lists the documents opened on this device, opens one, and m
   await expect(rows.first().locator('a')).toHaveText('Untitled')
 
   // Removing a row takes it off this list for good. It deletes nothing: the address still opens the document.
-  await rows.first().locator('button').click()
+  await rows.first().locator('.doc-remove').click()
   await expect(rows).toHaveCount(1)
   await start.reload()
   await expect(rows).toHaveCount(1)
@@ -122,3 +122,64 @@ test('the start page lists the documents opened on this device, opens one, and m
   await expectLive(start)
 })
 
+
+test('a delete asks first, shows in the other tab, leaves the start page, and turns a later visit away', async ({ context }) => {
+  const docName = newDocName()
+  const a = await openTab(context, docName)
+  await a.locator('#title').fill('To delete')
+  await a.locator('#title').press('Enter')
+  await expect(a).toHaveTitle('Dipper: To delete')
+  const b = await openTab(context, docName)
+  await expect(b.locator('#title')).toHaveValue('To delete')
+
+  // The question names the title and the ID. Answering no deletes nothing.
+  const asked: string[] = []
+  a.once('dialog', (dialog) => {
+    asked.push(dialog.message())
+    void dialog.dismiss()
+  })
+  await a.locator('#delete-doc').click()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain(`Delete "To delete" (${docName}) for everyone?`)
+  await expectLive(a)
+  await expectLive(b)
+  await expect(a.locator('#delete-doc')).toBeEnabled()
+
+  // Answering yes: the other tab is told, and can do nothing more with the document.
+  a.once('dialog', (dialog) => void dialog.accept())
+  await a.locator('#delete-doc').click()
+  await expect(b.locator('#status')).toHaveAttribute('data-status', 'gone')
+  await expect(b.locator('#status')).toHaveText('Deleted')
+  await expect(b.locator('#notice')).toContainText('This document was deleted')
+  await expect(b.locator('#delete-doc')).toBeDisabled()
+  await expect(b.locator('#title')).toBeDisabled()
+
+  // The tab that deleted is back on the start page, and the document is not listed there.
+  await expect(a.locator('h1')).toHaveText('Documents')
+  expect(new URL(a.url()).searchParams.has('doc')).toBe(false)
+  await expect(a.locator(`#doc-list li[data-doc="${docName}"]`)).toHaveCount(0)
+
+  // Its address no longer opens it, for anyone.
+  const late = await newTab(context)
+  await late.goto(`/?doc=${docName}`)
+  await expect(late.locator('#status')).toHaveAttribute('data-status', 'gone')
+  await expect(late.locator('#notice')).toContainText('This document was deleted')
+
+  // A second document, deleted from its row on the start page while it is open in another tab.
+  const second = newDocName()
+  const open = await openTab(context, second)
+  const row = a.locator(`#doc-list li[data-doc="${second}"]`)
+  await expect(async () => {
+    await a.goto('/')
+    await expect(row).toHaveCount(1, { timeout: 1000 })
+  }).toPass()
+  a.once('dialog', (dialog) => {
+    asked.push(dialog.message())
+    void dialog.accept()
+  })
+  await row.locator('.doc-delete').click()
+  expect(asked[1]).toContain(`Delete "Untitled" (${second}) for everyone?`)
+  await expect(row).toHaveCount(0)
+  await expect(a.locator('#start-notice')).toBeHidden()
+  await expect(open.locator('#status')).toHaveAttribute('data-status', 'gone')
+})
