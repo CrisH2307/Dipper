@@ -24,8 +24,9 @@
  * depends on the machine.
  *
  * In the worst case every client receives what 99 others type, in one
- * process. That process, not the relay, falls behind first. The report says
- * so when it happens: its delays then measure this script.
+ * process. On a slow machine that process falls behind first, and the delays
+ * then measure this script. On a machine with a slow disk sync the relay
+ * falls behind first. The report says which of the two it was.
  *
  * Memory sets how long a case can type. Every client is a full copy of the
  * document in this one process, and an op lists one parent for each person
@@ -78,8 +79,8 @@ interface LoopStats {
 type ToRelay = { readonly t: 'start' } | { readonly t: 'stop' } | { readonly t: 'memory' } | { readonly t: 'close' }
 type FromRelay =
   | { readonly t: 'ready'; readonly port: number }
-  | { readonly t: 'stats'; readonly cpuMs: number; readonly loop: LoopStats }
-  | { readonly t: 'memory'; readonly peakBytes: number }
+  | { readonly t: 'stats'; readonly cpuMs: number; readonly loop: LoopStats; readonly windowMs: number }
+  | { readonly t: 'memory'; readonly peakBytes: number; readonly cpuMs: number; readonly upMs: number }
   | { readonly t: 'error'; readonly message: string }
 
 const loopStats = (histogram: IntervalHistogram): LoopStats => ({
@@ -95,16 +96,21 @@ const runRelay = async (dataDir: string): Promise<void> => {
   const loop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
   loop.enable()
   let cpu = process.cpuUsage()
+  let startedAt = performance.now()
   process.on('message', (message: ToRelay) => {
     if (message.t === 'start') {
       loop.reset()
       cpu = process.cpuUsage()
+      startedAt = performance.now()
     } else if (message.t === 'stop') {
       const used = process.cpuUsage(cpu)
-      send({ t: 'stats', cpuMs: (used.user + used.system) / 1000, loop: loopStats(loop) })
+      // `windowMs` is the time between the two requests as the relay saw them. A relay that is too busy
+      // to read its requests sees them late, and the asker can tell from this number.
+      send({ t: 'stats', cpuMs: (used.user + used.system) / 1000, loop: loopStats(loop), windowMs: performance.now() - startedAt })
     } else if (message.t === 'memory') {
-      // The most memory the process has held since it started. Node gives it in kilobytes.
-      send({ t: 'memory', peakBytes: process.resourceUsage().maxRSS * 1024 })
+      // The most memory the process has held since it started (Node gives it in kilobytes), and its CPU time since then.
+      const used = process.cpuUsage()
+      send({ t: 'memory', peakBytes: process.resourceUsage().maxRSS * 1024, cpuMs: (used.user + used.system) / 1000, upMs: performance.now() })
     } else {
       void server.close().then(() => process.exit(0))
     }
@@ -157,7 +163,7 @@ class RelayProcess {
     this.child.send({ t: 'start' } satisfies ToRelay)
   }
 
-  async stopWindow(): Promise<{ cpuMs: number; loop: LoopStats }> {
+  async stopWindow(): Promise<{ cpuMs: number; loop: LoopStats; windowMs: number }> {
     const answer = this.next()
     this.child.send({ t: 'stop' } satisfies ToRelay)
     const stats = await answer
@@ -165,12 +171,13 @@ class RelayProcess {
     return stats
   }
 
-  async peakBytes(): Promise<number> {
+  /** What the relay process used from its start until now. */
+  async whole(): Promise<{ peakBytes: number; cpuMs: number; upMs: number }> {
     const answer = this.next()
     this.child.send({ t: 'memory' } satisfies ToRelay)
     const memory = await answer
     if (memory.t !== 'memory') throw new Error('the relay process sent no memory figure')
-    return memory.peakBytes
+    return memory
   }
 
   close(): Promise<void> {
@@ -295,6 +302,14 @@ interface Result {
   readonly heapPeakBytes: number
   /** The most memory the relay process held during the case. */
   readonly relayPeakBytes: number
+  /**
+   * Seconds the relay needed to answer the request for its numbers, when it was too busy to read its
+   * requests in time. Its CPU and loop delay for the measured time are then unknown. Null when it answered in time.
+   */
+  readonly relayLateSeconds: number | null
+  /** CPU time and run time of the relay process over the whole case, warm up and catch up included. */
+  readonly relayWholeCpuMs: number
+  readonly relayWholeMs: number
 }
 
 interface Person {
@@ -320,6 +335,19 @@ const runCase = async (test: Case, plan: Plan, settle: number): Promise<Result> 
       )
     }
     if (relay.ended !== null) throw new Error(`the relay process ended by itself (${relay.ended})`)
+  }
+  // Waits for an answer of the relay and keeps checking meanwhile. A busy relay can take long to answer.
+  const guarded = async <T>(answer: Promise<T>): Promise<T> => {
+    let done = false
+    const settled = answer.finally(() => {
+      done = true
+    })
+    settled.catch(() => {})
+    while (!done) {
+      check()
+      await Promise.race([settled.catch(() => {}), sleep(100)])
+    }
+    return settled
   }
   const pause = async (ms: number): Promise<void> => {
     const end = performance.now() + ms
@@ -438,29 +466,36 @@ const runCase = async (test: Case, plan: Plan, settle: number): Promise<Result> 
     const clientLoop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
     const bytesBefore = folderBytes(dataDir)
     relay.startWindow()
+    const windowStart = performance.now()
     clientLoop.enable()
     measuring = true
     await pause(plan.seconds * 1000)
     measuring = false
     clientLoop.disable()
-    const relayStats = await relay.stopWindow()
     const framesOut = frames
     const opsFramesOut = opsFrames
+    // The typing stops here, before anything is awaited. A relay that is behind answers late,
+    // and clients that typed on meanwhile would put it further behind.
     stopped = true
     for (const timer of timers) clearTimeout(timer)
+    // The moment the typing stopped. The catch up time and the wait for the relay count from here.
+    const askedAt = performance.now()
+    const relayStats = await guarded(relay.stopWindow())
+    // The relay sees its two requests as far apart as they were sent, unless it could not read them in time.
+    const off = Math.abs(relayStats.windowMs - (askedAt - windowStart))
+    const relayLateSeconds = off > Math.max(500, plan.seconds * 100) ? (performance.now() - askedAt) / 1000 : null
 
     // Everything sent must arrive everywhere before the texts are compared. A process that fell behind
     // while the clients typed needs time for this, and a delivery is timed only when it is applied.
     const total = (doc: Doc): number => Object.values(doc.version()).reduce((sum, seq) => sum + seq, 0)
-    const typingEnded = performance.now()
     const settled = await reached(() => {
       check()
       const want = Math.max(...people.map((p) => total(p.doc)))
       return people.every((p) => p.sync.pending === 0 && p.doc.pendingCount === 0 && total(p.doc) === want)
     }, settle * 1000)
-    const catchUpSeconds = (performance.now() - typingEnded) / 1000
+    const catchUpSeconds = (performance.now() - askedAt) / 1000
     const logBytes = folderBytes(dataDir) - bytesBefore
-    const relayPeakBytes = await relay.peakBytes()
+    const whole = await guarded(relay.whole())
     const text = people[0]!.doc.text()
     return {
       name: test.name,
@@ -487,7 +522,10 @@ const runCase = async (test: Case, plan: Plan, settle: number): Promise<Result> 
       length: people[0]!.doc.length,
       relayErrors: relay.errors.length,
       heapPeakBytes,
-      relayPeakBytes,
+      relayPeakBytes: whole.peakBytes,
+      relayLateSeconds,
+      relayWholeCpuMs: whole.cpuMs,
+      relayWholeMs: whole.upMs,
     }
   } finally {
     for (const timer of timers) clearTimeout(timer)
@@ -553,9 +591,10 @@ const main = async (): Promise<void> => {
   console.log('| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Of those, ops frames | Relay CPU | Relay loop delay mean / p99 / max | Client loop delay mean / p99 / max | Log bytes | Catch up | Same text |')
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const r of results) {
-    const cpu = `${Math.round(r.relayCpuMs).toLocaleString('en-US')} ms (${Math.round((r.relayCpuMs / (r.seconds * 1000)) * 100)}% of one core)`
+    const late = r.relayLateSeconds !== null
+    const cpu = late ? 'not measured' : `${Math.round(r.relayCpuMs).toLocaleString('en-US')} ms (${Math.round((r.relayCpuMs / (r.seconds * 1000)) * 100)}% of one core)`
     console.log(
-      `| ${r.name} | ${ms(r.p50)} ms | ${ms(r.p95)} ms | ${ms(r.max)} ms | ${perSecond(r.opsIn, r)} | ${perSecond(r.framesOut, r)} | ${perSecond(r.opsFramesOut, r)} | ${cpu} | ${loop(r.relayLoop)} ms | ${loop(r.clientLoop)} ms | ${r.logBytes.toLocaleString('en-US')} | ${r.settled ? `${ms(r.catchUpSeconds)} s` : `not in ${settle} s`} | ${r.sameText ? 'yes' : 'NO'} |`,
+      `| ${r.name} | ${ms(r.p50)} ms | ${ms(r.p95)} ms | ${ms(r.max)} ms | ${perSecond(r.opsIn, r)} | ${perSecond(r.framesOut, r)} | ${perSecond(r.opsFramesOut, r)} | ${cpu} | ${late ? 'not measured' : `${loop(r.relayLoop)} ms`} | ${loop(r.clientLoop)} ms | ${r.logBytes.toLocaleString('en-US')} | ${r.settled ? `${ms(r.catchUpSeconds)} s` : `not in ${settle} s`} | ${r.sameText ? 'yes' : 'NO'} |`,
     )
   }
   console.log('')
@@ -571,13 +610,20 @@ const main = async (): Promise<void> => {
     )
   }
 
-  // A process that is this late, or needs this long to catch up, was itself the slow part.
+  // Who was the slow part: the process that plays the clients, when its own loop ran late. Otherwise the relay,
+  // when it answered late or the clients had to wait for what it still held.
   for (const r of results) {
     const late = r.clientLoop.meanMs - LOOP_RESOLUTION_MS
-    if (late < 10 && r.catchUpSeconds < 2) continue
-    console.log(
-      `\nNote, ${r.name}: the process that plays the clients fell behind. Its event loop ran ${ms(late)} ms late on average, and it needed ${ms(r.catchUpSeconds)} s after the typing stopped to apply what was left. The delays in this row measure this script, not the relay.`,
-    )
+    if (late >= 10) {
+      console.log(
+        `\nNote, ${r.name}: the process that plays the clients fell behind. Its event loop ran ${ms(late)} ms late on average, and it needed ${ms(r.catchUpSeconds)} s after the typing stopped to apply what was left. The delays in this row measure this script, not the relay.`,
+      )
+    } else if (r.relayLateSeconds !== null || r.catchUpSeconds >= 2) {
+      const whole = `Over the whole case it used ${ms(r.relayWholeCpuMs / 1000)} s of CPU in ${ms(r.relayWholeMs / 1000)} s`
+      console.log(
+        `\nNote, ${r.name}: ${r.relayLateSeconds === null ? 'the relay was probably the slow part' : 'the relay fell behind'}. The process that plays the clients was on time (its event loop ran ${ms(Math.max(0, late))} ms late on average), and the clients still waited ${ms(r.catchUpSeconds)} s after the typing stopped for ops that had not reached them yet. ${r.relayLateSeconds === null ? '' : `The relay was too busy to read the request for its numbers and answered after ${ms(r.relayLateSeconds)} s, so its CPU and loop delay for the measured time are not known. `}${whole}. The delays in this row are the relay's on this machine, not this script's.`,
+      )
+    }
   }
 
   for (const r of results) {
