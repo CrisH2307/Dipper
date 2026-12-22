@@ -2,7 +2,7 @@ import { PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } 
 import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
 import { judge, loggedFromSnapshot, record, sameVersion, sizeOf, versionOf } from './logged.ts'
 import type { Logged } from './logged.ts'
-import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue, snapshotRetryWait } from './snapshot.ts'
+import { SNAPSHOT_EVERY, buildSnapshot, snapshotBytes, snapshotDue, snapshotDueByBytes, snapshotRetryWait } from './snapshot.ts'
 import type { DocRecord, OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
 /** One client as the relay sees it. The socket code implements this, tests fake it. */
@@ -31,6 +31,12 @@ interface Session {
 export interface RelayOptions {
   /** Take a snapshot once this many ops were logged after the last one. */
   readonly snapshotEvery?: number
+  /**
+   * Decide by bytes: take the next snapshot once the log after the last one
+   * takes this many times its bytes, and at least `snapshotEvery` ops. Not
+   * set by default, and the relay then decides by the number of ops.
+   */
+  readonly snapshotTailFactor?: number
   /** Told when a snapshot could not be built or saved. The relay carries on without it. */
   readonly onSnapshotError?: (docName: string, error: unknown) => void
   /**
@@ -60,6 +66,8 @@ interface Room {
   readonly sessions: Map<string, Session>
   /** Newest saved snapshot that fits the log, sent to clients that join with nothing. */
   snapshot: SavedSnapshot | null
+  /** The size of `snapshot`, or null when there is none. Kept only when the relay decides by bytes. */
+  snapshotBytes: number | null
   /** The record as the store holds it, or null for a document that has none yet. */
   record: DocRecord | null
   /** Snapshots that failed since the last one that worked. */
@@ -92,6 +100,7 @@ export class Relay {
   private readonly sessions = new Map<Connection, Session>()
   private readonly rooms = new Map<string, Room>()
   private readonly snapshotEvery: number
+  private readonly snapshotTailFactor: number | null
   private readonly onSnapshotError: (docName: string, error: unknown) => void
   private readonly now: () => number
   private readonly flagsFromSnapshot: boolean
@@ -100,6 +109,8 @@ export class Relay {
     this.stores = stores
     this.snapshotEvery = options.snapshotEvery ?? SNAPSHOT_EVERY
     if (!Number.isInteger(this.snapshotEvery) || this.snapshotEvery < 1) throw new RangeError(`snapshotEvery must be a whole number above 0, got ${this.snapshotEvery}`)
+    this.snapshotTailFactor = options.snapshotTailFactor ?? null
+    if (this.snapshotTailFactor !== null && !(this.snapshotTailFactor >= 0)) throw new RangeError(`snapshotTailFactor must be 0 or more, got ${this.snapshotTailFactor}`)
     this.onSnapshotError = options.onSnapshotError ?? (() => {})
     this.now = options.now ?? (() => 0)
     this.flagsFromSnapshot = options.flagsFromSnapshot ?? false
@@ -257,7 +268,7 @@ export class Relay {
     if (fresh.length > 0) this.tellOthers(room, session, { t: 'ops', ops: fresh })
     if (stopped !== null) this.fail(session, stopped.code, stopped.why, room.log.algorithm)
     // Last, so nobody waits for a snapshot before seeing the ops that caused it.
-    if (this.rooms.get(room.name) === room && snapshotDue(room.log.size, room.snapshot?.seq ?? 0, this.snapshotEvery)) this.takeSnapshot(room)
+    if (this.rooms.get(room.name) === room && this.snapshotIsDue(room)) this.takeSnapshot(room)
   }
 
   /**
@@ -338,6 +349,18 @@ export class Relay {
    * same way. Every caller comes through here, so the wait holds for all of
    * them: ops arriving, a join with nothing, and the last client leaving.
    */
+  private snapshotIsDue(room: Room): boolean {
+    const covered = room.snapshot?.seq ?? 0
+    if (this.snapshotTailFactor === null) return snapshotDue(room.log.size, covered, this.snapshotEvery)
+    const tail = { ops: room.log.size - covered, bytes: room.log.bytesFrom(covered) }
+    return snapshotDueByBytes(tail, room.snapshotBytes, this.snapshotEvery, this.snapshotTailFactor)
+  }
+
+  /** The size of `saved` for the rule by bytes. Not worked out when the relay decides by ops: it costs one pass over the snapshot. */
+  private weigh(saved: SavedSnapshot | null): number | null {
+    return saved === null || this.snapshotTailFactor === null ? null : snapshotBytes(saved)
+  }
+
   private takeSnapshot(room: Room): void {
     if (room.log.size < room.snapshotRetryAt) return
     try {
@@ -345,6 +368,7 @@ export class Relay {
       if (saved === null || saved === room.snapshot) return
       room.log.saveSnapshot(saved)
       room.snapshot = saved
+      room.snapshotBytes = this.weigh(saved)
       room.snapshotFailures = 0
       room.snapshotRetryAt = 0
     } catch (e) {
@@ -372,7 +396,7 @@ export class Relay {
       log.close()
       throw e
     }
-    const room: Room = { name, log, logged, sessions: new Map(), snapshot, record: kept, snapshotFailures: 0, snapshotRetryAt: 0 }
+    const room: Room = { name, log, logged, sessions: new Map(), snapshot, snapshotBytes: this.weigh(snapshot), record: kept, snapshotFailures: 0, snapshotRetryAt: 0 }
     this.rooms.set(name, room)
     return room
   }
