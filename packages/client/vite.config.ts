@@ -6,7 +6,8 @@ const page = (name: string): string => fileURLToPath(new URL(name, import.meta.u
 export default defineConfig({
   // Relative asset addresses, so the built pages work from any folder of a static host.
   base: './',
-  // A fixed port that fails when taken: the demo steps and `npm run dev` name one address.
+  // A fixed port that fails when taken, for `npm run dev:client`. `npm run dev` checks the port first and
+  // passes the next free one when this one is taken (`scripts/dev.mjs`).
   server: { port: 5173, strictPort: true },
   build: {
     rolldownOptions: {

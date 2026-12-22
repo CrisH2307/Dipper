@@ -29,6 +29,13 @@ describe('page config', () => {
     expect(readConfig('', { protocol: 'file:', hostname: '' })).toMatchObject({ config: { relayUrl: 'ws://localhost:8787' } })
   })
 
+  it('uses the relay port it is given, unless the address names a relay', () => {
+    expect(readConfig('', page, 8788)).toMatchObject({ config: { relayUrl: 'ws://localhost:8788' } })
+    expect(readConfig('?relay=ws://localhost:9000', page, 8788)).toMatchObject({ config: { relayUrl: 'ws://localhost:9000' } })
+    const bad = readConfig('?relay=nope', page, 8788)
+    expect(!bad.ok && bad.problems[0]).toContain('ws://localhost:8788')
+  })
+
   it('reports a bad value instead of falling back to the default', () => {
     const bad = (search: string): readonly string[] => {
       const result = readConfig(search, page)
