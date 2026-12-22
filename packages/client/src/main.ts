@@ -9,6 +9,7 @@ import { indexedDbStorage } from './indexeddb-storage.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { STATUS_TEXT, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
+import { TitleBox, tabTitle } from './title.ts'
 import type { SyncStatus } from './sync.ts'
 
 // `npm run dev` moves the relay to another port when 8787 is taken, and tells the pages which one through Vite.
@@ -92,12 +93,24 @@ if (!result.ok) {
     if (cursors.expire()) showCarets()
   }, 5000)
 
-  const sync = new SyncClient({
+  // The title above the editor. The relay holds it: the field shows what the relay said, and a rename counts
+  // once the relay sends it back. Set through `value` and `document.title`, never as HTML.
+  const titleField = byId<HTMLInputElement>('title')
+  const titleBox = new TitleBox((title) => sync.rename(title))
+  const showTitle = (title: string | null): void => {
+    const show = titleBox.receive(title, titleField.value, document.activeElement === titleField)
+    if (show !== null) titleField.value = show
+    document.title = tabTitle(title)
+  }
+
+  const sync: SyncClient = new SyncClient({
     url: relayUrl,
     docName,
     doc,
     onStatus: (status, detail) => {
       showStatus(status, detail)
+      // A rename needs the relay, so the field is open only while live.
+      titleField.disabled = status !== 'live'
       // Nothing is heard about the others while the connection is down, so their carets are not shown as if it were.
       if (status !== 'live') {
         cursors.clear()
@@ -110,6 +123,7 @@ if (!result.ok) {
       cursors.receive(agent, state)
       showCarets()
     },
+    onTitle: showTitle,
   })
   let online = true
   offlineButton.addEventListener('click', () => {
@@ -123,6 +137,22 @@ if (!result.ok) {
   const made = create(byId('editor'), doc, { onSelection: (head, anchor) => sync.setPresence(cursors.local(head, anchor)) })
   editor = made
   showCarets()
+
+  titleField.addEventListener('blur', () => {
+    titleField.value = titleBox.commit(titleField.value)
+  })
+  titleField.addEventListener('keydown', (event) => {
+    // Enter while an input method is composing picks a candidate. It does not end the title.
+    if (event.isComposing) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      // Moving to the editor leaves the field, and leaving it sends the rename.
+      made.focus()
+    } else if (event.key === 'Escape') {
+      titleField.value = titleBox.title ?? ''
+      made.focus()
+    }
+  })
 
   byId('fact-doc').textContent = docName
   byId('fact-ordering').textContent = `${ordering.label} (${ordering.id})`

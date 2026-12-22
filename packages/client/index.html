@@ -26,6 +26,17 @@
       </div>
       <div id="problems" class="notice" role="alert" hidden></div>
       <div id="app" class="stack" hidden>
+        <input
+          id="title"
+          class="doc-title"
+          type="text"
+          aria-label="Document title"
+          placeholder="Untitled"
+          maxlength="200"
+          autocomplete="off"
+          spellcheck="false"
+          disabled
+        />
         <div class="row" aria-label="Connection">
           <span id="status" class="pill" role="status" data-status="idle">Not connected</span>
           <span id="pending" class="muted" role="status"></span>
