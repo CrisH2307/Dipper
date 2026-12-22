@@ -99,7 +99,7 @@ the same code path as a slow network (Cris, 2026-12-21).
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Partly met: a closed socket is retried (250 ms to 5 s). A silent link is not noticed (B2) |
 | NFR11 | The core stays deterministic. | No clock, no randomness, no network in `packages/core` | Met, by the `AGENTS.md` rule and the fuzzer |
 | NFR12 | Undo is fast and stays local. | Undo of one action under 16 ms, with no network wait | Core built (B11): undo of a 10,000 character paste is under 16 ms in Node (`docs/BENCHMARKS.md`, "Undo and redo"). The keys and the time in a browser come with B12 |
-| NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Measured on one machine (B27): with 100 present and 10 typing, p95 from typed to applied at another client was between 3.0 and 5.5 ms in six runs on two virtual machines, and the relay used between a tenth and a sixth of one core. With 10 and 50 people it was lower. Not measured over a real network or in a browser (`docs/BENCHMARKS.md`, "Load") |
+| NFR23 | Many people in one document. | 10 people for the MVP. 100 people is the next target: with 100 present and 10 typing, NFR3 still holds | Measured on one machine (B27): with 100 present and 10 typing, p95 from typed to applied at another client was between 3.0 and 5.5 ms in seven runs on two virtual machines and 11.1 ms in one run on Cris's Mac, and the relay used between a tenth and a sixth of one core. With 10 and 50 people it was lower. Not measured over a real network or in a browser (`docs/BENCHMARKS.md`, "Load") |
 | NFR24 | A very large document opens fast. | 1,000,000 characters with a history of about 5,000,000 ops: usable in under 2 s | Not met by design: the join message is one frame of about 18 bytes per character. B8, then B29 (section 6.13) |
 | NFR25 | A tab that stays open does not grow without limit. | Memory target set after B28, from the yardstick | Not met: one object per op, about 300 bytes each (`docs/BENCHMARKS.md`). B8 |
 | NFR26 | One authority for document records and access. | Title, delete and access are decided by the relay that owns the document, never merged | Not built (B24, B26, B6). The relay already decides what is saved (NFR5) |
@@ -594,6 +594,11 @@ matches the sum above for that case (4,950 ops frames, about 13,900 caret frames
 tenth and a sixth of one core on it and p95 was 3 to 6 ms, so NFR23 holds there and none of the three fixes below is
 asked for. With all 100 typing, the process that plays the clients was the limit, not the relay
 (`docs/BENCHMARKS.md`, "Load").
+
+**On Cris's Mac (2026-12-22)** the same case gave a p95 of 11.1 ms, and with all 100 typing the relay was the slow
+part: it passed on about 195 ops a second. A likely reason, not measured: one disk sync per message, which takes
+a few ms on that disk. NFR23's case needs 50 ops a second, so B32 is still not asked for, but it is the fix if more
+than about 200 ops a second are wanted there.
 
 **Found next to it (2026-12-22): the relay has no limit for a client that reads slowly.** It hands each frame to the
 socket and keeps what the client has not read, about one byte per byte, for as long as the connection is open

@@ -438,6 +438,10 @@ Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md
 
 **It stops before Node would abort.** While a case waits, the script checks its own heap and whether the relay process is still there. Past 85% of the heap limit, or when the relay has ended, the case ends with one line that says why, the cases that ran keep their rows, and the script exits 1. An abort prints a stack trace of the engine and loses every number.
 
+**The typing stops before the script asks the relay for its numbers.** The relay answers over the process channel, and a relay that is behind reads its requests late. A script that types on while it waits puts the relay further behind and may never get the answer. This happened on a machine whose disk sync is slow. The relay also reports how far apart it saw the two requests. If that is not the measured time, its numbers are thrown away and the row says "not measured".
+
+**The note under the table says which side fell behind.** The test program, when its own event loop ran late. Otherwise the relay, when it answered late or the clients had to wait for ops after the typing. The first wording always blamed the test program, and that was wrong on the first machine where the relay was the slow part.
+
 **A typing client sends its caret with every character.** The page does, since the caret moves when a character is typed. The other clients move their caret once a second.
 
 **The worst case is 100 people who put the caret at one place and type.** Each then types on at its own caret, so the first characters collide and the runs sit next to each other. That is what people can do. Always inserting at the very same position, so that every character collides, is not something a person does.
