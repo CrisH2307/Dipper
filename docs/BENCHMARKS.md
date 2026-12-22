@@ -297,6 +297,95 @@ The editing traces did not change, since nothing records unless asked. Tree stor
 
 What this does not show: the time in a browser, where the editor also redraws. That is measured with the keys (B12). The undo lists were empty apart from the one action. With many large entries in the lists, undo of a delete also makes one pass over every ID they hold.
 
+## Load: 10, 50 and 100 people in one document
+
+Added with brief B27 (2026-12-21), changed on 2026-12-22. Run with `npm run bench:load`, which takes about 4 minutes. The script starts the real relay in its own process on a temporary data folder, and every client in a second process: a real `Doc`, `SyncClient` and offline queue each, on a real WebSocket over the loopback address. A case has 10 s of warm up and 60 s measured. The worst case is shorter, see "Memory sets the length of the worst case" below.
+
+- In the first three cases one tenth of the clients type 5 characters a second at their own caret, spread over the text. Every other client moves its caret once a second. A typing client also sends its caret with every character, as the page does.
+- The last case is the worst case: 100 clients, all typing, all carets put at one place at the start.
+- **Delay** is from the moment a client makes an op to the moment the `Doc` of another client has applied it. One process holds all clients, so it is one clock.
+- **Frames out** counts every message the clients received: ops, carets and acks.
+- **Relay CPU** is `process.cpuUsage()` of the relay process over the measured time. **Loop delay** is `perf_hooks.monitorEventLoopDelay`, how late the event loop of a process ran, given as mean / 99th percentile / max.
+- **Catch up** is how long the clients needed, after the typing stopped, until each held every op. The texts are compared only then.
+- **Memory** is printed per case under the table: the most heap the test program had in use, and the most memory the relay process held.
+
+Machine: `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, a virtual machine, Linux 6.18.44, ext4 on a virtual disk, Node v22.24.0. Both runs were started with `NODE_OPTIONS=--max-old-space-size=4096`, which gives a heap limit of 4,144 MB, about the limit that the run on Cris's machine had. This machine's own default is 8,240 MB. First of two runs (2026-12-22):
+
+| Case | Delay p50 | Delay p95 | Delay max | Ops in per s | Frames out per s | Relay CPU | Relay loop delay | Client process loop delay | Log bytes | Catch up | Same text |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 people, 1 typing | 1.1 ms | 1.5 ms | 2.9 ms | 5 | 176 | 540 ms (1% of one core) | 0.1 / 0.8 / 3.1 ms | 0.1 / 0.8 / 1.8 ms | 68,700 | 0.0 s | yes |
+| 50 people, 5 typing | 1.3 ms | 2.0 ms | 18.1 ms | 25 | 4,681 | 2,377 ms (4%) | 0.1 / 1.0 / 10.0 ms | 0.1 / 1.0 / 4.2 ms | 486,145 | 0.0 s | yes |
+| 100 people, 10 typing | 1.8 ms | 3.1 ms | 39.0 ms | 50 | 18,853 | 6,473 ms (11%) | 0.2 / 1.6 / 35.3 ms | 0.1 / 1.2 / 4.2 ms | 1,044,508 | 0.0 s | yes |
+| 100 people, all typing at one place, 6 s measured | 248.6 ms | 579.3 ms | 791.2 ms | 502 | 51,108 | 1,623 ms (27%) | 2.7 / 74.7 / 106.4 ms | 122.8 / 670.5 / 670.5 ms | 3,816,512 | 0.0 s | yes |
+
+| Case | Test program, most heap in use | Relay process, most memory held |
+| --- | --- | --- |
+| 10 people, 1 typing | 21 MB | 106 MB |
+| 50 people, 5 typing | 65 MB | 106 MB |
+| 100 people, 10 typing | 190 MB | 130 MB |
+| 100 people, all typing at one place, 6 s measured | 718 MB | 135 MB |
+
+The second run gave p95 delays of 1.8, 2.0, 3.4 and 724.4 ms, relay CPU of 1%, 4%, 11% and 20% of one core, 21, 65, 195 and 773 MB in the test program and 106, 107, 130 and 142 MB in the relay. Every op reached every other client in every case of both runs (297,000 of 297,000 deliveries with 100 people and 10 typing, and 297,891 of 297,891 and 309,474 of 309,474 in the worst case). A third run, with the script as it is now, gave p95 delays of 2.2, 2.9, 5.2 and 1,207.8 ms and exited 0.
+
+Four earlier runs (2026-12-21), with earlier versions of the script and a worst case of 60 s, two of them on a faster virtual machine (`Intel(R) Xeon(R) Processor @ 2.30GHz`): p95 of 1.3, 1.9, 2.4 and 3.0 ms for 10 people, 1.8, 2.5, 3.3 and 3.4 ms for 50, and 3.0, 3.4, 5.5 and 5.1 ms for 100 people with 10 typing, with the relay at 9%, 11%, 16% and 15% of one core.
+
+Does NFR23 hold (p95 under 200 ms with 100 present and 10 typing)?
+
+- **10 people, 1 typing:** yes. p95 between 1.3 and 3.0 ms in the seven runs here.
+- **50 people, 5 typing:** yes. p95 between 1.8 and 3.4 ms.
+- **100 people, 10 typing:** yes, on one machine. p95 between 3.0 and 5.5 ms, the slowest single delivery 39.0 ms. The relay used between a tenth and a sixth of one core. So the numbers do not ask for B30, B31 or B32.
+- **100 people, all typing at one place:** not an NFR23 case, and the delay in this row is not the relay's. The process that plays the 100 clients fell behind: its own event loop ran 123 and 679 ms late on average. The relay took in about 500 ops a second and sent 51,108 and 33,393 frames a second on 27% and 20% of one core. All 100 clients ended with the same text. The script prints a note under the table when the client process falls behind.
+
+**On Cris's machine.** `Apple M5`, 10 cores, macOS (darwin 27.2.0), Node v24.20.0, heap limit 4,288 MB. His run of 2026-12-22, with the version of the script before the last fix:
+
+| Case | Delay p50 | Delay p95 | Delay max | Relay CPU | Relay loop delay | Client process loop delay | Same text |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 people, 1 typing | 5.6 ms | 6.7 ms | 8.3 ms | 791 ms (1% of one core) | 0.9 / 4.2 / 7.2 ms | 0.8 / 1.5 / 4.0 ms | yes |
+| 50 people, 5 typing | 5.9 ms | 8.1 ms | 188.5 ms | 4,995 ms (8%) | 1.0 / 5.9 / 183.3 ms | 0.6 / 1.7 / 12.7 ms | yes |
+| 100 people, 10 typing | 7.0 ms | 11.1 ms | 31.2 ms | 13,662 ms (23%) | 1.3 / 7.4 / 28.8 ms | 0.5 / 3.0 / 17.0 ms | yes |
+
+NFR23 holds there too: p95 of 11.1 ms with 100 present and 10 typing. In all four cases every delivery was timed and every client had the same text.
+
+The delays are about 5 ms higher than on the Linux machine at every size, on a faster CPU. A likely reason, not checked on his machine: the relay syncs the log to disk once per message before it passes the message on (NFR5), and on macOS a sync that waits for the drive takes a few ms. A test here with every sync of the relay made 4 ms slower gave the same picture, a p50 of 6.2 ms with 10 people.
+
+The worst case of his run is not in the table, because a mistake in the script spoiled it ("What went wrong on Cris's machine" below, point 3). It still showed one thing. On his machine the relay was the slow part, not the test program: the test program's event loop ran 0.3 ms late on average, and the clients still needed 172.8 s after the typing to receive everything. From his output the relay passed on about 195 ops a second (54,815 characters in about 282 s). That fits one disk sync of about 5 ms per message. It is the only number so far for what the relay can do with one sync per message, and it is for his disk. NFR23's case needs 50 ops a second. Above about 200 ops a second on such a disk, B32 (group the disk sync) is the planned fix.
+
+**Memory sets the length of the worst case.** Every client is a full copy of the document, and all copies are in the one test program. An op lists one causal parent for each person who typed at the same moment, and every copy keeps every op. Measured with 100 `Doc`s in one process and no network: one op takes about 456 bytes of heap in each copy when it has 1 parent, and about 5,100 bytes when all 100 type at the same moment and it has about 97 parents (202 and about 2,700 bytes as JSON). That is about 460 bytes plus 48 for each parent. With all 100 typing for 70 s that is 35,000 ops in 100 copies, up to about 18 GB, and Node's heap limit is about 4 GB. So the script types only as long as the ops of a case fit in half of the heap limit, by that cost: with a limit of 4,144 MB the worst case has 2 s of warm up and 6 s measured, and the other cases keep their full time. A larger limit gives a longer worst case, for example `NODE_OPTIONS=--max-old-space-size=8192 npm run bench:load`. A case that still passes 85% of the limit is stopped with a message that names the cause, and the script exits 1. That was tested with a copy of the script (not kept) that did not shorten the case, under a limit of 648 MB: it stopped at 560 MB, printed FAILED for that case and kept the row of the case before it. A relay process that ends by itself is reported the same way, tested by killing it during a run.
+
+A browser tab is one copy, so the same numbers say what one tab holds: about 0.5 KB per op in normal use, and up to about 5 KB per op while 100 people type at the same moment. That is a calculation from the measured cost, not a measurement in a browser. It belongs with compact ops (B8).
+
+**What went wrong on Cris's machine, three times.** Each time the worst case, and each time the script, not the relay.
+
+1. The first version printed FAILED, with 2,315,115 of 2,966,238 deliveries timed and no relay error. Its timers ran on time there, so the 100 clients typed the full 500 characters a second, which is more than one process can also receive 99 times over. When the typing stopped the clients still had a backlog, and the script gave up after 60 s and compared too early. The script now waits until every client holds every op (up to `--settle` seconds, 600 by default), reports that time as "Catch up", and says which check failed. To test this, a copy of the script (not kept) held incoming frames back so that the clients lagged 24 to 40 s behind. With a wait of 1 s it failed the same way. With the full wait the clients needed 40.9 s to catch up, and then all 744,183 of 744,183 deliveries were timed and every client had the same text. In that run the relay took in 501 ops a second and sent 97,711 frames a second, on 63% of one core.
+2. The second version, with the long wait, ended after about 707 s with Node's "JavaScript heap out of memory" at about 4 GB, and printed no table. His output shows that the test program died, not the relay: the whole `npm` job was aborted, and a relay that dies leaves the test program running. The cause is the memory cost above. It never showed here, because this machine is slow: a late process types in bursts, a burst lists few parents, and the ops stay small. The script now sizes the case to the memory and stops cleanly if that is still not enough.
+
+3. The third version ran to the end and exited 0, but its last row was wrong. The relay's CPU and loop delay showed 0, and 54,815 characters were typed where about 4,000 were planned. The script asked the relay for its numbers at the end of the measured time and kept typing while it waited. The relay was behind, read "start" and "stop" at the same moment about 100 s late, and so reported nothing in between. Meanwhile the clients typed on. The note under the table also blamed the test program, which was on time. Now the typing stops before the script asks. A relay that answers late gets "not measured" in its two cells, and the note says which side fell behind and how late the answer came. The relay also reports its CPU time over the whole case. Tested here with every disk sync made 4 ms slower: before the fix the run did not end within 10 minutes and the test program had grown to 3.8 GB. After it, 4,009 ops were typed, the relay answered after 10.2 s, the clients had everything 15.3 s after the typing, every delivery was timed and all texts were the same.
+
+The first version also typed less than asked on a slow machine, because a late timer skipped characters: 212 and 178 ops a second of 500 in the first two runs. Typing now makes up for late timers, so every machine tests the same load.
+
+What the worst case showed in the core: an op gets larger when more people type at the same time. The log grew by 229 bytes per op with 1 person typing, 324 with 5 and 349 with 10. A separate check with fully concurrent typing gave 1, 10 and 100 parents per op and 177, 407 and 2,712 bytes of JSON. In the worst case rows the size depends on how evenly the test process types: about 1,270 and 1,130 bytes per op in the two runs above. This is recorded in `docs/SYSTEM-DESIGN.md`, section 6.10, row 5, and it belongs with compact ops (B8).
+
+**A client that stops reading makes the relay hold its frames.** The relay hands every frame to the socket and never looks at how much is still waiting for a client. Measured on 2026-12-22 with the real relay in its own process, one client that pastes 2,000 characters at a time, and one raw socket that joined the document and then read nothing:
+
+| Ops sent | Op frames sent | Relay process without the stalled client | Relay process with it |
+| --- | --- | --- | --- |
+| 500,000 | 101 MB | 377 MB | 476 MB |
+| 1,000,000 | 203 MB | 671 MB | 845 MB |
+
+So the relay keeps about one byte for each byte the client has not read, with no limit, and the connection stayed open. The growth without the stalled client, from 96 MB at the start, is the open document itself, which the relay holds in memory (NFR8): about 570 bytes per op. No brief limits the waiting bytes yet. B14 limits sockets and incoming messages. B15 drops a socket that answers no ping, and a busy tab still answers pings. A limit on waiting bytes per socket would fit in B14: the relay closes the socket, and the client connects again and asks for what it lacks. In the load test itself the relay never held more than 142 MB.
+
+What these numbers do not show:
+
+- Relay and clients share one machine and talk over the loopback address. The numbers are a floor for the relay, not a promise over the internet. NFR3 allows 200 ms in total, and a real network takes most of that.
+- No browser. A tab also redraws its editor for every remote change.
+- The disk is a virtual disk in a data center. The relay syncs the log once per message, and a sync can cost more on other disks.
+- Clients only insert single characters, never delete or paste.
+- One document. Many documents on one relay were not measured.
+- The worst case lasts a few seconds. It shows that 100 people who type at one place end with the same text, and what the relay spends meanwhile. It is too short to show anything that builds up slowly.
+- The relay's memory for a slow client was measured only for a client that reads nothing, with one writer.
+- The script as it is now was not run on Cris's machine. His table above is from the version before the last fix. Its first three rows are not touched by that fix.
+- Why his relay is slower per message was not measured. The slow disk sync is a reading of his numbers and of a test here.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):

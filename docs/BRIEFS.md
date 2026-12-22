@@ -433,6 +433,9 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 - **Risk:** a limit too low cuts off a real burst, for example the offline queue sending many batches on reconnect.
   Count frames, and check what `sync.ts` sends after a long offline session before picking the numbers.
 - **Out of scope:** limits on document size or count, per account limits.
+- **Open, found by B27 on 2026-12-22, not decided:** the relay keeps without limit what a client has not read
+  (`docs/BENCHMARKS.md`, "Load", "A client that stops reading"). A limit on waiting bytes per socket would fit in
+  this brief: close the socket over the limit, and the client connects again and asks for what it lacks.
 
 ## B15. Drop sockets that went silent
 

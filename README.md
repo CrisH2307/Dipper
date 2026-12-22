@@ -85,6 +85,7 @@ Other commands:
 | `npm run bench:undo` | Times one undo and one redo of a paste and of a cut. |
 | `npm run bench:editor` | Times the CodeMirror binding on large documents, without a browser. |
 | `npm run bench:relay` | Times the relay and its file store under one large paste, and a join afterwards. |
+| `npm run bench:load` | Load test: 10, 50 and 100 clients in one document on the real relay. Takes about 4 minutes. |
 | `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
 
