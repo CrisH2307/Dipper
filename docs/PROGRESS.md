@@ -445,3 +445,11 @@ Not proven, not done:
 - Chromium only. Firefox and Safari are not tested.
 - The undo list is lost on reload, and there is no undo button. Both are out of scope of the brief.
 
+## `npm run dev` picks a free port (2026-12-22)
+
+Not a brief. On Cris's Mac `npm run dev` stopped because another program had port 5173. The script now checks both ports first, moves to the next free one, tells the pages where the relay is, and prints the address to open.
+
+Checked: `npm test`: 43 files, 598 tests pass, 5 of them new. Run here with both ports taken by other listeners: the relay moved to 8788, the pages to 5174, the page answered and was given relay port 8788. Run with both ports free: 5173 and 8787 as before. The built pages hold no trace of the setting and use 8787.
+
+Not checked: on a Mac. The check connects over the loopback address, which works the same on every system as far as I know, but it was only run on Linux.
+

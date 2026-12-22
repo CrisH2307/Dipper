@@ -62,7 +62,7 @@ npm ci
 npm run dev
 ```
 
-This starts the relay on port 8787 and the pages on port 5173. Open http://localhost:5173/?doc=demo in two tabs and type in both.
+This starts the relay on port 8787 and the pages on port 5173. Open http://localhost:5173/?doc=demo in two tabs and type in both. If another program has one of those ports, the next free one is used, and the first lines printed say which address to open.
 
 | Page | What it shows |
 | --- | --- |

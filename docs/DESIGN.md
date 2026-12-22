@@ -260,6 +260,8 @@ The risk of C is that it is state beside the text. If one change misses the list
 
 **`npm run dev`.** `scripts/dev.mjs` starts the relay and Vite as plain node child processes, prefixes their output, and stops both when either exits (SIGTERM, then SIGKILL after 3 s). No extra dependency for process management.
 
+**A taken port does not stop `npm run dev`.** Port 5173 is the default of every Vite project and 8787 that of other tools, so another program often has one. The script first asks whether anything accepts a connection on each port (`packages/server/src/free-port.ts`), takes the next free one if so, and prints the address to open. It asks by connecting, not by listening: whether a second listener is refused depends on the system, a connection that is accepted does not. A moved relay port reaches the pages as `VITE_RELAY_PORT`, so the bare address still finds the relay. A port named in `PORT` is used as given. `npm run dev:client` alone still fails on a taken port, as before. The browser tests start `npm run dev` and expect port 5173: on a machine where that port is taken they would talk to the other program, as they did before this change.
+
 **The undo keys did nothing until brief B12.** They now undo by ID, see "Undo keys in the editors" below. The first choice is kept here as it was made. A browser test showed that "no undo" was not true: with no history extension, Chromium ran its own undo on the page. Ctrl+Z took back the last character typed in that tab, and CodeMirror turned that into a delete op. The browser's undo list knows nothing about edits from other tabs and differs between browsers, so what a second Ctrl+Z does after remote text arrived is not something this code controls. Options:
 
 | Option | For | Against |
