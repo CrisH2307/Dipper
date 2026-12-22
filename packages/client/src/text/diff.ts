@@ -1,4 +1,4 @@
-import type { Doc, Op } from '@dipper/core'
+import type { Doc, Op, Removed } from '@dipper/core'
 import { codePointCount, splitsPair } from './codepoints.ts'
 
 /** One edit in code points: delete `deleteCount` characters at `pos`, then insert `insert` there. */
@@ -62,4 +62,17 @@ export const applyEdit = (doc: Doc, edit: TextEdit): Op[] => {
   // Joined with `concat`, not `push(...ops)`: a paste is one op per character, and spreading
   // more than about 120,000 arguments overflows the call stack.
   return deleted.concat(doc.insert(edit.pos, edit.insert))
+}
+
+/** Told about every local action: the ops it made and the text it deleted, as an undo list needs them. */
+export type RecordEdit = (ops: Op[], removed: Removed[]) => void
+
+/**
+ * `applyEdit`, and with it what an undo list has to know about the delete.
+ * `deleted` is the text the edit takes out. The caller reads it from the
+ * editor, which still shows it. The place is read here, before the delete.
+ */
+export const applyRecorded = (doc: Doc, edit: TextEdit, deleted: string): { ops: Op[]; removed: Removed[] } => {
+  const removed: Removed[] = edit.deleteCount > 0 ? [{ anchor: doc.anchorAt(edit.pos), text: deleted }] : []
+  return { ops: applyEdit(doc, edit), removed }
 }
