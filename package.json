@@ -19,6 +19,7 @@
     "bench": "node --expose-gc packages/core/bench/replay.ts",
     "bench:order": "node packages/core/bench/out-of-order.ts",
     "bench:undo": "node packages/core/bench/undo.ts",
+    "bench:tombstones": "node --expose-gc packages/core/bench/tombstones.ts",
     "bench:editor": "node packages/client/bench/binding.ts",
     "bench:relay": "node packages/server/bench/bulk.ts",
     "bench:load": "node packages/server/bench/load.ts",
