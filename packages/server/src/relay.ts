@@ -1,5 +1,7 @@
 import { PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
+import { judge, record, sameVersion, versionOf } from './logged.ts'
+import type { Logged } from './logged.ts'
 import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue, snapshotRetryWait } from './snapshot.ts'
 import type { DocRecord, OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
@@ -47,7 +49,7 @@ interface Room {
    * Per agent, one flag per logged op: true for an insert. The length is the
    * agent's next seq, so this is the version vector plus one bit per op.
    */
-  readonly logged: Map<string, boolean[]>
+  readonly logged: Logged
   /** Live connections by agent. At most one per agent. */
   readonly sessions: Map<string, Session>
   /** Newest saved snapshot that fits the log, sent to clients that join with nothing. */
@@ -64,12 +66,6 @@ interface Room {
    */
   snapshotRetryAt: number
 }
-
-type Verdict =
-  | 'new' // next op of its agent, and everything it names is logged
-  | 'duplicate' // already logged
-  | 'gap' // names an op the log does not have yet, or skips a seq
-  | 'invalid' // names an op that can never be what it has to be
 
 /**
  * The relay: checks messages, appends ops to the log, fans them out.
@@ -353,7 +349,7 @@ export class Relay {
   /** Open the log of a document and rebuild the room from it. */
   private load(name: string, algorithm: string): Room {
     const log = this.stores.open(name, algorithm)
-    const logged = new Map<string, boolean[]>()
+    const logged: Logged = new Map()
     let snapshot = log.loadSnapshot()
     // A snapshot file may be left over from another log of the same name. It
     // is used only if it covers exactly the ops the log starts with.
@@ -445,34 +441,3 @@ type Body = DistributiveOmit<ServerMessage, 'v' | 'algorithm'>
 const envelope = (body: Body, algorithm: string): string => encode({ v: PROTOCOL_VERSION, algorithm, ...body } as ServerMessage)
 
 const goneText = (name: string): string => `document ${name} was deleted`
-
-const versionOf = (logged: ReadonlyMap<string, boolean[]>): Version =>
-  Object.fromEntries(Array.from(logged, ([agent, flags]) => [agent, flags.length]))
-
-const sameVersion = (a: Version, b: Version): boolean => {
-  const agents = new Set([...Object.keys(a), ...Object.keys(b)])
-  return [...agents].every((agent) => nextSeq(a, agent) === nextSeq(b, agent))
-}
-
-const record = (logged: Map<string, boolean[]>, op: Op): void => {
-  const flags = logged.get(op.id.agent)
-  if (flags === undefined) logged.set(op.id.agent, [op.kind === 'ins'])
-  else flags.push(op.kind === 'ins')
-}
-
-/** May `op` be appended to a log that holds exactly the ops in `logged`? */
-const judge = (logged: ReadonlyMap<string, boolean[]>, op: Op): Verdict => {
-  const next = logged.get(op.id.agent)?.length ?? 0
-  if (op.id.seq < next) return 'duplicate'
-  if (op.id.seq > next) return 'gap'
-  const has = (id: Id): boolean => id.seq < (logged.get(id.agent)?.length ?? 0)
-  if (!op.parents.every(has)) return 'gap'
-  // Origins and delete targets are characters, so they must name inserts. A
-  // replica throws on anything else, and one such op would break every client.
-  for (const ref of op.kind === 'ins' ? [op.originLeft, op.originRight] : [op.target]) {
-    if (ref === null) continue
-    if (!has(ref)) return 'gap'
-    if (logged.get(ref.agent)?.[ref.seq] !== true) return 'invalid'
-  }
-  return 'new'
-}
