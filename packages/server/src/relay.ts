@@ -71,7 +71,8 @@ type Verdict =
  * built from the log with the code every client runs, saved, and the document
  * is dropped again (see `buildSnapshot`). A document's title is the one thing
  * the relay does decide: it keeps one record per document, and the last
- * rename to reach it wins. No socket code lives here:
+ * rename to reach it wins. A delete marks that record and turns everyone
+ * away from then on. No socket code lives here:
  * the caller hands in frames with `receive` and reports closed sockets with
  * `disconnect`.
  */
@@ -112,7 +113,7 @@ export class Relay {
     if (message.t === 'hello') {
       if (room !== null) this.fail(session, 'bad-message', 'hello sent twice', room.log.algorithm)
       else this.onHello(session, message)
-    } else if (message.t !== 'ops' && message.t !== 'presence' && message.t !== 'meta') {
+    } else if (message.t !== 'ops' && message.t !== 'presence' && message.t !== 'meta' && message.t !== 'delete') {
       this.fail(session, 'bad-message', `a client cannot send ${message.t}`, room?.log.algorithm ?? message.algorithm)
     } else if (room === null) {
       this.fail(session, 'not-ready', 'the first message must be hello', message.algorithm)
@@ -122,6 +123,8 @@ export class Relay {
       this.onOps(session, room, message)
     } else if (message.t === 'meta') {
       this.onMeta(session, room, message)
+    } else if (message.t === 'delete') {
+      this.onDelete(room)
     } else {
       this.onPresence(session, room, message)
     }
@@ -152,6 +155,14 @@ export class Relay {
   private onHello(session: Session, hello: HelloMessage): void {
     const room = this.rooms.get(hello.doc) ?? this.load(hello.doc, hello.algorithm)
     const algorithm = room.log.algorithm
+    // Checked first: a deleted document is gone whatever else the hello got wrong.
+    if (room.record !== null && room.record.deletedAt !== null) {
+      // A deleted document is never kept loaded, so this room was loaded for this hello alone.
+      this.rooms.delete(room.name)
+      room.log.close()
+      this.fail(session, 'gone', goneText(room.name), algorithm)
+      return
+    }
     if (algorithm !== hello.algorithm) {
       this.unloadIfEmpty(room)
       this.fail(session, 'algorithm-mismatch', `document ${room.name} uses ${algorithm}, not ${hello.algorithm}`, algorithm)
@@ -251,6 +262,32 @@ export class Relay {
     }
     const frame = envelope({ t: 'meta', title }, room.log.algorithm)
     for (const each of [...room.sessions.values()]) this.sendFrame(each, frame)
+  }
+
+  /**
+   * Delete the document. The record is marked and saved first. Then everyone
+   * in the document gets the error `gone`, the sender included, and is closed,
+   * and the document is unloaded. Nothing is removed from the store: the log,
+   * the snapshot and the record stay, so clearing `deletedAt` brings the
+   * document back as it was. Throws when the save fails: the document is then
+   * still open, here and in the store, and nobody was told otherwise.
+   */
+  private onDelete(room: Room): void {
+    const now = this.now()
+    const record: DocRecord = { id: room.name, title: room.record?.title ?? null, createdAt: room.record?.createdAt ?? now, updatedAt: now, deletedAt: now }
+    room.log.saveRecord(record)
+    room.record = record
+    // Out of the map before anyone is closed, so nothing that follows can reach this room again.
+    this.rooms.delete(room.name)
+    const frame = envelope({ t: 'error', code: 'gone', message: goneText(room.name) }, room.log.algorithm)
+    for (const each of [...room.sessions.values()]) {
+      this.sendFrame(each, frame)
+      // Detached first: nobody needs to hear that the others left a document that is gone.
+      each.room = null
+      this.end(each)
+    }
+    room.sessions.clear()
+    room.log.close()
   }
 
   /** Presence is passed on and never logged: it describes a connection, not the document. */
@@ -377,6 +414,8 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 type Body = DistributiveOmit<ServerMessage, 'v' | 'algorithm'>
 
 const envelope = (body: Body, algorithm: string): string => encode({ v: PROTOCOL_VERSION, algorithm, ...body } as ServerMessage)
+
+const goneText = (name: string): string => `document ${name} was deleted`
 
 const versionOf = (logged: ReadonlyMap<string, boolean[]>): Version =>
   Object.fromEntries(Array.from(logged, ([agent, flags]) => [agent, flags.length]))

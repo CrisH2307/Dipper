@@ -843,6 +843,8 @@ describe('deleting a document', () => {
     expect(a.take()).toMatchObject([{ t: 'error', code: 'algorithm-mismatch' }])
     expect(a.closed).toBe(true)
     expect(b.closed).toBe(false)
+    // The store lets one reader in at a time, so the last client leaves before the record is read.
+    relay.disconnect(b)
     expect(recordOf(stores)).toBeNull()
   })
 
