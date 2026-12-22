@@ -453,3 +453,11 @@ Checked: `npm test`: 43 files, 598 tests pass, 5 of them new. Run here with both
 
 Not checked: on a Mac. The check connects over the loopback address, which works the same on every system as far as I know, but it was only run on Linux.
 
+## A title for each document, B24 (2026-12-22)
+
+A document has a title apart from its ID. Anyone in the document can rename it in the field above the editor, every tab shows the new title at once, and no link changes. The relay keeps the title in `<data>/<doc>.meta.json` and puts it in the welcome. Protocol version 3.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (44 files, 640 tests pass, 42 of them new), `npm run fuzz` (10,000 seeds for each ordering). The new tests cover: the title rule, a record read back the same after a reopen, a torn temporary file and a failed save leaving the old record, a rename reaching the sender and the others, refused titles saving nothing, a later joiner and a new relay on the same data getting the title, and the same over real sockets with a restart.
+
+Not checked here: the page in a browser. The new browser test (rename in one tab, shown in the other, kept across a reload, no address changed, markup shown as text) runs only on GitHub. No test types a title through a real input method. Chromium only.
+

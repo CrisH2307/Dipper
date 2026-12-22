@@ -483,6 +483,29 @@ Brief B12. `packages/client/src/history.ts` holds everything the two editors sha
 
 **Limits.** One machine and the loopback address, no browser, inserts only, one document. The clients' process is the limit before the relay is, in time and in memory, so this script cannot find the relay's ceiling, and its worst case is short.
 
+## Document titles
+
+Brief B24, design in `docs/SYSTEM-DESIGN.md` section 6.11. A document has a title apart from its ID. The ID is what `?doc=` carries and never changes, so a rename changes no link and moves no file.
+
+**The relay decides, there is no merge rule.** A title changes rarely and needs one answer. So it is not in the CRDT: the relay keeps one record per document and the last rename to reach it wins. The price is that a rename needs a connection. The title field is closed while the page is not live, and a rename is never queued for later.
+
+**One rule for what a title is, in the core.** `cleanTitle` in `protocol.ts`: trimmed, 1 to 200 characters, one line, any language. Characters are counted as code points, so 200 emoji are as long as 200 letters. The same function is used by `decode` (a bad title is `bad-message` before the relay sees it), by the relay before it saves, by the stores when they read or write a record, and by the page before it sends. The relay trims, so every tab shows the title exactly as it is stored. No new error code.
+
+**Everyone is told, the sender too.** A client sends `{t: 'meta', title}`. The relay saves the record first, then sends `meta` to every session in the room, the sender included. The page shows what the relay said, not what was typed, so two tabs cannot disagree for long. `welcome` carries `meta: {title}` (null when the document has none), so a tab that joins or reconnects starts from the stored title. Protocol version 3: an older page cannot read a welcome with `meta` and is refused as with any version change.
+
+**The record is its own file.** `<data>/<doc>.meta.json`: `{format: "dipper-meta", version: 1, id, title, createdAt, updatedAt, deletedAt}`. Written like a snapshot (temp file, sync, rename, then sync the folder), now through one shared helper `replaceFile`. A crash leaves the old record or the new one. `deletedAt` is always null for now. B26 sets it.
+
+- *Why a corrupt record is an error and a corrupt snapshot is not.* A snapshot can be rebuilt from the log. A record cannot. If an unreadable record counted as "no record", a title would silently turn into "Untitled", and after B26 a deleted document would silently come back. So the relay refuses to open that document and names the file. A document that never had a record has no file, which is how every document from before this change opens as "Untitled" with no error.
+- *Why times are numbers.* Milliseconds since 1970 need no parsing and no format rule. `version` is in the file, as in the log and the snapshot, though the brief lists only `format`.
+- *A title starts no log.* The record is apart from the op log, so naming an empty document does not pin its ordering. The store tests cover this for both stores.
+- *If the save fails,* the relay keeps the old title in memory and on disk, tells nobody, and the error goes to the socket layer like any store failure. The store stays usable, because a failed temp file write never touched the record.
+
+**No clock in the relay.** `Relay` takes `now` as an option and `main.ts` hands in `Date.now`. Tests hand in a fixed number. `createdAt` is set once, at the first save. A rename to the title the document already has writes nothing.
+
+**The page.** A text field above the editor (`#title`), set through `value` and `document.title`, never as HTML. The browser test sends markup as a title and checks that it shows as text and runs nothing. Enter sends and moves to the editor, leaving the field sends, Escape puts the stored title back. Enter while an input method is composing is left to the input method. `TitleBox` (`title.ts`) holds these rules with no DOM, so they are tested without a browser. When another tab renames while this person is typing in the field, their text is left alone, and it wins if they send it. The field takes at most 200 UTF-16 units, which is never more than 200 characters, so a title of only emoji stops at 100 in the field. The relay itself takes 200.
+
+**Not built:** renaming while offline, a way to remove a title once set, a title in the link, and the list of documents (B25).
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
