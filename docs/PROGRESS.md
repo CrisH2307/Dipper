@@ -534,3 +534,17 @@ Not checked here: the test on a person's computer. Cris's Mac has not run it yet
 Fixed after the first run on Cris's Mac (2026-12-22): the run failed there, because the browser tests used whatever program answered on port 5173, and on that Mac it is another program. The tests now pick two free ports and start their own relay and pages (`docs/DESIGN.md`, "The browser tests pick their own ports"). Checked here without a browser: with a stand-in program on ports 5173 and 8787 the old setup gave the other program's page, and the new setup started Dipper on 5174 and 8788 and reached both. Not checked here: the rerun on the Mac.
 
 Run on Cris's Mac after the fix (2026-12-22, Apple M5, by Cris): both cases passed. Script for one key 1.6 and 1.7 ms at p95, no key missed its next frame, the other tab had the character within 8.8 and 9.3 ms at p95. The numbers are in `docs/BENCHMARKS.md`, "Typing". That is one run. Which ports that run used is not known here: the lines that show them were not in the output that was pasted.
+
+## What the text of deleted characters costs, B7 (2026-12-22)
+
+First brief of phase 2. Nothing changes for a person using Dipper: this is a measurement, and no shipped code changed. A deleted character must stay in the document as a marker, because a late edit may still point at it. The question was whether Dipper should at least throw away its text (option B in `docs/SYSTEM-DESIGN.md`, section 6.4). `npm run bench:tombstones` answers it on the two editing traces.
+
+Result: it pays little. On the trace with the most deletes (automerge-paper, 42.5 percent of all characters are deleted) the snapshot would get 4.3 percent smaller and the text structure in memory 1.3 MB smaller, which is under 2 percent of what a tab holds for that document. On the other trace it saves next to nothing. Building it would need a new snapshot format. Recommendation in `docs/BENCHMARKS.md`: do not build it now. Cris decides.
+
+Also found: every page load that edits adds 20 bytes to the first message a client sends. The relay refuses messages over 1 MiB, so after about 52,000 such page loads a client that already holds the document can no longer join. Tried by hand against a local relay: 49,000 pass, 53,000 are refused. No fix is planned, and it is written down in `docs/SYSTEM-DESIGN.md`, section 6.10.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`. The script ran three times: it ends with code 0 in about 10 seconds, and every count and byte size is the same each time. The heap numbers moved by about 0.02 MB. The replay of the trace with two agents moved from `bench/replay.ts` into `bench/trace.ts` so both scripts use it. `npm run bench` was not run in full again after that move (it takes 13 minutes). One short run of it on the trace with two agents worked and gave the same 23,720 items in 2,673 runs as before.
+
+A mistake caught on the way: the first two versions of the heap measurement reported that the store shrank to nothing. Both measured a store that was being freed at that moment. The numbers above come from a version that builds a fresh store for every sample, and they match a separate check by hand (4.94 MB to 3.72 MB on a store kept by the document).
+
+Not checked here: any machine but this one. The size of a snapshot from the product, where agent IDs are longer than in the traces.

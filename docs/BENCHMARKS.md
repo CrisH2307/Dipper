@@ -420,6 +420,74 @@ What the numbers say, and what they do not:
 - One machine and one relay with two tabs. A real network adds its own time to the last column, and so do more people in the document (`Load`, above).
 - The test fails only on loose limits: input to the next frame under 50 ms at p95, and to the other tab under 500 ms at p95. It is there to print numbers and to catch a page that got many times slower.
 
+## What the text of deleted characters costs
+
+Added with brief B7 (2026-12-22). Run with `npm run bench:tombstones`, which takes about 10 seconds. The question is option B of `docs/SYSTEM-DESIGN.md`, section 6.4: a deleted character must keep its ID and its place, because a late edit may still point at it. Must it also keep its text? The script replays a trace and reports how much of the document is deleted, and how large a snapshot and the store are with that text and without it.
+
+- **Snapshot** is `JSON.stringify(doc.snapshot())`, in bytes, plain and after gzip. "Without" takes the deleted characters out of the `text` of each run and leaves the counts in `deleted` as they are.
+- **Store built by the edits** is the heap that a bare tree store keeps alive after it got the same inserts and deletes, in the same order, as the document that replayed the trace. **Store loaded from the snapshot** is the same for a store that got every item from left to right, as a tab that joins gets them. "Without" sets the text of every deleted run to an empty string before the heap is read. The run objects, the IDs and the origins stay. A store built for option B could be laid out differently, so this is what the present store would give back.
+- Counts and bytes are the same on every run (checked on three runs). Heap is a median of five and moves by about 0.02 MB.
+- The traces name their agents `ann`, `agent0` and `agent1`. A page uses an ID of 12 hex digits, and an agent's name stands in each run up to three times, so a snapshot from the product is larger than these and the share that option B saves is smaller.
+
+Machine: `Intel(R) Xeon(R) Processor @ 2.30GHz`, 4 cores, a virtual machine, Linux 6.18.44, Node v22.24.0.
+
+| | automerge-paper | friendsforever |
+| --- | --- | --- |
+| Items | 182,315 | 23,720 |
+| Deleted items | 77,463 (42.5%) | 2,358 (9.9%) |
+| Runs in the store | 13,684 | 2,673 |
+| Runs in the store that are deleted | 7,045 (51.5%) | 647 (24.2%) |
+| Runs in the snapshot | 10,824 | 2,530 |
+| Runs in the snapshot that are all deleted | 5,256 (48.6%) | 583 (23.0%) |
+| Runs in the snapshot that are partly deleted | 1,302 (12.0%) | 62 (2.5%) |
+| Snapshot JSON, with the deleted text | 1,858,042 bytes | 419,604 bytes |
+| Snapshot JSON, without it | 1,777,881 bytes (4.3% smaller) | 417,232 bytes (0.6% smaller) |
+| Snapshot gzip, with the deleted text | 248,272 bytes | 51,180 bytes |
+| Snapshot gzip, without it | 212,912 bytes (14.2% smaller) | 49,500 bytes (3.3% smaller) |
+| Store built by the edits, with the deleted text | 5.63 MB | 0.84 MB |
+| Store built by the edits, without it | 4.32 MB (23% smaller) | 0.82 MB (2% smaller) |
+| Store loaded from the snapshot, with the deleted text | 6.55 MB | 1.00 MB |
+| Store loaded from the snapshot, without it | 5.22 MB (20% smaller) | 0.98 MB (2% smaller) |
+| Agents in the version vector | 1 | 2 |
+| Bytes of a `hello` that carries it | 115 | 132 |
+
+The snapshot of automerge-paper is 1,922,978 bytes in "Snapshots" above and 1,858,042 here. The difference is 64,936 bytes, which is 6.0 for each run. The script behind the older number is not in the repository, so the cause was not checked. A longer agent name there would give exactly such a difference.
+
+**Reading it.**
+
+- Nearly half of automerge-paper is deleted, and the deleted text is still only 4.3 percent of the snapshot. The snapshot has about 172 bytes for each run and only about 17 of them are text. The rest is IDs, numbers and field names, which stay. A deleted character is about one byte.
+- In the store, the 77,463 deleted characters weigh 1.3 MB, about 18 bytes each, though a character itself is one byte there. So most of the 1.3 MB is not the characters. `docs/DESIGN.md` (M4, "Not done") has the likely reason: the JavaScript engine keeps extra data for strings built by appends and cuts, 2.1 MB in this store, and in a trial a fresh copy of each run's text brought the store from 5.6 to 3.5 MB with all text kept, and made remote apply 10 to 25 percent slower. That trial was not run again here.
+- A tab that replayed automerge-paper holds 79.3 MB, nearly all of it the op log (`Reading the numbers`, above). Against that, 1.3 MB is under 2 percent.
+- friendsforever has few deletes, and there option B saves next to nothing.
+
+**Where a deleted character's text is read today.** Found by searching `packages/*/src` for `.content`:
+
+| Place | What it does with the text of a deleted item |
+| --- | --- |
+| `packages/core/src/snapshot.ts`, `encodeRuns` | Writes it into `text` of the run. This is how it gets into a snapshot |
+| `packages/core/src/snapshot.ts`, `decodeRuns` and `isRun` | Make one item for each code point of `text`, and require `deleted` to add up to that count. Without the text they could not tell how many items a run has, so option B needs a new snapshot format |
+| `packages/core/src/doc.ts`, `loadChecked` | Hands each decoded item, deleted or not, to the store with its text |
+| `packages/core/src/store/tree.ts`, `get`, `byId`, `items` | Return the text with every item, deleted or not |
+| `packages/core/src/store/tree.ts`, `cut`, `join`, `offsetOf` | Cut and join the text of deleted runs like any other, and use its length to find an item inside a run |
+| `packages/core/src/store/linear.ts` | Keeps each item object whole |
+| `packages/core/fuzz/checked-store.ts` (tests only) | Compares the text of every item of the two stores, deleted ones too |
+
+Not a read of a deleted item: `Doc.text` and the change events skip deleted items. `packages/core/src/undo.ts` takes its text from the ops and from the caller, not from the store. The op log (`Doc.allOps`, the relay's log) keeps every insert with its character whatever the store does.
+
+**The version vector.** One entry for each agent that ever edited, and a page load is a new agent. With IDs of 12 hex digits an entry is 20 bytes of a `hello`:
+
+| Agents | Bytes of the `hello` |
+| --- | --- |
+| 1 | 122 |
+| 100 | 2,102 |
+| 1,000 | 20,102 |
+| 10,000 | 200,102 |
+| 50,000 | 1,000,102 |
+
+The relay reads frames of at most 1 MiB (`MAX_PAYLOAD`). Tried by hand against a local relay: a `hello` with 49,000 agents (980,094 bytes) got its `welcome`, and one with 53,000 agents (1,060,094 bytes) was closed with WebSocket code 1009, message too big. So a document that about 52,000 page loads have edited can no longer be joined by a client that holds its version, which every reconnect does. That is far away for the MVP, and it is a hard stop when it comes. No fix is planned (`docs/SYSTEM-DESIGN.md`, section 6.10, row 6).
+
+**Recommendation: do not build option B now.** It would save 4 percent of a snapshot and under 2 percent of a tab's memory on the trace with the most deletes, and it costs a new snapshot format, changes in both stores and in the test oracle. The memory is in the op log, which B8 (compact ops) goes after. Cris decides.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):

@@ -12,8 +12,7 @@ import { LinearStore } from '../src/store/linear.ts'
 import { TreeStore } from '../src/store/tree.ts'
 import type { ItemStore } from '../src/store/types.ts'
 import type { Id, Item, Op } from '../src/types.ts'
-import { applyPatches, loadConcurrentTrace, loadSequentialTrace, replayLocal } from './trace.ts'
-import type { ConcurrentTrace } from './trace.ts'
+import { loadConcurrentTrace, loadSequentialTrace, replayConcurrent, replayLocal } from './trace.ts'
 
 const { values } = parseArgs({
   options: {
@@ -47,50 +46,6 @@ interface Workload {
   readonly endContent: string
   /** Replay the trace as local edits. Returns a document that holds every op. */
   readonly replay: (store: () => ItemStore) => Doc
-}
-
-/**
- * Replay a concurrent trace with one document per agent. Before an agent's
- * transaction, its document receives exactly the other agents' transactions
- * that the transaction's parents have seen. That is sound when every agent's
- * own transactions are in order and its view of the others only grows, which
- * is checked here for every transaction.
- */
-const replayConcurrent = (trace: ConcurrentTrace, store: () => ItemStore): Doc => {
-  const agents = Array.from({ length: trace.numAgents }, (_, a) => a)
-  const docs = agents.map((a) => new Doc(`agent${a}`, { store }))
-  // made[a][k]: ops of the k-th transaction of agent a. seen[a][b]: how many
-  // transactions of b the document of a holds.
-  const made: Op[][][] = agents.map(() => [])
-  const seen = agents.map(() => agents.map(() => 0))
-  const sync = (a: number, upTo: readonly number[], why: string): void => {
-    for (const b of agents) {
-      if (b === a) {
-        if (upTo[b] !== made[a]!.length) throw new Error(`${why}: agent ${a} did not see all of its own edits`)
-        continue
-      }
-      if (upTo[b]! < seen[a]![b]!) throw new Error(`${why}: agent ${a} would have to forget edits of agent ${b}`)
-      for (let k = seen[a]![b]!; k < upTo[b]!; k++) docs[a]!.applyAll(made[b]![k]!)
-      seen[a]![b] = upTo[b]!
-    }
-  }
-  // versions[i][b]: how many transactions of b are in the history of transaction i, itself included.
-  const versions: number[][] = []
-  trace.txns.forEach((txn, i) => {
-    const version = agents.map((b) => Math.max(0, ...txn.parents.map((p) => versions[p]![b]!)))
-    const a = txn.agent
-    sync(a, version, `transaction ${i}`)
-    const doc = docs[a]!
-    const before = doc.allOps().length
-    applyPatches(doc, txn.patches)
-    made[a]!.push(doc.allOps().slice(before))
-    version[a] = made[a]!.length
-    versions.push(version)
-  })
-  const all = agents.map((b) => made[b]!.length)
-  for (const a of agents) sync(a, all, 'final merge')
-  for (const doc of docs) if (doc.text() !== trace.endContent) throw new Error(`${doc.agent} does not end with the trace's endContent`)
-  return docs[0]!
 }
 
 const count = (n: number): string => n.toLocaleString('en-US')
