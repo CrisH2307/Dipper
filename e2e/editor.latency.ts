@@ -30,7 +30,7 @@ interface Seen {
   keys: number[]
   /** From each input event to the next animation frame of the typing tab. */
   frames: number[]
-  /** From each input event until the typing tab had finished the script work the key caused. */
+  /** From each input event until the typing tab had run its handlers for it, the editor's included. Layout and paint come later. */
   work: number[]
   /** When each typed character was in the editor of the other tab. */
   arrivals: number[]
@@ -43,25 +43,20 @@ const watchKeys = (): void => {
   const now = (): number => performance.timeOrigin + performance.now()
   const seen: Seen = { keys: [], frames: [], work: [], arrivals: [] }
   ;(window as Watched).dipperLatency = seen
-  // A message to itself is delivered after the task of the key and all it queued have run, and before any timer.
-  const channel = new MessageChannel()
-  const started: number[] = []
-  channel.port1.onmessage = () => {
-    const at = started.shift()
-    if (at !== undefined) seen.work.push(now() - at)
-  }
-  // Capture on the window: this runs before the editor's own handlers, so their work is inside the time.
+  let started = 0
+  // Capture on the window: this runs before the editor's own handlers, so their work is inside the times.
   window.addEventListener(
     'input',
     () => {
       const at = now()
+      started = at
       seen.keys.push(at)
       requestAnimationFrame(() => seen.frames.push(now() - at))
-      started.push(at)
-      channel.port2.postMessage(0)
     },
     true,
   )
+  // The same event on its way back up: by now the editor has read the key, changed the document and sent the op.
+  window.addEventListener('input', () => seen.work.push(now() - started))
 }
 
 /** Runs in the other tab: notes the time whenever one more `mark` is in the editor. Told by the DOM, not asked in a loop. */
@@ -140,7 +135,7 @@ const measure = async (browser: Browser, docName: string, title: string): Promis
         '',
         `Latency, ${title}: ${KEYS} keys, ${KEY_GAP_MS} ms apart`,
         row('input to the next frame, same tab', measured.frame),
-        row('script work for one key, same tab', measured.work),
+        row('script that runs for one key, same tab', measured.work),
         row('input in one tab to the text in the other', measured.otherTab),
         `  ${browser.browserType().name()} ${browser.version()}, ${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, ${platform()} ${release()}`,
         '',
