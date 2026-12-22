@@ -213,11 +213,11 @@ describe('a relay that opens a document from its snapshot', () => {
     expect(room.welcome).toEqual(honest.welcome)
   })
 
-  it('falls back to the whole log when the snapshot covers a different number of ops than it says', () => {
-    const { ops } = history(5)
-    const stores = storesWith(ops, 60, snapshotOf(ops.slice(0, 40)))
-    const room = openRoom(stores, true)
+  it('falls back to the whole log when the snapshot covers fewer ops than it says', () => {
+    const log = history(5).ops.slice(0, 60)
+    // No op follows the snapshot, so only the count of ops can show that it is short.
+    const room = openRoom(storesWith(log, 60, snapshotOf(log.slice(0, 40))), true)
     expect(room.opening).toContain(0)
-    expect(room.welcome).toEqual(openRoom(storesWith(ops, null), false).welcome)
+    expect(room.welcome).toEqual(openRoom(storesWith(log, null), false).welcome)
   })
 })
