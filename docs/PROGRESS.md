@@ -477,3 +477,11 @@ Checked: `npm test`: 45 files, 647 tests pass, 2 of them new. A product build ma
 
 Not checked: the built page in a browser. The browser tests on GitHub run against `npm run dev`.
 
+## A start page with the documents on this device, B25 (2026-12-22)
+
+Opening Dipper with no `?doc=` now shows the documents opened in this browser, newest first, each with its title, its ID and when it was last opened, plus a New document button. A row can be taken off the list, which deletes nothing. The list is kept in the browser, so the page works with the relay stopped. A missing `?doc=` no longer opens `demo`.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (46 files, 663 tests pass, 16 of them new). The new tests cover: three opens give three rows newest first, a second open moves a row to the top and makes no second row, a rename updates the row, 1,000 new IDs are all different and are valid document names, and a stored row can only link to this site.
+
+Not checked here: anything in a browser. The storage code (IndexedDB) and the start page itself are covered only by the new browser test, which runs on GitHub in Chromium. The start page with the relay stopped was not tried by hand.
+
