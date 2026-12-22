@@ -1033,6 +1033,25 @@ describe('start over in the welcome', () => {
     expect(doc.text()).toBe(author.text())
   })
 
+  it('cannot fill a lost log in again after starting over: it waits for a client that can', () => {
+    const { doc, client, socket, fire, statuses, author, snapshot, tail } = away()
+    doc.insert(5, '!')
+    fire()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot, startOver: true })
+    expect(client.status).toBe('live')
+    const text = doc.text()
+    // The relay loses everything. This document now holds "hello" only inside the snapshot it started over from.
+    socket().drop()
+    fire()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(client.status).toBe('connecting')
+    expect(statuses.at(-1)?.[1]).toMatch(/lacks ops/)
+    expect(doc.text()).toBe(text)
+  })
+
   it('waits and tries again when it cannot start over without losing text, and changes nothing', () => {
     const { doc, client, socket, fire, statuses, due, startedOver } = harness()
     const author = new Doc('bob')
