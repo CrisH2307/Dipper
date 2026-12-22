@@ -403,12 +403,20 @@ Machine: a GitHub Actions runner (`ubuntu-24.04`, `AMD EPYC 9V45 96-Core Process
 | 100,000 characters, from a snapshot | 1 | 1.8 / 15.8 / 17.8 | 0.8 / 1.2 / 4.6 | 2.3 / 6.6 / 19.9 |
 | 100,000 characters, from a snapshot | 2 | 1.9 / 15.6 / 17.4 | 0.9 / 1.3 / 4.5 | 2.8 / 20.9 / 160.5 |
 
+Machine: Cris's Mac (`Apple M5`, 10 cores, macOS with Darwin 27.2.0), Chromium 160.0.8195.19 without a window. One run by Cris on 2026-12-22, 200 keys in each case. All times in ms.
+
+| Case | Input to the next frame, p50 / p95 / max | Script for one key, p50 / p95 / max | To the other tab, p50 / p95 / max |
+| --- | --- | --- | --- |
+| Empty document | 2.6 / 14.9 / 17.2 | 1.1 / 1.6 / 3.1 | 6.8 / 8.8 / 11.1 |
+| 100,000 characters, from a snapshot | 2.7 / 14.9 / 16.2 | 1.2 / 1.7 / 2.5 | 7.0 / 9.3 / 15.5 |
+
 What the numbers say, and what they do not:
 
-- No key missed its next frame in any of the four cases: the largest input to frame time was 17.8 ms, and a missed frame would be 33 ms or more.
-- The script for one key took about 1 ms, and the large document did not make it slower in these runs.
-- The other tab had the character within 21 ms at p95. The p95 moved between 3.7 and 20.9 ms from run to run and one key took 160 ms, on a shared machine. So the p50 is steady and the p95 and max are noise as much as Dipper.
-- These are not numbers from a person's computer. The same command on Cris's Mac is still to be run and added here.
+- No key missed its next frame in any case on either machine: the largest input to frame time was 17.8 ms on GitHub and 17.2 ms on the Mac, and a missed frame would be 33 ms or more.
+- The script for one key took 1 to 2 ms at p95 on both machines, and the large document did not make it slower in these runs.
+- On the Mac the other tab had the character within 9.3 ms at p95 and 15.5 ms at most. That is one run, so how much it moves from run to run on the Mac is not known.
+- On GitHub the other tab had it within 21 ms at p95. The p95 moved between 3.7 and 20.9 ms from run to run and one key took 160 ms, on a shared machine. So there the p50 is steady and the p95 and max are noise as much as Dipper.
+- The p50 to the other tab was 7 ms on the Mac and 2.5 ms on GitHub. Why the Mac's is higher was not looked into.
 - One machine and one relay with two tabs. A real network adds its own time to the last column, and so do more people in the document (`Load`, above).
 - The test fails only on loose limits: input to the next frame under 50 ms at p95, and to the other tab under 500 ms at p95. It is there to print numbers and to catch a page that got many times slower.
 
