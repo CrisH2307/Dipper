@@ -111,10 +111,19 @@ export class Doc {
 
   /** Ops applied here that a replica at `version` has not seen, in causal order. */
   opsSince(version: Version): Op[] {
-    for (const [agent, seq] of Object.entries(this.base)) {
-      if (nextSeq(version, agent) < seq) throw new Error(`ops of ${agent} below ${seq} are not kept: this document was loaded from a snapshot`)
-    }
+    const lost = this.notKeptFor(version)
+    if (lost !== null) throw new Error(`ops of ${lost.agent} below ${lost.seq} are not kept: this document was loaded from a snapshot`)
     return this.log.filter((op) => op.id.seq >= nextSeq(version, op.id.agent))
+  }
+
+  /**
+   * Null when this document holds, one by one, every op that a replica at
+   * `version` lacks. Otherwise an agent whose ops below `seq` it holds only
+   * inside the snapshot it was loaded from, and that replica lacks some.
+   */
+  private notKeptFor(version: Version): Id | null {
+    for (const [agent, seq] of Object.entries(this.base)) if (nextSeq(version, agent) < seq) return { agent, seq }
+    return null
   }
 
   /** The document as it stands, without the ops that led here. See `Snapshot`. */
@@ -184,15 +193,18 @@ export class Doc {
    * character. `opsSince` of the relay's version gives what the relay lacks.
    * Listeners stay, and hear one `load` change if the visible text changed.
    *
-   * Throws, and changes nothing, when this document was itself loaded from a
-   * snapshot and holds ops below it that `snapshot` and `ops` lack: those
-   * cannot be taken out of it one by one.
+   * Returns false, and changes nothing, when this document was itself loaded
+   * from a snapshot and holds ops below it that `snapshot` and `ops` lack:
+   * those cannot be taken out of it one by one, and starting over without
+   * them would lose them. Throws, and changes nothing, for a snapshot or ops
+   * that cannot be applied.
    */
-  startOver(snapshot: Snapshot, ops: Iterable<Op>): void {
+  startOver(snapshot: Snapshot, ops: Iterable<Op>): boolean {
     if (this.depth > 0) throw new Error('a document cannot start over while it is changing')
     const fresh = new Doc(this.agent, this.options)
     fresh.loadSnapshot(snapshot)
     fresh.applyAll(ops)
+    if (this.notKeptFor(fresh.version()) !== null) return false
     // Every op here that the relay lacks. Its causes are in the relay's ops or in this list, so all of it applies.
     fresh.applyAll(this.opsSince(fresh.version()))
     // Ops that waited here wait on, unless the relay brought what they need or holds them itself.
@@ -207,7 +219,7 @@ export class Doc {
     this.maxLamport = fresh.maxLamport
     this.base = fresh.base
     const text = this.text()
-    if (text === before) return
+    if (text === before) return true
     this.depth++
     try {
       this.unsettled = true
@@ -215,6 +227,7 @@ export class Doc {
     } finally {
       this.settle()
     }
+    return true
   }
 
   /** Every applied op, in the order applied here (a causal order). */

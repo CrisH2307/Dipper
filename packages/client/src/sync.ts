@@ -347,9 +347,7 @@ export class SyncClient {
     switch (message.t) {
       case 'welcome': {
         if (message.startOver === true && message.snapshot !== undefined) {
-          try {
-            this.doc.startOver(message.snapshot, message.ops)
-          } catch {
+          if (!this.doc.startOver(message.snapshot, message.ops)) {
             // This document began as a snapshot and holds ops below it that the relay has lost. It cannot
             // carry them over, and starting over without them would lose text. Wait, as below.
             this.onClose(LOST_LOG)

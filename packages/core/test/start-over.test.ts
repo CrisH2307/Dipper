@@ -36,7 +36,7 @@ describe('Doc.startOver', () => {
     const { relay, ann, snapshot, after } = apart()
     const mine = ann.opsSince(relay.version())
     expect(mine).toHaveLength(8)
-    ann.startOver(snapshot, after)
+    expect(ann.startOver(snapshot, after)).toBe(true)
 
     const all = new Doc('all')
     all.mergeFrom(relay)
@@ -138,14 +138,14 @@ describe('Doc.startOver', () => {
     expect(ann.text()).toContain('!')
   })
 
-  it('throws and changes nothing when this document began as a snapshot the relay no longer covers', () => {
+  it('says no and changes nothing when this document began as a snapshot the relay no longer covers', () => {
     const { relay, snapshot } = apart()
     const ann = new Doc('ann')
     ann.loadSnapshot(wire(relay))
     ann.insert(0, 'mine ')
     const before = { text: ann.text(), version: ann.version(), ids: ann.itemIds(), ops: [...ann.allOps()] }
     // A relay that lost the end of its log: it is back at the older snapshot.
-    expect(() => ann.startOver(snapshot, [])).toThrow(/loaded from a snapshot/)
+    expect(ann.startOver(snapshot, [])).toBe(false)
     expect({ text: ann.text(), version: ann.version(), ids: ann.itemIds(), ops: [...ann.allOps()] }).toEqual(before)
     // It still works as before.
     ann.insert(0, 'still ')
@@ -242,7 +242,7 @@ describe.each([
       all.applyAll(mine)
       const applied = count(doc)
 
-      doc.startOver(snapshot, after)
+      expect(doc.startOver(snapshot, after), `seed ${seed}`).toBe(true)
       expect(doc.text(), `seed ${seed}`).toBe(all.text())
       expect(doc.itemIds(), `seed ${seed}`).toEqual(all.itemIds())
       expect(doc.version(), `seed ${seed}`).toEqual(all.version())
