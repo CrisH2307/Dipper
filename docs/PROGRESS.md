@@ -425,3 +425,23 @@ Not proven, not done:
 - The relay's limit for slow clients is not built. That is a change to the relay and not part of this brief.
 - One machine, loopback, no browser, inserts only, one document, a data center disk. Nothing here is a number for the internet or for Cris's Mac.
 - The relay's ceiling was not found. At 100 people and 10 typing it had most of a core left.
+
+## Undo and redo keys in both editors (2026-12-22)
+
+Brief B12. Ctrl+Z (Cmd+Z on a Mac) takes back your own last action, Ctrl+Shift+Z or Ctrl+Y puts it back, in the CodeMirror editor and in the textarea. What another tab typed is never taken back. This completes FR11.
+
+What was built:
+
+- `packages/client/src/history.ts`: decides what one undo step is, and reads the keys. Fast typing is one step, a pause of 500 ms or a caret move starts a new one, and text typed through an input method is one step.
+- Both bindings report each local edit with the text it deleted. Both editors run undo and redo on the keys and on the browser's menu undo, and put the caret where the change was.
+- The browser test "the undo and redo keys change nothing" is replaced by three tests.
+
+Checked: `npm run build` and `npm run typecheck` pass. `npm test`: 42 files, 593 tests pass, 26 of them new. `npm run fuzz` passes 10,000 seeds for both orderings.
+
+Not proven, not done:
+
+- The three browser tests were not run here: this machine has no browser. CI runs them.
+- No test drives a real input method (Vietnamese, Japanese, Chinese). The logic for it is tested by feeding the steps a composition makes.
+- Chromium only. Firefox and Safari are not tested.
+- The undo list is lost on reload, and there is no undo button. Both are out of scope of the brief.
+
