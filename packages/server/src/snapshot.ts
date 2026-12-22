@@ -69,6 +69,9 @@ const INTEGRATES: readonly Integrate[] = [rgaIntegrate, fugueMaxIntegrate]
  * does not know. The relay can still pass such ops along, but it cannot
  * build their document.
  *
+ * A log that was cut begins at its base, so "from the start" then means from
+ * the base.
+ *
  * The document is built here with the same code a client runs, and dropped
  * again: between snapshots the relay holds no document.
  */
@@ -95,7 +98,7 @@ export const buildSnapshot = (log: OpLogStore, previous: SavedSnapshot | null): 
     }
   }
   // The log is the truth: a snapshot that does not fit it is rebuilt from the start.
-  doc ??= replay(null)
+  doc ??= replay(log.base > 0 ? log.loadBase() : null)
   if (doc === null) throw new Error(`log of ${log.docName} is not in causal order`)
   return { seq: size, snapshot: doc.snapshot() }
 }

@@ -52,13 +52,14 @@ export interface RelayOptions {
    */
   readonly flagsFromSnapshot?: boolean
   /**
-   * Where the log of a document begins: the ops below this version are no
-   * longer in it one by one, only inside a snapshot. A client that is behind
-   * it for any agent is told to start over. Null: the log holds every op.
-   * Nothing cuts a log yet, so by default no document has a base and only
-   * tests hand one in. See docs/DESIGN.md, "Start over".
+   * Cut the log each time a snapshot is saved: the snapshot before it becomes
+   * the base, and the ops below it move from the log to the archive. On by
+   * default. Off, the log keeps every op, as it did before logs were cut. A
+   * log that was cut once stays cut either way. See docs/DESIGN.md, "The cut".
    */
-  readonly baseOf?: (docName: string) => Version | null
+  readonly cutLog?: boolean
+  /** Told when a cut did not get all the way. Nothing is lost by it, and the next snapshot tries again. */
+  readonly onCutError?: (docName: string, error: unknown) => void
 }
 
 /** What the relay holds for one open document. All of it can be rebuilt from the log. */
@@ -72,8 +73,18 @@ interface Room {
   readonly logged: Logged
   /** Live connections by agent. At most one per agent. */
   readonly sessions: Map<string, Session>
-  /** Newest saved snapshot that fits the log, sent to clients that join with nothing. */
+  /**
+   * Newest saved snapshot that fits the log, sent to clients that join with
+   * nothing. Never null for a log that was cut: without a newer one it is
+   * the base itself.
+   */
   snapshot: SavedSnapshot | null
+  /**
+   * Where the log begins: the version of its base. The ops below it are no
+   * longer in the log one by one, so a client that is behind it for any
+   * agent is told to start over. Null for a log that was never cut.
+   */
+  base: Version | null
   /** The size of `snapshot`, or null when there is none. Kept only when the relay decides by bytes. */
   snapshotBytes: number | null
   /** The record as the store holds it, or null for a document that has none yet. */
@@ -112,7 +123,8 @@ export class Relay {
   private readonly onSnapshotError: (docName: string, error: unknown) => void
   private readonly now: () => number
   private readonly flagsFromSnapshot: boolean
-  private readonly baseOf: (docName: string) => Version | null
+  private readonly cutLog: boolean
+  private readonly onCutError: (docName: string, error: unknown) => void
 
   constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
@@ -123,7 +135,8 @@ export class Relay {
     this.onSnapshotError = options.onSnapshotError ?? (() => {})
     this.now = options.now ?? (() => 0)
     this.flagsFromSnapshot = options.flagsFromSnapshot ?? false
-    this.baseOf = options.baseOf ?? (() => null)
+    this.cutLog = options.cutLog ?? true
+    this.onCutError = options.onCutError ?? (() => {})
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
@@ -227,13 +240,14 @@ export class Relay {
     // still has them all.
     const empty = Object.keys(hello.version).length === 0
     // Behind the point where the log begins: the ops this client lacks cannot all be sent, so it starts over.
-    const base = empty ? null : this.baseOf(room.name)
-    const behind = base !== null && isBehind(hello.version, base)
+    // A snapshot taken below can only move that point forward, so a client that is behind stays behind.
+    const behind = !empty && room.base !== null && isBehind(hello.version, room.base)
     // During a long run the snapshot may be far behind. Catch it up first, so a
     // welcome never carries `snapshotEvery` loose ops or more.
     if ((empty || behind) && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
-    const saved = empty ? room.snapshot : behind ? this.snapshotPast(room, base) : null
-    const after = room.log.readFrom(saved?.seq ?? 0).map((entry) => entry.op)
+    // The snapshot of a log that was cut holds every op below the base, so it serves a client that is behind too.
+    const saved = empty || behind ? room.snapshot : null
+    const after = room.log.readFrom(saved?.seq ?? room.log.base).map((entry) => entry.op)
     // With a snapshot the client builds on it, so it needs every op after it, also those it already holds.
     const ops = saved !== null ? after : after.filter((op) => op.id.seq >= nextSeq(hello.version, op.id.agent))
     const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops, meta: { title: room.record?.title ?? null } }
@@ -374,23 +388,12 @@ export class Relay {
     return saved === null || this.snapshotTailFactor === null ? null : snapshotBytes(saved)
   }
 
-  /**
-   * The snapshot for a client that is behind `base`: one that holds every op
-   * below the base. Taken now when the newest one does not. Null when there
-   * is none and none could be taken. The whole log is still there today, so
-   * the caller then sends ops as for any other client.
-   */
-  private snapshotPast(room: Room, base: Version): SavedSnapshot | null {
-    const covers = (saved: SavedSnapshot | null): saved is SavedSnapshot => saved !== null && !isBehind(saved.snapshot.version, base)
-    if (!covers(room.snapshot)) this.takeSnapshot(room)
-    return covers(room.snapshot) ? room.snapshot : null
-  }
-
   private takeSnapshot(room: Room): void {
     if (room.log.size < room.snapshotRetryAt) return
+    const older = room.snapshot
     try {
-      const saved = buildSnapshot(room.log, room.snapshot)
-      if (saved === null || saved === room.snapshot) return
+      const saved = buildSnapshot(room.log, older)
+      if (saved === null || saved === older) return
       room.log.saveSnapshot(saved)
       room.snapshot = saved
       room.snapshotBytes = this.weigh(saved)
@@ -400,7 +403,29 @@ export class Relay {
       room.snapshotFailures += 1
       room.snapshotRetryAt = room.log.size + snapshotRetryWait(room.snapshotFailures, this.snapshotEvery)
       this.onSnapshotError(room.name, e)
+      return
     }
+    if (older !== null) this.cut(room, older)
+  }
+
+  /**
+   * Cut the log below `older`, the snapshot before the newest one. Two
+   * snapshots are kept on purpose: the newest is a cache that may be lost,
+   * and the log from the older one on can build it again.
+   *
+   * `older` was checked against the log when the document was loaded, or was
+   * built from the log by this relay. A failure costs disk space, nothing
+   * else: the next snapshot tries again.
+   */
+  private cut(room: Room, older: SavedSnapshot): void {
+    if (!this.cutLog || older.seq <= room.log.base) return
+    try {
+      room.log.cutBelow(older)
+    } catch (e) {
+      this.onCutError(room.name, e)
+    }
+    // The store says where the log begins now, also after a cut that did not get all the way.
+    if (room.log.base === older.seq) room.base = older.snapshot.version
   }
 
   /** Open the log of a document and rebuild the room from it. */
@@ -408,12 +433,12 @@ export class Relay {
     const log = this.stores.open(name, algorithm)
     let rebuilt: Rebuilt
     try {
-      rebuilt = (this.flagsFromSnapshot ? fromSnapshot(log) : null) ?? fromWholeLog(log)
+      rebuilt = (this.flagsFromSnapshot ? fromSnapshot(log) : null) ?? (log.base > 0 ? fromBase(log) : fromWholeLog(log))
     } catch (e) {
       log.close()
       throw e
     }
-    const { logged, snapshot } = rebuilt
+    const { logged, snapshot, base } = rebuilt
     let kept: DocRecord | null
     try {
       kept = log.loadRecord()
@@ -421,7 +446,7 @@ export class Relay {
       log.close()
       throw e
     }
-    const room: Room = { name, log, logged, sessions: new Map(), snapshot, snapshotBytes: this.weigh(snapshot), record: kept, snapshotFailures: 0, snapshotRetryAt: 0 }
+    const room: Room = { name, log, logged, sessions: new Map(), snapshot, base, snapshotBytes: this.weigh(snapshot), record: kept, snapshotFailures: 0, snapshotRetryAt: 0 }
     this.rooms.set(name, room)
     return room
   }
@@ -494,22 +519,44 @@ const goneText = (name: string): string => `document ${name} was deleted`
 /** True when `version` lacks an op that is below `base`, for any agent. */
 const isBehind = (version: Version, base: Version): boolean => Object.entries(base).some(([agent, seq]) => nextSeq(version, agent) < seq)
 
-/** What `load` rebuilds from a log: the flags, and the saved snapshot if it fits the log. */
+/** What `load` rebuilds from a log: the flags, the saved snapshot if it fits the log, and the version of the base if the log was cut. */
 interface Rebuilt {
   readonly logged: Logged
   readonly snapshot: SavedSnapshot | null
+  readonly base: Version | null
 }
 
-/** Read every op of the log. Throws when the log is not in causal order. */
-const fromWholeLog = (log: OpLogStore): Rebuilt => {
-  const logged: Logged = new Map()
+/** Read every op of a log that was never cut. Throws when the log is not in causal order. */
+const fromWholeLog = (log: OpLogStore): Rebuilt => ({ ...replayOnto(log, new Map(), 0), base: null })
+
+/**
+ * Read the base of a log that was cut, and every op still in the log. Throws
+ * when the base is not of this log as far as can be seen without the ops it
+ * covers, or when the log is not in causal order. Without a newer snapshot
+ * that fits, the base is the snapshot.
+ */
+const fromBase = (log: OpLogStore): Rebuilt => {
+  const base = log.loadBase()
+  if (base === null || base.seq !== log.base) throw new Error(`the log of ${log.docName} begins at sequence number ${log.base}, but its base covers ${base?.seq ?? 'nothing'}`)
+  const logged = loggedFromSnapshot(base.snapshot)
+  // A log holds one op per seq of every agent, so the base must cover as many ops as it says.
+  if (sizeOf(logged) !== base.seq) throw new Error(`the base of ${log.docName} covers ${sizeOf(logged)} ops, not the ${base.seq} it says`)
+  const { snapshot } = replayOnto(log, logged, base.seq)
+  return { logged, snapshot: snapshot ?? base, base: base.snapshot.version }
+}
+
+/**
+ * Add the ops of the log from `from` on to `logged`, which holds the ops
+ * below it. Returns the saved snapshot if it fits what was read.
+ */
+const replayOnto = (log: OpLogStore, logged: Logged, from: number): { logged: Logged; snapshot: SavedSnapshot | null } => {
   let snapshot = log.loadSnapshot()
   // A snapshot file may be left over from another log of the same name. It
   // is used only if it covers exactly the ops the log starts with.
   const check = (seq: number): void => {
     if (snapshot !== null && snapshot.seq === seq && !sameVersion(snapshot.snapshot.version, versionOf(logged))) snapshot = null
   }
-  for (const { seq, op } of log.readFrom(0)) {
+  for (const { seq, op } of log.readFrom(from)) {
     check(seq)
     if (judge(logged, op) !== 'new') throw new Error(`log of ${log.docName} is not in causal order at sequence number ${seq}`)
     record(logged, op)
@@ -539,5 +586,6 @@ const fromSnapshot = (log: OpLogStore): Rebuilt | null => {
     if (judge(logged, op) !== 'new') return null
     record(logged, op)
   }
-  return { logged, snapshot }
+  // Only the version of the base is needed here: the snapshot holds every op below it.
+  return { logged, snapshot, base: log.base > 0 ? (log.loadBase()?.snapshot.version ?? null) : null }
 }

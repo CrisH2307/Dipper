@@ -33,6 +33,11 @@ export class MemoryStores implements OpLogStores {
     return [...(this.logs.get(docName)?.archive ?? [])]
   }
 
+  /** Every entry ever logged for `docName`: the archive, then the log. For tests, and it works while the log is open. */
+  historyOf(docName: string): LogEntry[] {
+    return [...this.archiveOf(docName), ...(this.logs.get(docName)?.entries ?? [])]
+  }
+
   open(docName: string, algorithm: string): OpLogStore {
     if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
     this.opened.add(docName)
