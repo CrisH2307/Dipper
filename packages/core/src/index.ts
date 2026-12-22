@@ -28,6 +28,7 @@ export { MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, 
 export type {
   AckMessage,
   ClientMessage,
+  DeleteMessage,
   DocMeta,
   ErrorCode,
   ErrorMessage,

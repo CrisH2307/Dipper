@@ -28,7 +28,7 @@ export interface DocRecord {
   /** When the record was first written. */
   readonly createdAt: number
   readonly updatedAt: number
-  /** Null for a document that is not deleted. Nothing sets it yet. */
+  /** Null for a document that is not deleted. Set by a delete, cleared only by `scripts/restore-doc.mjs`. */
   readonly deletedAt: number | null
 }
 

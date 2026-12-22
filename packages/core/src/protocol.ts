@@ -23,8 +23,9 @@ import type { Op, Version } from './types.ts'
 /**
  * 2 since M6: a welcome may carry a snapshot, and `presence` exists.
  * 3 since documents have titles: a welcome carries `meta`, and `meta` exists. An older peer can read neither.
+ * 4 since a document can be deleted: `delete` exists, and so does the error code `gone`.
  */
-export const PROTOCOL_VERSION = 3
+export const PROTOCOL_VERSION = 4
 
 /** Longest title, in characters (code points), counted after trimming. */
 export const MAX_TITLE_LENGTH = 200
@@ -58,6 +59,7 @@ export type ErrorCode =
   | 'agent-in-use' // another connection already edits as this agent
   | 'not-ready' // ops sent before the handshake finished
   | 'gap' // ops whose earlier ops or parents the relay never received
+  | 'gone' // the document was deleted: nobody can open it, and asking again cannot help
 
 interface Envelope {
   readonly v: number
@@ -125,7 +127,17 @@ export interface MetaMessage extends Envelope {
   readonly title: string
 }
 
-export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage | MetaMessage
+/**
+ * Delete the document this connection has open. It carries nothing: the
+ * handshake already said which document. The relay marks the document as
+ * deleted, answers everyone in it with the error `gone`, the sender included,
+ * and closes them. It removes nothing from disk.
+ */
+export interface DeleteMessage extends Envelope {
+  readonly t: 'delete'
+}
+
+export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage | MetaMessage | DeleteMessage
 export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage | MetaMessage
 export type Message = ClientMessage | ServerMessage
 
@@ -204,7 +216,7 @@ export const decode = (raw: string): Message => {
                 ? isValidAgent(m.agent) && (m.state === null || isPresenceState(m.state))
                 : m.t === 'meta'
                   ? cleanTitle(m.title) !== null
-                  : false
+                  : m.t === 'delete'
   if (!ok) throw new ProtocolError('bad-message', `malformed ${typeof m.t === 'string' ? m.t : 'message'}`)
   return m as unknown as Message
 }

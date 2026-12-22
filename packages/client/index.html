@@ -33,6 +33,7 @@
         <div class="row">
           <button id="new-doc" type="button">New document</button>
         </div>
+        <p id="start-notice" class="notice" role="alert" hidden></p>
         <p id="doc-empty" class="muted" hidden>No documents opened on this device yet.</p>
         <ul id="doc-list" class="doc-list" hidden></ul>
       </div>
@@ -55,6 +56,7 @@
           <!-- learning:start -->
           <button id="offline" type="button" aria-pressed="false">Go offline</button>
           <!-- learning:end -->
+          <button id="delete-doc" class="danger" type="button" disabled>Delete document</button>
         </div>
         <p id="notice" class="notice" role="alert" hidden></p>
         <p id="people" class="muted people" role="status"></p>

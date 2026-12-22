@@ -43,7 +43,7 @@ describe('the product build of the editor page', () => {
 
   it('keeps the editor itself', () => {
     const built = withoutLearning(editorPage)
-    for (const part of ['class="brand"', 'id="title"', 'id="editor"', 'id="status"', 'id="pending"', 'id="people"', './src/main.ts']) expect(built, part).toContain(part)
+    for (const part of ['class="brand"', 'id="title"', 'id="editor"', 'id="status"', 'id="pending"', 'id="people"', 'id="delete-doc"', 'id="start"', './src/main.ts']) expect(built, part).toContain(part)
   })
 
   it('cuts every marked part, with its lines, and nothing else', () => {

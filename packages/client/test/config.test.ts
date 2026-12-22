@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, isValidAgent } from '@dipper/core'
-import { isStartPage, newReplicaId, readConfig } from '../src/config.ts'
+import { isStartPage, newReplicaId, readConfig, startAddress } from '../src/config.ts'
 import { defaultOrdering } from '../src/orderings.ts'
 
 const page = { protocol: 'http:', hostname: 'localhost' }
@@ -29,6 +29,12 @@ describe('page config', () => {
     const none = readConfig('', page)
     expect(none.ok).toBe(false)
     expect(!none.ok && none.problems).toHaveLength(1)
+  })
+
+  it('finds the start page that goes with a document address: the same page, no document, no fragment', () => {
+    expect(startAddress('http://localhost:5173/?doc=notes&editor=textarea#x')).toBe('http://localhost:5173/')
+    expect(startAddress('https://dipper.example/app/index.html?doc=notes')).toBe('https://dipper.example/app/index.html')
+    expect(isStartPage(new URL(startAddress('http://localhost:5173/?doc=notes')).search)).toBe(true)
   })
 
   it('reads every parameter', () => {

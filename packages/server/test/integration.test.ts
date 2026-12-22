@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, mulberry32, randInt, rgaIntegrate } from '@dipper/core'
 import type { DocOptions, Op, ServerMessage, Version } from '@dipper/core'
+import { deleteOnRelay } from '../../client/src/delete-doc.ts'
 import { SyncClient, platformSocket } from '../../client/src/sync.ts'
 import type { SocketFactory, SyncStatus } from '../../client/src/sync.ts'
 import { MAX_PAYLOAD, startServer } from '../src/server.ts'
 import type { RunningServer } from '../src/server.ts'
+import { restoreDoc } from '../src/store/file.ts'
 
 const WAIT_MS = 4000
 
@@ -217,6 +219,84 @@ describe('relay over real WebSockets', () => {
     expect(existsSync(join(dataDir, 'notes.meta.json'))).toBe(false)
     b.send({ t: 'meta', title: 'Fine' })
     expect(await b.message(1)).toMatchObject({ t: 'meta', title: 'Fine' })
+  })
+
+  it('deletes a document for both sockets, keeps its files, turns a new hello away, and serves it again after a restore', async () => {
+    const { url, dataDir } = await start()
+    const a = await raw(url)
+    const b = await raw(url)
+    a.hello('ann')
+    b.hello('bob')
+    await a.message(0)
+    await b.message(0)
+    const ops = new Doc('ann').insert(0, 'kept')
+    a.send({ t: 'meta', title: 'Plan' })
+    a.send({ t: 'ops', ops })
+    await a.message(2)
+    await b.message(2)
+
+    const before = Date.now()
+    b.send({ t: 'delete' })
+    const gone = { v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'error', code: 'gone', message: 'document notes was deleted' }
+    expect(await a.message(3)).toEqual(gone)
+    expect(await b.message(3)).toEqual(gone)
+    await a.untilClosed()
+    await b.untilClosed()
+
+    // Nothing was removed. The log is as it was, and the record says when the delete happened.
+    const logPath = join(dataDir, 'notes.jsonl')
+    const logBytes = readFileSync(logPath)
+    expect(logBytes.toString('utf8').trim().split('\n')).toHaveLength(1 + ops.length)
+    const file = JSON.parse(readFileSync(join(dataDir, 'notes.meta.json'), 'utf8')) as Record<string, unknown>
+    expect(file).toMatchObject({ id: 'notes', title: 'Plan' })
+    expect(file.deletedAt).toBeGreaterThanOrEqual(before)
+
+    const late = await raw(url)
+    late.hello('cat')
+    expect(await late.message(0)).toEqual(gone)
+    await late.untilClosed()
+    // Turning someone away writes nothing: no snapshot is made for a document nobody may open.
+    expect(readFileSync(logPath).equals(logBytes)).toBe(true)
+    expect(existsSync(join(dataDir, 'notes.snapshot.json'))).toBe(false)
+
+    // The restore runs beside a relay that keeps running.
+    expect(restoreDoc(dataDir, 'notes', Date.now())).toMatchObject({ restored: true, record: { title: 'Plan', deletedAt: null } })
+    const back = await raw(url)
+    back.hello('dan')
+    const welcome = await back.message(0)
+    expect(welcome).toMatchObject({ t: 'welcome', meta: { title: 'Plan' } })
+    if (welcome.t !== 'welcome') throw new Error('expected a welcome')
+    const dan = new Doc('dan')
+    if (welcome.snapshot !== undefined) dan.loadSnapshot(welcome.snapshot)
+    dan.applyAll(welcome.ops)
+    expect(dan.text()).toBe('kept')
+    expect(serverErrors).toEqual([])
+  })
+
+  it('a delete from a page that does not have the document open stops a tab that does, and a restore lets it back in', async () => {
+    const { url, dataDir } = await start()
+    const a = peer(url, 'ann')
+    await live(a)
+    a.doc.insert(0, 'kept')
+    await settled(4, a)
+
+    // What the start page does for "Delete for everyone".
+    expect(await deleteOnRelay({ url, docName: 'notes', algorithm: 'fuguemax', agent: 'start-page' })).toEqual({ ok: true })
+    await waitFor('the open tab to hear the document is gone', () => a.client.status === 'gone')
+    expect(a.statuses.at(-1)).toBe('gone')
+    // Deleting it again is the same good ending, and a relay that is not there is reported as such.
+    expect(await deleteOnRelay({ url, docName: 'notes', algorithm: 'fuguemax', agent: 'again' })).toEqual({ ok: true })
+    expect(await deleteOnRelay({ url: 'ws://127.0.0.1:1', docName: 'notes', algorithm: 'fuguemax', agent: 'nobody' })).toMatchObject({ ok: false, why: 'unreachable' })
+
+    // The tab does not come back by itself, however long it waits.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(a.client.status).toBe('gone')
+
+    restoreDoc(dataDir, 'notes', Date.now())
+    const b = peer(url, 'bob')
+    await live(b)
+    expect(b.doc.text()).toBe('kept')
+    expect(serverErrors).toEqual([])
   })
 
   it('two core clients send interleaved edits and both end with equal text', async () => {

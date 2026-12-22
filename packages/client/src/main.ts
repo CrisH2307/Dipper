@@ -1,32 +1,29 @@
 import { Doc } from '@dipper/core'
-import { RELAY_PORT, newReplicaId, readConfig } from './config.ts'
+import { RELAY_PORT, isStartPage, newReplicaId, readConfig, startAddress } from './config.ts'
 import { Cursors, colorOf, shortName } from './cursors.ts'
 import { byId, el, findId } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
 import { createTextareaEditor } from './editor-textarea.ts'
 import type { Editor } from './editor.ts'
-import { DocList } from './doc-list.ts'
+import { deleteOnRelay } from './delete-doc.ts'
+import { DocList, rowAddress } from './doc-list.ts'
 import { indexedDbDocList, indexedDbStorage } from './indexeddb-storage.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
 import { showStartPage } from './start-page.ts'
-import { STATUS_TEXT, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
+import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
-import { isStartPage } from './config.ts'
 import type { SyncStatus } from './sync.ts'
 
 // What Vite tells the page: `DEV` is true under `npm run dev` and false in the product build.
 const env = (import.meta as { env?: { readonly DEV?: boolean; readonly VITE_RELAY_PORT?: string } }).env
 // `npm run dev` moves the relay to another port when 8787 is taken, and tells the pages which one through Vite.
 const devRelayPort = Number(env?.VITE_RELAY_PORT)
-const result = readConfig(
-  location.search,
-  location,
-  Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPort : RELAY_PORT,
-  // The product runs one ordering. The second one is for study, with `npm run dev`.
-  env?.DEV === true ? orderings : [defaultOrdering],
-)
+const relayPort = Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPort : RELAY_PORT
+// The product runs one ordering. The second one is for study, with `npm run dev`.
+const allowed = env?.DEV === true ? orderings : [defaultOrdering]
+const result = readConfig(location.search, location, relayPort, allowed)
 
 // The documents opened on this device, for the start page. Kept in this browser. Without IndexedDB there is no
 // list, and everything else works.
@@ -39,8 +36,13 @@ try {
 const listFailed = (e: unknown): void => console.warn('Dipper: the list of documents was not updated', e)
 
 if (isStartPage(location.search)) {
-  // No document named: show the list, start no editor and no connection.
-  showStartPage(docList)
+  // No document named: show the list, start no editor and no connection. A delete from a row opens one short
+  // connection of its own, to the relay and under the ordering that the row's address names.
+  showStartPage(docList, location, (row) => {
+    const found = readConfig(new URL(rowAddress(row, location.href)).search, location, relayPort, allowed)
+    if (!found.ok) return Promise.resolve({ ok: false, why: 'refused', detail: found.problems.join(' ') })
+    return deleteOnRelay({ url: found.config.relayUrl, docName: row.id, algorithm: found.config.ordering.id, agent: newReplicaId() })
+  })
 } else if (!result.ok) {
   const box = byId('problems')
   box.append('This page cannot start:', el('ul', {}, ...result.problems.map((p) => el('li', {}, p))))
@@ -67,12 +69,18 @@ if (isStartPage(location.search)) {
   let slowTimer: ReturnType<typeof setTimeout> | undefined
   // Set when edits from an earlier visit were found, and shown once the relay is reached.
   let restored: string | null = null
+  // The relay said the document was deleted. The notice then follows the count of edits that never got there.
+  let gone = false
+  let unsent = 0
   const showStatus = (status: SyncStatus, detail?: string): void => {
     clearTimeout(slowTimer)
     statusPill.dataset.status = status
     statusPill.textContent = STATUS_TEXT[status]
+    gone = status === 'gone'
     if (status === 'refused') {
       showNotice(refusalText(detail))
+    } else if (status === 'gone') {
+      showNotice(goneText(unsent))
     } else if (status === 'connecting') {
       // A reason comes with the status only when the relay answered and the client has to wait: show it at once.
       if (detail !== undefined) showNotice(`${detail}.`, true)
@@ -84,7 +92,9 @@ if (isStartPage(location.search)) {
   }
 
   const showPending = (count: number): void => {
+    unsent = count
     pendingLabel.textContent = pendingText(count)
+    if (gone) showNotice(goneText(count))
   }
 
   // Edits the relay has not confirmed are kept in the browser, so they outlive a reload or a closed tab. One
@@ -132,14 +142,29 @@ if (isStartPage(location.search)) {
     docList?.titled(docName, title).catch(listFailed)
   }
 
+  // Delete is for everyone and for good, as far as this page can do. The relay does it, so the button works only
+  // while live, and it asks first, naming the title and the ID.
+  const deleteButton = byId<HTMLButtonElement>('delete-doc')
+  // True from this tab's own delete until the relay's answer. The tab that deleted goes back to the start page.
+  let deleting = false
+
   const sync: SyncClient = new SyncClient({
     url: relayUrl,
     docName,
     doc,
     onStatus: (status, detail) => {
       showStatus(status, detail)
-      // A rename needs the relay, so the field is open only while live.
+      // A rename needs the relay, so the field is open only while live. So does a delete.
       titleField.disabled = status !== 'live'
+      deleteButton.disabled = status !== 'live'
+      if (status === 'gone') {
+        // A deleted document is a dead link: off this device's list, whoever deleted it.
+        const forgotten = docList === null ? Promise.resolve() : docList.remove(docName).catch(listFailed)
+        if (deleting) void forgotten.then(() => location.assign(startAddress(location.href)))
+      } else {
+        // Any other news after a delete was sent means the relay did not do it.
+        deleting = false
+      }
       // Going live is what puts a document on this device's list, with the address it was opened by.
       if (status === 'live') docList?.opened(docName, location.href, titleBox.title).catch(listFailed)
       // Nothing is heard about the others while the connection is down, so their carets are not shown as if it were.
@@ -155,6 +180,13 @@ if (isStartPage(location.search)) {
       showCarets()
     },
     onTitle: showTitle,
+  })
+  deleteButton.addEventListener('click', () => {
+    if (!confirm(deleteConfirmText(titleBox.title, docName))) return
+    // The connection may have dropped while the question was open.
+    deleting = sync.deleteDocument()
+    if (deleting) deleteButton.disabled = true
+    else showNotice(deleteNotSentText)
   })
   let online = true
   offlineButton?.addEventListener('click', () => {

@@ -9,8 +9,9 @@ import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, Version 
  *   live        handshake done, edits flow both ways
  *   offline     switched off with `setOnline(false)`
  *   refused     the relay rejected this replica: retrying cannot help
+ *   gone        the relay says the document was deleted: retrying cannot help
  */
-export type SyncStatus = 'idle' | 'connecting' | 'syncing' | 'live' | 'offline' | 'refused'
+export type SyncStatus = 'idle' | 'connecting' | 'syncing' | 'live' | 'offline' | 'refused' | 'gone'
 
 export interface SocketHandlers {
   open(): void
@@ -193,6 +194,19 @@ export class SyncClient {
   }
 
   /**
+   * Ask the relay to delete the document, for everyone. Sent only while live.
+   * Returns whether it was sent. The document counts as deleted once the
+   * relay answers with the error `gone`, which sets the status `gone`. Like a
+   * rename, a delete is not queued: one asked for while the connection is
+   * down is not made at all.
+   */
+  deleteDocument(): boolean {
+    if (this.state !== 'live') return false
+    this.send({ t: 'delete' })
+    return true
+  }
+
+  /**
    * Switch the network off or on. While offline the document still takes
    * local edits. Switching back on reruns the handshake, which merges them.
    */
@@ -314,6 +328,11 @@ export class SyncClient {
         if (message.code === 'gap' || message.code === 'not-ready') {
           // The relay missed something. A new handshake sends it again.
           this.onClose()
+        } else if (message.code === 'gone') {
+          // The document was deleted. Asking again gets the same answer. The ops the relay never
+          // acknowledged stay pending, so whoever keeps them (the offline queue) drops none.
+          this.drop()
+          this.setStatus('gone', message.message)
         } else {
           this.refuse(`${message.code}: ${message.message}`)
         }
@@ -327,7 +346,7 @@ export class SyncClient {
     this.socket = null
     this.outbox = []
     socket?.close()
-    if (!this.online || this.stopListening === null || this.state === 'refused') return
+    if (!this.online || this.stopListening === null || this.state === 'refused' || this.state === 'gone') return
     this.setStatus('connecting', detail)
     const delay = this.retryMs
     this.retryMs = Math.min(this.retryMs * 2, this.options.retry?.maxMs ?? 5000)

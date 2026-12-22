@@ -485,3 +485,10 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (46 files, 663 tests p
 
 Not checked here: anything in a browser. The storage code (IndexedDB) and the start page itself are covered only by the new browser test, which runs on GitHub in Chromium. The start page with the relay stopped was not tried by hand.
 
+## Delete a document, and bring one back, B26 (2026-12-22)
+
+A document can now be deleted for everyone: "Delete document" above the editor, or "Delete for everyone" on its row of the start page. The page asks first, and the question names the title and the ID. After that every open tab says the document was deleted, and its address opens it for nobody. Nothing is removed from disk: the relay only writes the time into the document's record. `node scripts/restore-doc.mjs <id>` on the relay's machine brings it back with the same text and title, and the relay can stay running. A tab that was offline keeps its unsent edits, and they are sent after a restore. The protocol version is now 4 (a new message `delete`, a new error code `gone`). Notes: `docs/DESIGN.md`, "Deleting a document". How to use it: `README.md`, "Delete a document, and bring one back".
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (47 files, 693 tests pass, 30 of them new), `npm run fuzz` (10,000 seeds for each ordering). The restore script was run by hand on a temporary folder: no ID, an ID with no record, a deleted document, and a document that is not deleted. The relay tests and the first client tests were written before the code and failed first. The tests for the restore function, for the start page's delete and for the texts were written together with their code.
+
+Not checked here: anything in a browser. The two Delete buttons, the question, the notice in the other tab and the return to the start page are covered only by the new browser test, which runs on GitHub in Chromium. Not tried: a delete from the start page of a very large document, where the page first receives the whole document.

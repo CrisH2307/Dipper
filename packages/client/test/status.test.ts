@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pendingText, peopleText, refusalText, restoredText } from '../src/status.ts'
+import { STATUS_TEXT, deleteConfirmText, goneText, pendingText, peopleText, refusalText, restoredText } from '../src/status.ts'
 
 describe('status text', () => {
   it('counts unacknowledged ops in plain words', () => {
@@ -31,6 +31,22 @@ describe('status text', () => {
       expect(refusalText(detail)).toContain(detail)
       expect(refusalText(detail)).toContain('another ordering')
     }
+  })
+
+  it('says a document was deleted, and what became of edits that never reached the relay', () => {
+    expect(STATUS_TEXT.gone).toBe('Deleted')
+    expect(goneText(0)).toBe('This document was deleted. Nobody can open it now.')
+    expect(goneText(1)).toBe(
+      'This document was deleted. Nobody can open it now. 1 edit made here had not reached the relay. It is kept in this browser, and is sent if the document is restored.',
+    )
+    expect(goneText(7)).toContain('7 edits made here had not reached the relay. They are kept in this browser, and are sent if the document is restored.')
+  })
+
+  it('names the title and the ID in the question before a delete', () => {
+    const named = deleteConfirmText('Kế hoạch', 'abcd2345abcd2345')
+    expect(named.split('\n')[0]).toBe('Delete "Kế hoạch" (abcd2345abcd2345) for everyone?')
+    expect(named).toContain('Nobody will be able to open it after this')
+    expect(deleteConfirmText(null, 'notes').split('\n')[0]).toBe('Delete "Untitled" (notes) for everyone?')
   })
 
   it('says what to do when the replica ID is taken', () => {

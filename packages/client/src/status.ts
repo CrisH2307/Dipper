@@ -8,6 +8,7 @@ export const STATUS_TEXT: Readonly<Record<SyncStatus, string>> = {
   live: 'Live',
   offline: 'Offline',
   refused: 'Refused',
+  gone: 'Deleted',
 }
 
 export const pendingText = (count: number): string =>
@@ -23,6 +24,26 @@ export const refusalText = (detail: string | undefined): string => {
   if (detail?.startsWith('agent-in-use')) return `${why} Reload the page to get a new replica ID.`
   return why
 }
+
+/**
+ * Shown in a tab whose document was deleted, by this tab or by anyone else.
+ * `pending` is the number of edits made here that never reached the relay.
+ */
+export const goneText = (pending: number): string => {
+  const what = 'This document was deleted. Nobody can open it now.'
+  if (pending === 0) return what
+  return `${what} ${pending} ${pending === 1 ? 'edit' : 'edits'} made here had not reached the relay. ${pending === 1 ? 'It is' : 'They are'} kept in this browser, and ${pending === 1 ? 'is' : 'are'} sent if the document is restored.`
+}
+
+/**
+ * The question asked before a delete. It names the title and the ID, so a
+ * person does not delete the wrong document: many can be called "Untitled".
+ */
+export const deleteConfirmText = (title: string | null, id: string): string =>
+  `Delete "${title ?? 'Untitled'}" (${id}) for everyone?\n\nNobody will be able to open it after this, on any device. It cannot be brought back from this page.`
+
+/** Shown when Delete was pressed but the connection was down by the time the question was answered. */
+export const deleteNotSentText = 'Not deleted: this page is not connected to the relay right now. Try again when the status says Live.'
 
 export const slowConnectText = (relayUrl: string): string =>
   `No answer from the relay at ${relayUrl} yet. Still trying. "npm run dev" starts the relay and this page together.`
