@@ -168,6 +168,7 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 
 - [docs/RESEARCH.md](docs/RESEARCH.md): what was read and what was taken from it, with citations. Longer notes in `docs/research/`.
 - [docs/PLAN.md](docs/PLAN.md): the milestones and their acceptance tests.
+- [docs/CODE-MAP.md](docs/CODE-MAP.md): one page on which package owns what, and the path of one keystroke through the files.
 - [docs/DESIGN.md](docs/DESIGN.md): the why of each design decision.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): method and full results.
 - [docs/PROGRESS.md](docs/PROGRESS.md): done, checked, not done, per milestone.
