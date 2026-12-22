@@ -18,6 +18,12 @@ export type ConfigResult =
 export const RELAY_PORT = 8787
 
 /**
+ * An address with no `?doc=` names no document: the page then shows the start
+ * page, the list of documents opened on this device, and not an editor.
+ */
+export const isStartPage = (search: string): boolean => !new URLSearchParams(search).has('doc')
+
+/**
  * Read `?doc=`, `?algorithm=`, `?relay=` and `?editor=`. A value that is
  * present but wrong is reported, not replaced by the default: opening the
  * wrong document or the wrong ordering without noticing is worse than an
@@ -38,7 +44,8 @@ export const readConfig = (
   const params = new URLSearchParams(search)
   const problems: string[] = []
 
-  const docName = params.get('doc') ?? 'demo'
+  // No default name: an address without `?doc=` is the start page (`isStartPage`), and the editor never guesses.
+  const docName = params.get('doc') ?? ''
   if (!isValidDocName(docName)) problems.push(`"${docName}" is not a document name. Use 1 to 64 letters, digits, "_" or "-".`)
 
   const algorithm = params.get('algorithm')

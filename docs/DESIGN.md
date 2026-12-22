@@ -510,6 +510,28 @@ Brief B24, design in `docs/SYSTEM-DESIGN.md` section 6.11. A document has a titl
 
 **Not built:** renaming while offline, a way to remove a title once set, a title in the link, and the list of documents (B25).
 
+## Start page and the list of documents
+
+Brief B25, design in `docs/SYSTEM-DESIGN.md` section 6.11. An address with no `?doc=` shows the documents opened on this device, newest first, and a New document button.
+
+**The list is local, on purpose.** The relay cannot answer "which documents exist": a link is the only proof of access, and a list from the relay would give IDs away. So the list is "documents opened in this browser", kept in IndexedDB, one row per document ID: `{id, title, lastOpened, link}`. The start page needs no relay and starts no connection.
+
+**When a row is written.** When a document goes live (`DocList.opened`, which also moves it to the top), and on every title the relay sends (`DocList.titled`, which changes a listed row and never makes one). Changes are chained, so an open followed at once by a rename ends with the new title whatever the storage does in between, and a failed write does not stop the next one.
+
+**No default document any more.** A missing `?doc=` used to open `demo`. Now it opens the start page (`isStartPage`), and `readConfig` reports a missing name like any wrong one. `npm run dev` and the README name `?doc=demo` in full. `?doc=` with an empty value is still a wrong name with an error box, not the start page.
+
+**New document** makes a random ID in the page: 16 characters from `a` to `z` and `2` to `7` (80 random bits) with `crypto.getRandomValues`. The core is not involved and stays free of randomness. 32 letters divide 256 evenly, so no letter is more likely than another.
+
+**A row is data, not a trusted link.** Title and ID go into the page as text. The row's link is used only if it is an address of this site that names this document (`rowAddress`). Anything else, such as a row another script wrote, becomes a plain `?doc=<id>` address. A stored record that is not a row is skipped.
+
+**The stored link is a secret at rest once links are signed (B6).** The row keeps the address a document was opened with, so that a signed link still opens it later. That address is already in the browser history. Removing a row removes the stored link with it. Removing a row deletes nothing on the relay.
+
+**One database, version 2.** The list is a second object store, `docs`, in the database the offline queue already uses, so both now open it through one function that makes whichever store is missing. A connection closes itself when a newer page wants to upgrade. A tab left open from before this change has no such rule: while it stays open, a new page gets "blocked", works without stored edits and without the list for that load, and says so in the console. Closing the old tab and reloading puts it right.
+
+**Not checked without a browser.** The IndexedDB code has no unit test, because Node has no IndexedDB and a fake one would be a new dependency. The list logic is tested against a store in memory, and the browser test covers the real one.
+
+**Not built:** a list from the relay, search, folders, a list per person (needs accounts).
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
