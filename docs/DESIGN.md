@@ -642,6 +642,32 @@ Brief B28. Nothing changes for a person using Dipper. The numbers and what they 
 
 **Check.** The script exits with 0 only when all three libraries end each trace with the text the trace records, after the edits and again after loading the saved form. It ran four times in full here.
 
+## Snapshot by bytes, measured and left off
+
+Brief B9. Nothing changes for a person using Dipper: the relay takes its snapshots by the same rule as before.
+
+**The problem.** Brief B5 will cut the log at a snapshot. With today's rule the log that is kept would still be many times the snapshot, because the rule counts ops and an op in the log takes far more bytes than it adds to a snapshot (`docs/SYSTEM-DESIGN.md`, section 6.2).
+
+**What the brief asked for.** A rule by bytes: a snapshot is due when the log after the last one takes `k` times the bytes of that snapshot, and never before `snapshotEvery` ops. `k` picked from 2, 4 and 8 with the relay benchmark, with a check that the relay does not get more than about 10 percent slower.
+
+**What was built.** The rule is `snapshotDueByBytes` in `packages/server/src/snapshot.ts`. The relay uses it only when it is started with `snapshotTailFactor`. Without that option it uses today's rule, `snapshotDue`, unchanged.
+
+**What was measured, and the choice.** `docs/BENCHMARKS.md`, "Snapshot by bytes (B9)". The rule keeps the log after the last snapshot at 0.5 to 2.1 times the snapshot, where today's rule leaves 13 to 36 times. But it makes a long run 1.4 to 10 times slower, for every `k` on the list. The brief allows about 10 percent. So no `k` is picked and the rule stays off. Turning it on is one option at the place where the relay is started (`packages/server/src/server.ts`), once it is affordable. Whether to wait for that, to accept the cost, or to change the plan is Cris's decision.
+
+**Why it costs so much.** The relay holds no document between snapshots (section M6, "Snapshots"), so every build makes the whole document again from the last snapshot. Under the rule by bytes there are 19 to 207 builds in a run where today's rule has 13 or 14, because a few snapshots' worth of bytes is only a few thousand ops.
+
+**What would make it affordable.** Smaller ops, which is brief B8: the same `k` then waits for more ops between builds. Not measured, because B8 is not built. Keeping the document in memory between builds would save about 60 percent of a build, measured on one document, and would cost memory for every open document.
+
+**The store counts the bytes, not the relay.** New call on a store: `bytesFrom(seq)`, the bytes of the log lines from entry `seq` on. Both stores keep one running total per entry, so the answer takes no pass over the log. The brief had the relay keep its own count and rebuild it when a document is opened. The store already makes each line, so it knows the length for free, and a number that is worked out from the log when asked cannot drift from the log or be rebuilt wrongly. The file store counts each line once, when it writes it or reads it.
+
+**The size of a snapshot is its JSON as UTF-8** (`snapshotBytes`). It is worked out only when the rule by bytes is on, because it costs one pass over the snapshot.
+
+**Guarantee, when the rule is on.** After every batch, either fewer than `snapshotEvery` ops were logged since the last snapshot, or the log after it takes less than `k` times its bytes. A batch that crosses the line causes a snapshot at once, so the log is never more than one batch over. The guarantee does not hold while snapshots fail to save: then the wait of brief B1 applies.
+
+**Cost, when the rule is on.** The time per logged byte spent on snapshots stays the same as the document grows, since both the cost of a build and the wait for the next one grow with the document. The constant is what the benchmark shows: 1.4 to 10 times the whole run.
+
+**Tests.** `packages/server/test/snapshot.test.ts`, "by the bytes of the log, when the relay is told a factor", written before the code: a table for the rule (never before the fewest ops, due at `k` times the bytes, not due one byte under). One writer types 50,000 characters in 2,500 batches and the guarantee above is checked after each batch. A relay that is stopped partway and started again takes every later snapshot at the same point as one that never stopped. The store call is in the shared store tests (`packages/server/test/store-contract.ts`), which both stores pass: the count is the same after close and open, and a character of 2 bytes counts as 2. Four planted faults in the relay were each caught by these tests.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
