@@ -42,7 +42,8 @@ const NEWLINE = 0x0a
  * or the new one. Unlike a snapshot it cannot be rebuilt from the log, so a
  * record file that cannot be read is an error and never "no record": a title
  * must not turn into "Untitled" without anyone noticing. A document that never
- * had a record has no such file.
+ * had a record has no such file. A deleted document keeps all three files:
+ * its record carries the time in `deletedAt`, and `restoreDoc` clears it.
  */
 export class FileStores implements OpLogStores {
   readonly dir: string
@@ -136,31 +137,12 @@ class FileStore implements OpLogStore {
 
   saveRecord(record: DocRecord): void {
     this.assertOpen()
-    const { id, title, createdAt, updatedAt, deletedAt } = assertRecord(record, this.docName)
-    replaceFile(this.recordPath, JSON.stringify({ format: RECORD_FORMAT, version: RECORD_FORMAT_VERSION, id, title, createdAt, updatedAt, deletedAt }))
+    writeRecord(this.recordPath, record, this.docName)
   }
 
   loadRecord(): DocRecord | null {
     this.assertOpen()
-    let text: string
-    try {
-      text = readFileSync(this.recordPath, 'utf8')
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
-      throw e
-    }
-    const fail = (why: string): never => {
-      throw new Error(`corrupt record ${this.recordPath}: ${why}`)
-    }
-    const file = parseObject(text)
-    if (file === null) return fail('not a JSON object')
-    if (file.format !== RECORD_FORMAT || file.version !== RECORD_FORMAT_VERSION) return fail(`expected format ${RECORD_FORMAT} version ${RECORD_FORMAT_VERSION}`)
-    try {
-      // Also catches two names that differ only by case on a file system that folds case.
-      return assertRecord(file, this.docName)
-    } catch (e) {
-      return fail(e instanceof Error ? e.message : String(e))
-    }
+    return readRecord(this.recordPath, this.docName)
   }
 
   loadSnapshot(): SavedSnapshot | null {
@@ -272,6 +254,63 @@ const truncate = (path: string, length: number): void => {
  * temporary file, synced, then renamed over the old one. A crash leaves the
  * old file or the new one. A leftover temporary file is written over next time.
  */
+const writeRecord = (recordPath: string, record: DocRecord, docName: string): void => {
+  const { id, title, createdAt, updatedAt, deletedAt } = assertRecord(record, docName)
+  replaceFile(recordPath, JSON.stringify({ format: RECORD_FORMAT, version: RECORD_FORMAT_VERSION, id, title, createdAt, updatedAt, deletedAt }))
+}
+
+/** The record in `recordPath`, or null when there is no such file. Throws on a file it cannot trust. */
+const readRecord = (recordPath: string, docName: string): DocRecord | null => {
+  let text: string
+  try {
+    text = readFileSync(recordPath, 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw e
+  }
+  const fail = (why: string): never => {
+    throw new Error(`corrupt record ${recordPath}: ${why}`)
+  }
+  const file = parseObject(text)
+  if (file === null) return fail('not a JSON object')
+  if (file.format !== RECORD_FORMAT || file.version !== RECORD_FORMAT_VERSION) return fail(`expected format ${RECORD_FORMAT} version ${RECORD_FORMAT_VERSION}`)
+  try {
+    // Also catches two names that differ only by case on a file system that folds case.
+    return assertRecord(file, docName)
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e))
+  }
+}
+
+/** What `restoreDoc` found and did. `deletedAt` is the time the record carried before. */
+export interface RestoreResult {
+  readonly restored: boolean
+  readonly deletedAt: number | null
+  readonly record: DocRecord
+}
+
+/**
+ * Bring a deleted document back: clear `deletedAt` in its record. This is the
+ * whole of a restore, because a delete removes nothing: the log and the
+ * snapshot are where they were. It runs on the relay's machine, next to the
+ * data folder, and the relay need not stop for it: a deleted document is
+ * never loaded, so the relay reads the record again at the next hello.
+ *
+ * A document that is not deleted is left as found. An ID with no record is
+ * an error, so a mistyped ID cannot pass for a restore. Nothing is created.
+ */
+export const restoreDoc = (dataDir: string, docName: string, now: number): RestoreResult => {
+  if (!isValidDocName(docName)) throw new Error(`${JSON.stringify(docName)} is not a document name`)
+  const dir = resolve(dataDir)
+  const recordPath = join(dir, `${docName}.meta.json`)
+  const record = readRecord(recordPath, docName)
+  if (record === null) throw new Error(`no record of ${docName} in ${dir}: nothing to restore`)
+  if (record.deletedAt === null) return { restored: false, deletedAt: null, record }
+  const next: DocRecord = { ...record, updatedAt: now, deletedAt: null }
+  writeRecord(recordPath, next, docName)
+  return { restored: true, deletedAt: record.deletedAt, record: next }
+}
+
 const replaceFile = (path: string, data: string): void => {
   const temp = `${path}.tmp`
   const fd = openSync(temp, 'w')

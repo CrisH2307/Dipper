@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
 import type { Op } from '@dipper/core'
-import { FileStores } from '../src/store/file.ts'
+import { FileStores, restoreDoc } from '../src/store/file.ts'
 import { storeContract } from './store-contract.ts'
 
 const freshDir = (): string => mkdtempSync(join(tmpdir(), 'dipper-store-'))
@@ -308,6 +308,50 @@ describe('file store', () => {
         log.close()
         expect(readFileSync(recordPath(), 'utf8')).toBe(text)
       }
+    })
+
+    describe('restoring a deleted document', () => {
+      const deleted = { ...record, updatedAt: 5000, deletedAt: 5000 }
+      const save = (r: typeof record | typeof deleted): void => {
+        const log = new FileStores(dir).open('notes', 'fuguemax')
+        log.saveRecord(r)
+        log.close()
+      }
+
+      it('clears deletedAt, keeps the title, and touches no other file', () => {
+        seed()
+        save(deleted)
+        const logBytes = readFileSync(path)
+        expect(restoreDoc(dir, 'notes', 9000)).toEqual({ restored: true, deletedAt: 5000, record: { ...record, updatedAt: 9000, deletedAt: null } })
+        const log = new FileStores(dir).open('notes', 'fuguemax')
+        expect(log.loadRecord()).toEqual({ ...record, updatedAt: 9000, deletedAt: null })
+        expect(log.readFrom(0).map((e) => e.op)).toEqual(ops)
+        log.close()
+        expect(readFileSync(path).equals(logBytes)).toBe(true)
+        expect(readdirSync(dir).sort()).toEqual(['notes.jsonl', 'notes.meta.json'])
+      })
+
+      it('changes nothing for a document that is not deleted, and says so', () => {
+        save(record)
+        const before = readFileSync(recordPath(), 'utf8')
+        expect(restoreDoc(dir, 'notes', 9000)).toEqual({ restored: false, deletedAt: null, record })
+        expect(readFileSync(recordPath(), 'utf8')).toBe(before)
+      })
+
+      it('refuses an ID with no record, an ID that is not a name, and a folder that is not there, and creates nothing', () => {
+        expect(() => restoreDoc(dir, 'notes', 9000)).toThrow(/no record of notes/)
+        expect(() => restoreDoc(dir, '../notes', 9000)).toThrow(/not a document name/)
+        expect(readdirSync(dir)).toEqual([])
+        const missing = join(dir, 'nowhere')
+        expect(() => restoreDoc(missing, 'notes', 9000)).toThrow(/no record of notes/)
+        expect(existsSync(missing)).toBe(false)
+      })
+
+      it('fails loudly on a record it cannot read, and leaves the file as found', () => {
+        writeFileSync(recordPath(), '{"format":"dipper-meta"')
+        expect(() => restoreDoc(dir, 'notes', 9000)).toThrow(/corrupt record/)
+        expect(readFileSync(recordPath(), 'utf8')).toBe('{"format":"dipper-meta"')
+      })
     })
 
     it('opens a document from before records existed with no record and no error', () => {
