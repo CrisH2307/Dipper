@@ -1,6 +1,6 @@
 # Benchmarks
 
-Real editing traces replayed through `Doc`, once on the linear store (before M4) and once on the tree store (after M4). Everything on this page except the section "Yardsticks" was measured on the machine below. The trace files and their licences are described in `packages/core/bench/traces/ATTRIBUTION.md`.
+Real editing traces replayed through `Doc`, once on the linear store (before M4) and once on the tree store (after M4). Everything on this page was measured here: on the machine below, or on the machine a section names. The trace files and their licences are described in `packages/core/bench/traces/ATTRIBUTION.md`.
 
 ## How it was run
 
@@ -488,19 +488,98 @@ The relay reads frames of at most 1 MiB (`MAX_PAYLOAD`). Tried by hand against a
 
 **Recommendation: do not build option B now.** It would save 4 percent of a snapshot and under 2 percent of a tab's memory on the trace with the most deletes, and it costs a new snapshot format, changes in both stores and in the test oracle. The memory is in the op log, which B8 (compact ops) goes after. Cris decides.
 
-## Yardsticks
+## Yardsticks: Dipper next to Yjs and Loro
 
-Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):
+Brief B28. Until now this section held other people's numbers from other machines. They are still in `docs/research/testing.md`. The numbers below were measured here, all three on the same machine and the same traces.
 
-| Implementation | Time on automerge-paper |
-| --- | --- |
-| reference-crdts | 31 s |
-| Yjs | 0.97 s |
-| diamond-types, native | 0.056 s |
-| Dipper, linear store, this machine | about 78 s |
-| Dipper, tree store, this machine | 0.36 s |
+```
+npm run bench:yardstick
+```
 
-The Dipper rows are the local apply medians from above. The research note does not record what exactly each of the other runs timed or on what hardware, so the table only places Dipper on a scale: the tree store moved it from slower than the slowest entry to the same order of magnitude as Yjs. It does not show that Dipper is faster than Yjs.
+which is `node --expose-gc packages/yardstick/run.ts`. One run takes about 2 minutes. `packages/yardstick/README.md` says what each row means and lists every setting.
+
+- Date: 2026-12-22
+- CPU: `Intel(R) Xeon(R) Processor @ 2.30GHz`, 4 cores. A virtual machine, so other tenants can add noise.
+- RAM: 15.7 GiB. OS: Linux 6.18.44-fc-v4990 x64.
+- Node: v22.24.0
+- Yjs 13.6.33, Loro (`loro-crdt`) 1.21.2, Dipper at this commit with FugueMax and the tree store.
+- Plan: 3 runs to warm up, then 10 measured. Times are the median, with the fastest and the slowest in brackets. Every library runs in a fresh process for every trace.
+
+Every edit of a trace is one edit in each library: one `Doc.insert` or `Doc.delete` in Dipper, one `transact` in Yjs, one `commit` in Loro. All three end both traces with the text the trace records, and the script exits with an error if one does not.
+
+### automerge-paper
+
+259,778 edits of one character each, by one writer. Final text 104,852 characters.
+
+| | Dipper | Dipper, op log | Yjs | Loro |
+| --- | --- | --- | --- | --- |
+| Apply all edits | 516.7 ms (429.6 to 578.2) | as Dipper | 2058.4 ms (1656.0 to 2347.7) | 617.0 ms (505.5 to 679.6) |
+| Saved form | snapshot, JSON | every op, JSON | `encodeStateAsUpdate` | `export`, mode snapshot |
+| Load from the saved form | 159.8 ms (116.0 to 255.0) | 947.5 ms (661.2 to 1203.7) | 13.2 ms (9.9 to 16.1) | 1.1 ms (1.1 to 1.9) |
+| Saved size | 2,150,254 bytes | 59,911,928 bytes | 311,038 bytes | 230,027 bytes |
+| Saved size after gzip | 252,540 bytes | 4,319,010 bytes | 106,004 bytes | 188,160 bytes |
+| Sent to a peer, per edit | 278.6 bytes | as Dipper | 24.3 bytes | 93.9 bytes |
+| Heap after load, after GC | 4.89 MB | 113.20 MB | 3.00 MB | 0.06 MB, data is outside the heap |
+| Resident memory after load | 14.01 MB | 156.55 MB | 3.67 MB | 2.62 MB |
+| Heap after all edits, after GC | 75.02 MB | as Dipper | 4.00 MB | 0.13 MB, data is outside the heap |
+| Resident memory after all edits | 78.97 MB | as Dipper | 9.83 MB | 9.83 MB |
+
+### friendsforever
+
+26,078 edits of one character each, by two writers. Final text 21,362 characters. There is one document per writer, and each also takes in what the other sent, one edit at a time.
+
+| | Dipper | Dipper, op log | Yjs | Loro |
+| --- | --- | --- | --- | --- |
+| Apply all edits | 243.3 ms (177.9 to 292.4) | as Dipper | 436.7 ms (371.4 to 694.2) | 1329.4 ms (956.1 to 3465.2) |
+| Saved form | snapshot, JSON | every op, JSON | `encodeStateAsUpdate` | `export`, mode snapshot |
+| Load from the saved form | 20.6 ms (17.8 to 60.7) | 87.4 ms (65.3 to 124.4) | 1.4 ms (1.2 to 2.5) | 0.6 ms (0.4 to 0.7) |
+| Saved size | 465,132 bytes | 6,285,126 bytes | 54,457 bytes | 69,235 bytes |
+| Saved size after gzip | 51,337 bytes | 460,465 bytes | 22,924 bytes | 54,644 bytes |
+| Sent to a peer, per edit | 289.0 bytes | as Dipper | 24.7 bytes | 90.6 bytes |
+| Heap after load, after GC | 1.08 MB | 12.34 MB | 0.72 MB | 0.06 MB, data is outside the heap |
+| Resident memory after load | 10.70 MB | 36.68 MB | 0.52 MB | 0.66 MB |
+
+Memory after all edits is given only for automerge-paper. It is measured on one document that made every edit itself, and a trace of two writers has no such document.
+
+### How steady the numbers are
+
+The script ran four times in full. Every size and every "sent to a peer" number was the same in all four. The heap numbers moved by at most 0.02 MB for Dipper and between 3.66 and 4.00 MB for Yjs after all edits. Times moved by up to a quarter from run to run. The medians of the four runs on automerge-paper:
+
+| | Dipper | Yjs | Loro |
+| --- | --- | --- | --- |
+| Apply all edits, ms | 445 to 556 | 1756 to 2058 | 568 to 671 |
+| Load, ms | 143 to 191 | 13.2 to 19.5 | 1.1 to 1.8 |
+| Resident memory after all edits, MB | 78.5 to 79.1 | 8.8 to 11.0 | 3.0 to 9.8 |
+
+Resident memory is rough for the two libraries: the same code gave Loro 3.0 MB in one run and 9.8 MB in another. So no target below is built on it.
+
+Dipper's time to apply automerge-paper is higher here than the 357 ms in the section "automerge-paper" at the top of this page, which was measured on 2026-12-11. Why was not looked into. The two measurements differ in date, in Node version and in the length of the replica ID.
+
+### Reading the numbers
+
+- **Applying edits, Dipper is not behind.** With one writer it was a little faster than Loro in each of the four runs (445 to 556 ms against 568 to 671 ms), and about 3.5 to 4 times as fast as Yjs used this way (one transaction per character). With two writers it was the fastest of the three in every run. This is one machine and two traces, not a general result.
+- **Sent to a peer: Dipper sends 11.4 times the bytes of Yjs** (278.6 against 24.3 per edit on automerge-paper, 11.7 times on friendsforever) and 3 times those of Loro. A frame for one typed character near the start of a document is 245 bytes of JSON: 49 for the envelope, the rest for the op, in which the replica ID of 12 characters appears at least three times.
+- **Memory after typing a whole document: Dipper's heap is 18.8 to 20.5 times that of Yjs** (75.0 MB against 3.66 to 4.00 MB). Dipper keeps one object for every op ever made. A tab that loads from a snapshot starts at 4.89 MB, which is 1.6 times Yjs, and then grows with every edit.
+- **Saved size: Dipper's snapshot is 6.9 times the size of Yjs's saved document** and 9.3 times Loro's, and Dipper's snapshot holds no history. Loro's snapshot holds the whole history in 230 KB. Dipper's whole history is the op log: 59.9 MB. After gzip the snapshot gap shrinks to 2.4 times Yjs.
+- **Load: Dipper is the slowest,** about 9 to 14 times Yjs and over 100 times Loro, which reads its snapshot lazily. 160 ms for a document of 104,852 characters is still short for a person.
+
+The saved forms are not the same thing: Yjs with its default setting drops the text of deleted characters, Loro keeps everything, and Dipper's snapshot keeps deleted text but no history. Dipper sends JSON and the libraries send binary.
+
+### Two smaller findings
+
+- **The docs said about 205 bytes per op. With the replica IDs the pages really use it is more.** The older numbers on this page were measured with replica IDs of 3 characters such as `ann`. The pages make IDs of 12 characters. With those, an op in a JSON list of all ops is about 231 bytes (59,911,928 bytes for 259,778 ops, against 53.2 MB before), one frame with one op is 278.6 bytes, and the snapshot is 2,150,254 bytes, against 1,858,042 with short IDs (16 percent more).
+- **Yjs needs the lower client ID on agent 0 to end friendsforever with the recorded text.** With the IDs the other way round it ends with another text. Its two documents were not compared with each other in that case, only with the trace. Dipper and Loro end with the recorded text in both orders. The script therefore fixes the IDs (`packages/yardstick/libraries.ts`).
+
+### Proposed targets for B8
+
+Brief B8 (compact ops) asks this brief for two numbers to reach, each as a multiple of the best library here. Both are a proposal, and Cris decides with the B8 design. Both are estimates of what compact ops in JSON can reach. Neither was measured.
+
+| | Today | Best library here | Proposed target |
+| --- | --- | --- | --- |
+| Sent to a peer per edit, automerge-paper | 278.6 bytes, 11.4 times Yjs | Yjs, 24.3 bytes | At most 4 times Yjs: about 97 bytes |
+| Heap after all edits, automerge-paper | 75.0 MB, 18.8 to 20.5 times Yjs | Yjs, 3.66 to 4.00 MB | At most 3 times Yjs: about 11 to 12 MB |
+
+Why these and not "equal to Yjs": B8 keeps JSON, and the envelope of a Dipper frame alone is 49 bytes, twice a whole Yjs update. Four times Yjs needs the op itself to shrink from about 230 bytes to about 50. For the heap, the text structure alone is about 4.3 to 5.6 MB (sections "What the text of deleted characters costs" and "automerge-paper" above), so 12 MB leaves about 6 MB for the history kept as runs. That the history fits in 6 MB is a guess until B8 is designed. `npm run bench:yardstick` is the check: B8 is done when it prints numbers under both.
 
 ## What these numbers do not show
 
