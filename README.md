@@ -66,7 +66,8 @@ This starts the relay on port 8787 and the pages on port 5173. Open http://local
 
 | Page | What it shows |
 | --- | --- |
-| `http://localhost:5173/?doc=demo` | The editor. Add `&editor=textarea` for the fallback editor. |
+| `http://localhost:5173/` | The start page: the documents opened in this browser, newest first, and a New document button. |
+| `http://localhost:5173/?doc=demo` | The editor on the document `demo`. Add `&editor=textarea` for the fallback editor. |
 | `http://localhost:5173/compare.html` | The same concurrent edits under RGA and under FugueMax, side by side. For study, not shipped. |
 | `http://localhost:5173/lab.html` | One fuzz seed, step by step. For study, not shipped. |
 
@@ -143,7 +144,7 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 
 ## What is not proven and not done
 
-- The pages are tested in headless Chromium only, and only in CI (15 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
+- The pages are tested in headless Chromium only, and only in CI (16 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
 - The tree store and the FugueMax list form are tested against simpler versions (10,000 seeds per ordering, a real trace), not proven equal to them.
 - No auth, no Origin check, no back pressure and no rate limits on the relay. It is a demo relay for a trusted network.
 - The op log is never truncated and tombstones are never collected.
