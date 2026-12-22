@@ -433,7 +433,7 @@ Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md
 
 - No grouping. Each `record` is one step, so typing "hello" key by key is five steps until B12 groups typed runs.
 - The lists live in memory. A reload clears them.
-- The manager is tied to one `Doc`. A client that starts over on a new `Doc` (B4) needs a new manager and loses its list.
+- The manager is tied to one `Doc`. A client that starts over (B4) keeps its `Doc` and so keeps its list: see "Start over".
 - Undo of a very large action is slow in step with its size: about 60 ms for 50,000 characters on the test machine. Compact ops (B8) are the fix, not anything in undo.
 
 ## Undo keys in the editors
@@ -667,6 +667,53 @@ Brief B9. Nothing changes for a person using Dipper: the relay takes its snapsho
 **Cost, when the rule is on.** The time per logged byte spent on snapshots stays the same as the document grows, since both the cost of a build and the wait for the next one grow with the document. The constant is what the benchmark shows: 1.4 to 10 times the whole run.
 
 **Tests.** `packages/server/test/snapshot.test.ts`, "by the bytes of the log, when the relay is told a factor", written before the code: a table for the rule (never before the fewest ops, due at `k` times the bytes, not due one byte under). One writer types 50,000 characters in 2,500 batches and the guarantee above is checked after each batch. A relay that is stopped partway and started again takes every later snapshot at the same point as one that never stopped. The store call is in the shared store tests (`packages/server/test/store-contract.ts`), which both stores pass: the count is the same after close and open, and a character of 2 bytes counts as 2. Four planted faults in the relay were each caught by these tests.
+
+## Start over
+
+Brief B4. Nothing changes for a person using Dipper yet: no log is cut, so no document has a base and no client is told to start over. B5 turns this on.
+
+**The problem.** B5 will cut old ops out of the relay's log. The log then begins at a base: a version below which the ops exist only inside a snapshot. A client that comes back with a version below the base, for any agent, lacks ops that the relay can no longer send one by one. And a snapshot cannot simply be merged into a document that already holds something. A snapshot has no delete ops, only the marks they left, so a document cannot count them into its version.
+
+**What was built: `Doc.startOver(snapshot, ops)`.** The document builds a new state from the relay's snapshot and the ops after it, applies on top every op it held that the relay lacks, and then takes that state as its own. In order:
+
+1. A new empty state loads the snapshot and applies the ops after it. It now equals the relay.
+2. Every op the old state applied beyond the relay's version is applied on top (`opsSince`). These are the edits made here that the relay has not logged. Their causes are in the relay's ops or in the same list, so each of them applies.
+3. Ops that were waiting in the old state for an op that never arrived are handed over too. They wait on, or apply if the relay brought what they need.
+4. The document swaps its state for the new one and tells its listeners once: one `load` change with the whole new text, and only if the visible text changed.
+
+**This is not what the brief sketched, on purpose.** The brief said: make a new `Doc` from the snapshot, apply the client's own unacked ops from the offline queue, and rebind the editor to the new `Doc`. Three reasons for doing it inside the document.
+
+1. Nothing is lost. The brief's way keeps only what the queue holds, and drops every other op that the client has and the relay lacks, with any own edit that builds on one of them. `startOver` keeps all of them.
+2. No ID is ever used twice. The document goes on under the same agent, so its next op must get the next seq. That holds because the new state contains every op this agent ever made here. With only the queue, an own op that the relay had acked and later lost would be gone, the count would go back, and the next edit would get an ID that other replicas still hold for another character. Those documents would then differ for good with no error.
+3. Nothing has to be rebound, and nothing is read from disk. The `Doc` object stays the same. The editor binding, the carets, the undo list and the offline queue all name characters by ID, and every ID is still there, so they keep working. Both editor bindings already replace their whole text on a `load` change. Reading the queue from IndexedDB takes time during which the person can type, and those keys would have to be caught. `startOver` is one call with no wait in it.
+
+**What it guarantees.** After `startOver` the document is what a replica is that applied the relay's ops and this document's ops: the same items in the same order, the same visible text, and for each agent the higher of the two versions. The clock (`maxLamport`) is past every op it holds. `opsSince` of the relay's version gives exactly the kept ops, in causal order, ready to send. The call changes everything or nothing: if it throws, the document is as it was.
+
+**When it refuses.** A document that was itself loaded from a snapshot holds the ops below that snapshot only as a snapshot. If the relay now lacks one of those, the document cannot take it out to carry it over, and starting over without it would lose text. `startOver` throws, and the sync client waits and tries again later with the notice "the relay lacks ops that this document was loaded without", exactly as it already does for a plain handshake in that state. This needs a relay that lost part of its log.
+
+**The edge case of ops of other agents.** The brief asked for a note on the ops of other agents that a client holds and the relay lacks, which its own design drops. Here they are not dropped. They are in the list of step 2 like the client's own ops, they are applied on top, and the handshake sends them to the relay, which checks each one as it checks any op. Where they cannot be carried over, the client does not start over at all (see above), so they are not dropped then either.
+
+**Known limit: after a start over, a client cannot fill a lost log in again.** A document that started over holds every op below the snapshot only as a snapshot, its own ops too. Before, a client that never loaded a snapshot held every op one by one and could give them all back to a relay that had lost its whole log. If a relay loses its whole log after its clients have started over, there may be no client left that can, and they wait: each keeps its text and its unsent edits, but the document does not come back together through the relay. The same was already true for every tab that opened a document from a snapshot, which is every tab that opened a document someone else had written in. What protects a document is the relay's disk and its backup, not the clients. The random test below therefore restarts the relay with a moving base, but does not lose its log in those runs.
+
+**The relay's side.** The relay has a new option `baseOf(docName)`, which answers where the log of a document begins, or null. Nothing cuts a log yet, so by default the answer is always null. It is the test hook the brief asked for, and B5 replaces it with the base it keeps on disk. A `hello` that is not empty and is below the base for any agent gets a `welcome` with `startOver: true`, the newest snapshot, and every op after it. Not only the ops the client lacks: the client builds on the snapshot, so it needs all of them, also those it said it holds. If the newest snapshot does not hold everything below the base, the relay takes one first. If it has none and cannot take one, it sends ops as for any other client. That is correct today because the whole log is still there. B5 must change that last step: after a cut, the base snapshot on disk is what it falls back to. A client that says it has nothing still gets a plain snapshot, as before.
+
+**Protocol.** Version 6. A `welcome` may carry `startOver: true`, and only together with a snapshot.
+
+**The page.** The page remembers its own selection by the IDs of the characters it sits after, which it already works out for the other tabs. After a start over it puts the selection back on those characters with a new editor method, `select`. Every character is still in the document, so the brief's fallback "else at the start" is kept in the code but is not expected to run.
+
+**Cost.** In time: one snapshot load, one pass over the old list of ops, the kept ops applied again, and the whole text read twice. Measured in `docs/BENCHMARKS.md`, "Start over": 135 to 214 ms for automerge-paper, against 102 to 123 ms for loading the same snapshot into an empty document. In memory: the new state is built next to the old one, so for the length of the call the document is held twice. After the call the old state is free to be collected, and the document keeps fewer single ops than before, because those below the snapshot are gone from its list.
+
+**Tests.**
+
+- `packages/core/test/start-over.test.ts`, 14 tests, most of them written before the code. The document ends equal to a replica that applied the ops of both sides, on 300 random histories under each ordering. The agent goes on with its next seq and a clock past every op. Listeners hear one `load` change, or nothing when the text stays the same. Waiting ops are kept. A caret kept by ID is on the same character afterwards. The undo list still works. The two refusals change nothing.
+- `packages/server/test/start-over.test.ts`, 8 tests on the relay: who is told to start over and who is not, that the welcome holds the whole document, that a snapshot is taken when none reaches the base, and the two cases where it sends ops as before.
+- `packages/server/test/offline.test.ts`, the two tests the brief names, written first, and one for a client that is exactly at the base. They run the real relay, sync client and offline queue.
+- `packages/client/test/sync.test.ts`, 6 tests on the sync client, with the wait when it cannot start over and the known limit above.
+- `packages/client/test/history-editors.test.ts`: both editor bindings show the new text, undo and redo still work, and typing goes on.
+- `packages/server/test/sync-fuzz.test.ts` runs its 300 seeds two more times with a base that moves at random points to the newest snapshot the relay saved. In one run the base moved 1,776 times and 1,554 clients started over, and every run ended with all clients equal to each other and to the log.
+- Ten faults were planted in the new code, one at a time. The tests caught nine. For the tenth, a clock that stays behind after a start over, a test was added, and it catches it now.
+
+**Not checked.** The caret and the editor after a start over in a real browser. The browser tests cannot make a relay with a base until B5 cuts a log for real.
 
 ## Tooling
 

@@ -18,7 +18,7 @@ import each other. `imports.test.ts` in each package's `test` folder fails when 
 
 | Name | File | Between |
 | --- | --- | --- |
-| `Doc` | `packages/core/src/doc.ts` | Everything and the document: `insert`, `delete`, `apply`, `applyAll`, `onChange`, `onSettled`, `snapshot`, `loadSnapshot`, `anchorAt`, `posOfAnchor` |
+| `Doc` | `packages/core/src/doc.ts` | Everything and the document: `insert`, `delete`, `apply`, `applyAll`, `onChange`, `onSettled`, `snapshot`, `loadSnapshot`, `startOver`, `anchorAt`, `posOfAnchor` |
 | `Integrate` | `packages/core/src/integrate/types.ts` | `Doc` and an ordering (`fuguemax.ts`, `rga.ts`) |
 | `ItemStore` | `packages/core/src/store/types.ts` | `Doc`, an ordering, and a store (`tree.ts`, `linear.ts`) |
 | `OpLogStore`, `OpLogStores` | `packages/server/src/store/types.ts` | The relay and where it saves (`file.ts`, `memory.ts` for tests) |
@@ -41,6 +41,7 @@ The requirements are in [SYSTEM-DESIGN.md](SYSTEM-DESIGN.md), section 2. Paths a
 | FR6 | One ordering per document | `core/src/integrate/`, `client/src/orderings.ts`, `server/src/relay.ts` (`algorithm-mismatch`) |
 | FR7 | Connection state and unsent edits | `client/src/sync.ts` (`status`, `pending`), `client/src/status.ts` |
 | FR8 | Compare page and fault lab, not in the product | `client/src/pages/`, `core/src/sim/`, `core/src/scenarios.ts`, `client/src/product.ts` |
+| FR10 | A client that was away too long starts over | `core/src/doc.ts` (`startOver`), `core/src/protocol.ts` (`startOver` in `welcome`), `server/src/relay.ts` (`onHello`, `baseOf`), `client/src/sync.ts` |
 | FR11 | Undo and redo | `core/src/undo.ts`, `client/src/history.ts`, both editors |
 | FR21 | Titles | `core/src/protocol.ts` (`meta`, `cleanTitle`), `server/src/relay.ts` (`onMeta`), `client/src/title.ts` |
 | FR22 | Start page | `client/src/start-page.ts`, `client/src/doc-list.ts`, `client/src/indexeddb-storage.ts` |
@@ -76,4 +77,5 @@ it. "None" means the note does not say it yet.
 | Snapshot as runs | `snapshot.ts` | M6, Snapshots | None | "What it costs, measured" | None |
 | Carets as character IDs | `presence.ts` | M6, Presence | "Why carets are character IDs and not indexes" | None | None |
 | Undo and redo | `undo.ts` | Undo | "What it guarantees" | "Cost" | "Tests" |
+| Start over from a snapshot | `doc.ts` (`startOver`) | Start over | "What it guarantees" | "Cost" | "Tests" |
 | Fuzzer and shrinker | `sim/` | M2 | "What a run checks" | "Measured cost" | "The fuzzer is tested against planted bugs" |
