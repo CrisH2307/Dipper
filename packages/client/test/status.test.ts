@@ -20,9 +20,7 @@ describe('status text', () => {
   })
 
   it('shows the reason the relay gave', () => {
-    expect(refusalText('unsupported-version: expected protocol version 1')).toBe(
-      'The relay refused this replica: unsupported-version: expected protocol version 1.',
-    )
+    expect(refusalText('bad-message: malformed ops')).toBe('The relay refused this replica: bad-message: malformed ops.')
     expect(refusalText(undefined)).toContain('no reason given')
   })
 
@@ -47,6 +45,12 @@ describe('status text', () => {
     expect(named.split('\n')[0]).toBe('Delete "Kế hoạch" (abcd2345abcd2345) for everyone?')
     expect(named).toContain('Nobody will be able to open it after this')
     expect(deleteConfirmText(null, 'notes').split('\n')[0]).toBe('Delete "Untitled" (notes) for everyone?')
+  })
+
+  it('says to reload when the page and the relay speak different protocol versions', () => {
+    const text = refusalText('unsupported-version: the relay does not speak protocol version 5')
+    expect(text).toContain('different versions of Dipper')
+    expect(text).toContain('Reload the page')
   })
 
   it('says what to do when the replica ID is taken', () => {
