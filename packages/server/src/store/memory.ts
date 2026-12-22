@@ -1,6 +1,6 @@
 import type { Op } from '@dipper/core'
-import type { LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
-import { assertFits } from './types.ts'
+import type { DocRecord, LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
+import { assertFits, assertRecord } from './types.ts'
 
 interface SavedLog {
   readonly algorithm: string
@@ -15,6 +15,8 @@ interface SavedLog {
  */
 export class MemoryStores implements OpLogStores {
   private readonly logs = new Map<string, SavedLog>()
+  /** Records by document, as JSON text. Apart from the logs: a document can have a record and no ops. */
+  private readonly records = new Map<string, string>()
   private readonly opened = new Set<string>()
 
   open(docName: string, algorithm: string): OpLogStore {
@@ -53,6 +55,15 @@ export class MemoryStores implements OpLogStores {
       loadSnapshot: (): SavedSnapshot | null => {
         check()
         return log.snapshot === null ? null : (JSON.parse(log.snapshot) as SavedSnapshot)
+      },
+      saveRecord: (record: DocRecord): void => {
+        check()
+        this.records.set(docName, JSON.stringify(assertRecord(record, docName)))
+      },
+      loadRecord: (): DocRecord | null => {
+        check()
+        const text = this.records.get(docName)
+        return text === undefined ? null : (JSON.parse(text) as DocRecord)
       },
       close: (): void => {
         closed = true
