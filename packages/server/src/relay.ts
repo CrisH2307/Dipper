@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
-import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue } from './snapshot.ts'
+import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue, snapshotRetryWait } from './snapshot.ts'
 import type { DocRecord, OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
 /** One client as the relay sees it. The socket code implements this, tests fake it. */
@@ -54,6 +54,15 @@ interface Room {
   snapshot: SavedSnapshot | null
   /** The record as the store holds it, or null for a document that has none yet. */
   record: DocRecord | null
+  /** Snapshots that failed since the last one that worked. */
+  snapshotFailures: number
+  /**
+   * After a failure: the log size from which a snapshot may be tried again.
+   * 0 when nothing is being waited for. Kept in memory only, so a document
+   * that is unloaded, or a relay that restarts, forgets the wait and tries at
+   * once. That costs one more try, which is fine.
+   */
+  snapshotRetryAt: number
 }
 
 type Verdict =
@@ -315,14 +324,28 @@ export class Relay {
     }
   }
 
-  /** Build and save a snapshot of the whole log. A failure costs a longer join, nothing else. */
+  /**
+   * Build and save a snapshot of the whole log. A failure costs a longer
+   * join, nothing else.
+   *
+   * After a failure (a full disk, say) nothing is tried again until the log
+   * has grown by a wait that doubles with each failure in a row. Without it,
+   * every batch of ops would build the whole document again only to fail the
+   * same way. Every caller comes through here, so the wait holds for all of
+   * them: ops arriving, a join with nothing, and the last client leaving.
+   */
   private takeSnapshot(room: Room): void {
+    if (room.log.size < room.snapshotRetryAt) return
     try {
       const saved = buildSnapshot(room.log, room.snapshot)
       if (saved === null || saved === room.snapshot) return
       room.log.saveSnapshot(saved)
       room.snapshot = saved
+      room.snapshotFailures = 0
+      room.snapshotRetryAt = 0
     } catch (e) {
+      room.snapshotFailures += 1
+      room.snapshotRetryAt = room.log.size + snapshotRetryWait(room.snapshotFailures, this.snapshotEvery)
       this.onSnapshotError(room.name, e)
     }
   }
@@ -353,7 +376,7 @@ export class Relay {
       log.close()
       throw e
     }
-    const room: Room = { name, log, logged, sessions: new Map(), snapshot, record: kept }
+    const room: Room = { name, log, logged, sessions: new Map(), snapshot, record: kept, snapshotFailures: 0, snapshotRetryAt: 0 }
     this.rooms.set(name, room)
     return room
   }

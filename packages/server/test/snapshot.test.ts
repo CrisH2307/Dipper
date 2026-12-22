@@ -3,7 +3,7 @@ import { Doc, rgaIntegrate } from '@dipper/core'
 import type { Integrate, Op, Version } from '@dipper/core'
 import { Relay } from '../src/relay.ts'
 import type { RelayOptions } from '../src/relay.ts'
-import { SNAPSHOT_EVERY, SNAPSHOT_GROWTH, buildSnapshot, snapshotDue } from '../src/snapshot.ts'
+import { SNAPSHOT_EVERY, SNAPSHOT_GROWTH, SNAPSHOT_RETRY_CAP, buildSnapshot, snapshotDue, snapshotRetryWait } from '../src/snapshot.ts'
 import { MemoryStores } from '../src/store/memory.ts'
 import type { OpLogStore, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
 import { Conn, frame, history } from './helpers.ts'
@@ -400,6 +400,12 @@ describe('relay snapshots', () => {
       relay.disconnect(writer.conn)
       expect(state.attempts).toBe(8)
       expect(saved().snapshot?.seq).toBe(32 * EVERY)
+    })
+
+    it('doubles the wait with each failure in a row, up to 64 intervals', () => {
+      expect([1, 2, 3, 4, 5, 6, 7].map((failures) => snapshotRetryWait(failures, 1000))).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 64_000])
+      expect(SNAPSHOT_RETRY_CAP).toBe(64)
+      for (const failures of [8, 20, 2000]) expect(snapshotRetryWait(failures, 1000)).toBe(64_000)
     })
 
     it('tries nothing during the wait, not for a join with nothing and not when the last client leaves, and the join still gets every op', () => {
