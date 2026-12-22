@@ -4,7 +4,8 @@
 //
 // The relay wants port 8787 and the pages want 5173. When another program
 // has one of them, the next free port is used, and the pages are told where
-// the relay is. A port named in PORT is used as given.
+// the relay is. A port named in PORT (the relay) or PAGES_PORT (the pages) is
+// used as given.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -43,7 +44,7 @@ const pickPort = async (what, wanted) => {
   return port
 }
 const relayPort = process.env.PORT || String(await pickPort('the relay runs', 8787))
-const pagesPort = String(await pickPort('the pages are', 5173))
+const pagesPort = process.env.PAGES_PORT || String(await pickPort('the pages are', 5173))
 say('dev', `open http://localhost:${pagesPort}/?doc=demo (relay on port ${relayPort})`)
 
 const commands = [
