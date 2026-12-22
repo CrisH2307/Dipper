@@ -23,6 +23,8 @@ describe('protocol', () => {
       { ...base, t: 'welcome', doc: 'notes', version: { ann: 3, bob: 1 }, ops, meta: { title: 'Kế hoạch' } },
       { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } },
       { ...base, t: 'meta', title: 'Notes for Monday' },
+      { ...base, t: 'delete' },
+      { ...base, t: 'error', code: 'gone', message: 'document notes was deleted' },
       { ...base, t: 'ops', ops },
       { ...base, t: 'ack', version: { ann: 3 } },
       { ...base, t: 'error', code: 'algorithm-mismatch', message: 'this document uses rga' },
