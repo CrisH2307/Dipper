@@ -500,3 +500,11 @@ A connection can stop carrying data without closing, for example when a laptop s
 Checked: `npm run build`, `npm run typecheck`, `npm test` (47 files, 712 tests pass, 19 of them new), `npm run fuzz` (10,000 seeds for each ordering). The new client tests move a clock by hand. Two more run against the real relay with real time and short limits (ping every 10 ms, give up after 30 ms). The tests were written before the code and failed first, except those two.
 
 Not checked here: anything in a browser. A real silent link (sleep, dropped Wi-Fi), a hidden tab in Chrome and a tab from the older version were not tried by hand. The 15 and 30 second limits themselves ran only on a clock the tests move.
+
+## A snapshot that failed to save waits before the next try, B1 (2026-12-22)
+
+When the relay cannot save a snapshot, for example on a full disk, it used to build the whole document again with every batch of edits and fail again each time. That made a full disk slow the relay down more the larger the document was. Now a failure starts a wait: the next try comes after 1,000 more logged edits, then 2,000, then 4,000, doubling up to 64,000. A snapshot that works resets the wait. Nothing changes for a person using Dipper while the disk is fine. Notes: `docs/DESIGN.md`, M6, "When one fails".
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (47 files, 716 tests pass, 4 of them new), `npm run fuzz` (10,000 seeds for each ordering). The three tests on the relay were written before the code and failed first: 20 tries became 5. `npm run bench:relay` was run twice before and twice after. For 320,000 ops: 1,536 and 1,384 ms before, 1,555 and 1,581 ms after. The runs on this machine differ by 10 to 30 percent from one to the next, so no difference can be read from them. The change adds one comparison of two numbers each time a snapshot is considered.
+
+Not checked here: a disk that is really full. The tests use a store that refuses to save.

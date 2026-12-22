@@ -434,7 +434,7 @@ Cassandra or a CDN. They answer traffic and features Dipper does not have.
 | --- | --- | --- |
 | Relay crashes mid batch | The half written last line is dropped on open. Clients resend what was not acked | None |
 | Relay restarts | Snapshot may be up to a third of the log behind. First empty join waits one build | None needed. After B9 the gap is at most `k` snapshots of bytes |
-| Disk full when saving a snapshot | Retried with every batch of ops, which is slow on a large document | B1: wait before the next try |
+| Disk full when saving a snapshot | Built (B1): after a failure the next try waits for 1,000 more logged ops, then twice that, up to 64,000 | None |
 | Link goes silent without closing | Built (B2): the client pings every 15 s, and closes and retries a socket on which nothing arrived for 30 s | The relay side is B15 |
 | Tab killed right after a keystroke | That keystroke may be lost (IndexedDB write is async) | Accepted limit |
 | Relay loses its log | A client with full history refills it. A client that began from a snapshot waits for one | After B5, only clients holding history past the base help (section 6.3) |
