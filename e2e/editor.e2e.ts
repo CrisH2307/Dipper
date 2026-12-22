@@ -109,3 +109,78 @@ test('edits made offline are kept in IndexedDB and sent after a reload', async (
   await expect.poll(() => storedOps(b)).toBe(0)
   await expect(b.locator('#pending')).toHaveText('Every local op is acknowledged by the relay.')
 })
+
+test('a rename in one tab shows in the other, survives a reload, and changes no address', async ({ context }) => {
+  const docName = newDocName()
+  const a = await openTab(context, docName)
+  const b = await openTab(context, docName)
+  const addresses = [a.url(), b.url()]
+  const titleA = a.locator('#title')
+  const titleB = b.locator('#title')
+
+  // A document nobody named: an empty field that says "Untitled", and a tab named the same.
+  await expect(titleA).toBeEnabled()
+  await expect(titleA).toHaveValue('')
+  await expect(titleA).toHaveAttribute('placeholder', 'Untitled')
+  await expect(a).toHaveTitle('Dipper: Untitled')
+
+  // Enter sends the title, trimmed, and moves on to the editor. The other tab shows it without a reload.
+  await titleA.fill('  Kế hoạch tuần này  ')
+  await titleA.press('Enter')
+  await expect(titleA).toHaveValue('Kế hoạch tuần này')
+  await expect(titleB).toHaveValue('Kế hoạch tuần này')
+  await expect(a).toHaveTitle('Dipper: Kế hoạch tuần này')
+  await expect(b).toHaveTitle('Dipper: Kế hoạch tuần này')
+  await expect(content(a)).toBeFocused()
+
+  // Leaving the field sends it too. The last rename wins in both tabs.
+  await titleB.fill('Second name')
+  await content(b).click()
+  await expect(titleA).toHaveValue('Second name')
+  await expect(a).toHaveTitle('Dipper: Second name')
+
+  // A title is text. Markup in it is shown as typed and never run.
+  const markup = '<img src=x onerror="document.body.dataset.ran=1"> & <b>bold</b>'
+  await titleA.fill(markup)
+  await titleA.press('Enter')
+  await expect(titleB).toHaveValue(markup)
+  await expect(b).toHaveTitle(`Dipper: ${markup}`)
+  expect(await b.evaluate(() => document.body.dataset.ran)).toBeUndefined()
+  expect(await b.locator('b').count()).toBe(0)
+
+  // Nothing but spaces is not a title, and Escape drops what was typed: the field goes back.
+  await titleA.fill('   ')
+  await titleA.press('Enter')
+  await expect(titleA).toHaveValue(markup)
+  await titleA.fill('never sent')
+  await titleA.press('Escape')
+  await expect(titleA).toHaveValue(markup)
+  await titleB.fill('Final title')
+  await titleB.press('Enter')
+  await expect(titleA).toHaveValue('Final title')
+
+  // A rename needs the relay, so the field is closed while offline.
+  await a.locator('#offline').click()
+  await expect(titleA).toBeDisabled()
+  await a.locator('#offline').click()
+  await expectLive(a)
+  await expect(titleA).toBeEnabled()
+
+  // The relay keeps the title: a reload of both tabs and a tab that joins late all show it.
+  await a.reload()
+  await b.reload()
+  await expectLive(a)
+  await expectLive(b)
+  await expect(a.locator('#title')).toHaveValue('Final title')
+  await expect(b.locator('#title')).toHaveValue('Final title')
+  await expect(a).toHaveTitle('Dipper: Final title')
+  const c = await openTab(context, docName)
+  await expect(c.locator('#title')).toHaveValue('Final title')
+
+  // The title is not part of the address: no link changed.
+  expect([a.url(), b.url()]).toEqual(addresses)
+  // Typing still works next to a title.
+  await content(a).pressSequentially('text')
+  await expect.poll(() => editorText(c)).toBe('text')
+})
+
