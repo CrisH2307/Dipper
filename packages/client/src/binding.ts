@@ -1,9 +1,9 @@
 import { Annotation, ChangeSet, EditorState, Text, Transaction } from '@codemirror/state'
 import type { ChangeSpec, EditorSelection, Extension, TransactionSpec } from '@codemirror/state'
-import type { Doc, Op, TextChange } from '@dipper/core'
+import type { Doc, Op, Removed, TextChange } from '@dipper/core'
 import { codePointCount, codePointToUtf16, isLoneSurrogate, splitsPair, unitsAt } from './text/codepoints.ts'
-import { applyEdit } from './text/diff.ts'
-import type { TextEdit } from './text/diff.ts'
+import { applyRecorded } from './text/diff.ts'
+import type { RecordEdit, TextEdit } from './text/diff.ts'
 import { PairIndex } from './text/pairs.ts'
 
 /**
@@ -236,9 +236,10 @@ export interface Binding {
 
 /**
  * Bind an editor to a `Doc`. The editor must already show `doc.text()` (use
- * `toText`) and include `bindingExtension`.
+ * `toText`) and include `bindingExtension`. `record` is told about each
+ * transaction that changed the `Doc`, once, for the undo list.
  */
-export const bindDoc = (doc: Doc, host: BindingHost): Binding => {
+export const bindDoc = (doc: Doc, host: BindingHost, record?: RecordEdit): Binding => {
   const start = doc.text()
   if (host.state().doc.toString() !== start) throw new Error('the editor must start with the text of the document')
   // Follows every change below, local or remote, so no position has to be found by reading the text.
@@ -275,19 +276,31 @@ export const bindDoc = (doc: Doc, host: BindingHost): Binding => {
       if (!tr.docChanged || tr.annotation(fromDoc) === true) return []
       // Neither the `Doc` nor the pair positions have taken this transaction yet.
       const edits = localEdits(tr, pairs)
+      const before = tr.startState.doc
       const made: Op[][] = []
+      const removed: Removed[] = []
       writing = true
       try {
         for (let i = edits.length - 1; i >= 0; i--) {
           const edit = edits[i]!
-          made.push(applyEdit(doc, edit))
+          // The pair positions have taken only the edits behind this one, so offsets up to its end are still those of `before`.
+          const deleted =
+            edit.deleteCount === 0
+              ? ''
+              : before.sliceString(offsetOfCodePoint(before, edit.pos, pairs), offsetOfCodePoint(before, edit.pos + edit.deleteCount, pairs))
+          const done = applyRecorded(doc, edit, deleted)
+          made.push(done.ops)
+          for (const run of done.removed) removed.push(run)
           pairs.splice(edit.pos, edit.deleteCount, edit.insert)
         }
       } finally {
         writing = false
       }
       check(tr.newDoc)
-      return made.flat()
+      const ops = made.flat()
+      // One transaction is one action, however many places it changed.
+      if (ops.length > 0) record?.(ops, removed)
+      return ops
     },
     pairs,
     destroy() {

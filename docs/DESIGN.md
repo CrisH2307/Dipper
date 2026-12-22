@@ -260,7 +260,9 @@ The risk of C is that it is state beside the text. If one change misses the list
 
 **`npm run dev`.** `scripts/dev.mjs` starts the relay and Vite as plain node child processes, prefixes their output, and stops both when either exits (SIGTERM, then SIGKILL after 3 s). No extra dependency for process management.
 
-**The undo keys do nothing.** A browser test showed that "no undo" was not true: with no history extension, Chromium ran its own undo on the page. Ctrl+Z took back the last character typed in that tab, and CodeMirror turned that into a delete op. The browser's undo list knows nothing about edits from other tabs and differs between browsers, so what a second Ctrl+Z does after remote text arrived is not something this code controls. Options:
+**A taken port does not stop `npm run dev`.** Port 5173 is the default of every Vite project and 8787 that of other tools, so another program often has one. The script first asks whether anything accepts a connection on each port (`packages/server/src/free-port.ts`), takes the next free one if so, and prints the address to open. It asks by connecting, not by listening: whether a second listener is refused depends on the system, a connection that is accepted does not. A moved relay port reaches the pages as `VITE_RELAY_PORT`, so the bare address still finds the relay. A port named in `PORT` is used as given. `npm run dev:client` alone still fails on a taken port, as before. The browser tests start `npm run dev` and expect port 5173: on a machine where that port is taken they would talk to the other program, as they did before this change.
+
+**The undo keys did nothing until brief B12.** They now undo by ID, see "Undo keys in the editors" below. The first choice is kept here as it was made. A browser test showed that "no undo" was not true: with no history extension, Chromium ran its own undo on the page. Ctrl+Z took back the last character typed in that tab, and CodeMirror turned that into a delete op. The browser's undo list knows nothing about edits from other tabs and differs between browsers, so what a second Ctrl+Z does after remote text arrived is not something this code controls. Options:
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -273,7 +275,7 @@ Choice: B, because A cannot be defended and C is a feature that has to be asked 
 Known limits:
 
 - The DOM glue and the CSS are not covered by tests. Everything below them is.
-- No undo. CodeMirror's history extension is not loaded, and the CRDT has no undo of its own. Both editors cancel the browser's own undo and redo (see "The undo keys do nothing" below).
+- Undo is the project's own, by ID ("Undo" and "Undo keys in the editors" below). CodeMirror's history extension is not loaded, and the browser's own undo and redo stay cancelled in both editors.
 - Remote cursors are described in the M6 section.
 
 ## M6: Offline edits, snapshots and presence
@@ -380,7 +382,7 @@ Building is synchronous, so it blocks the relay's event loop for that long: 33 m
 
 ## Undo
 
-Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md`, section 6.8. This section says how `packages/core/src/undo.ts` does it. No editor uses it yet. The keys come with brief B12.
+Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md`, section 6.8. This section says how `packages/core/src/undo.ts` does it. The editors use it since brief B12, see "Undo keys in the editors".
 
 **The interface.** `UndoManager` wraps one `Doc`. The caller gives it each local action with `record(ops, removed)`: the ops that `Doc.insert` and `Doc.delete` returned, and for deleted text one `{ anchor, text }` per run, read before the delete (`Doc.anchorAt(pos)` and the text itself). `undo()` and `redo()` change the `Doc` and return the new ops, which the caller sends like any local edit. One `record` call is one step, so a replace (a delete and an insert) is undone by one key press.
 
@@ -419,6 +421,39 @@ Why undo works by ID, and the options turned down, are in `docs/SYSTEM-DESIGN.md
 - The lists live in memory. A reload clears them.
 - The manager is tied to one `Doc`. A client that starts over on a new `Doc` (B4) needs a new manager and loses its list.
 - Undo of a very large action is slow in step with its size: about 60 ms for 50,000 characters on the test machine. Compact ops (B8) are the fix, not anything in undo.
+
+## Undo keys in the editors
+
+Brief B12. `packages/client/src/history.ts` holds everything the two editors share. The editors only connect events to it.
+
+**What is one step.** The core's `UndoManager` makes one step per `record` call. `History` decides when to call it:
+
+- One local action is one step: one CodeMirror transaction, however many places it changes, or one input of the textarea. A replace is a delete and an insert in one step.
+- Single characters typed one behind the other, less than 500 ms apart, are one step. The pause counts from the last key. A paste, a delete, a caret move or a pause ends the step. 500 ms is the default of Yjs (`docs/SYSTEM-DESIGN.md`, section 6.9).
+- Everything typed while an input method composes is one step, and only what is left at the end counts.
+
+**The open step is held back.** `History` keeps the step that still takes actions and hands it to the `UndoManager` as one `record` when it closes. Undo, redo and every other look at the list close it first. The other choice was to let the core merge a new action into its newest entry. That would put a rule about typing into the core, which should know nothing about keys or time.
+
+**Input methods need the net change.** Composing rewrites its own text: "n" becomes "に", "tie" becomes "tiế". Each rewrite is a delete and an insert. Recorded as they come, an undo would take out the final text and bring the half typed one back, because undo of a delete puts its text back. So inside a composing step, a delete of a character that the same step put in removes both from the step. What remains is the final text, plus any text from before that the composition replaced.
+
+**Who is "at adjacent positions".** The next character continues the step when it sits where a caret behind the last typed character would be (`Doc.posOfAnchor` of that character's ID). So text from someone else that lands elsewhere does not break the step, and the check needs no position bookkeeping.
+
+**One key press, one step.** A key can reach an editor twice: as `keydown` and as the `beforeinput` that announces the browser's own undo. Both editors take the keys on `keydown` and cancel the event, so the browser sends no `beforeinput` for it. `beforeinput` with `historyUndo` or `historyRedo` still arrives for the Edit menu, the right click menu and gestures. It runs the same undo and is cancelled too, so the browser's own undo never runs. The keys are not put in CodeMirror's keymap: one function, `historyKey`, reads them for both editors, and it has its own tests.
+
+**Which keys.** Exactly one of Ctrl and Cmd, with Z for undo, and Shift+Z or Y for redo. Never with Alt, because AltGr arrives as Ctrl+Alt and types a character. On a layout without Latin letters the physical key decides.
+
+**How the editor learns what undo did.** Undo changes the `Doc`, and the binding shows that change as it shows any change of the document. Nothing new was needed there. The bindings gained one thing: they report each local action with its ops and the text it deleted. That text is read from the editor, which still shows it at that moment, and its anchor from the `Doc` before the delete.
+
+**The caret after undo.** `undo()` and `redo()` return a position: behind the rightmost character that came back, or where the last removed character was. The editor puts the caret there and scrolls to it.
+
+**Tests.** `packages/client/test/history.test.ts` (19 tests, with a clock the test moves by hand) and `packages/client/test/history-editors.test.ts` (7 tests through both bindings, including 40 seeds of random edits, undos and redos on two replicas). Three browser tests in `e2e/input.e2e.ts`.
+
+**Limits.**
+
+- The browser tests run in Chromium only, and only in CI.
+- Composing is tested without a browser, by feeding the steps a composition makes. No test drives a real input method.
+- The textarea tells a moved caret from a typed one by comparing it with where the last input left it. A browser that reports the selection before the input would end the step after every key. Chromium does not, and the browser test would fail if it did.
+- The list is lost on reload, and there is no undo button.
 
 ## Load test
 

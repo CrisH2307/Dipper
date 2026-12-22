@@ -46,46 +46,129 @@ test('keys that delete, and typing over a selection, make the same edits in the 
   await expect(a.locator('#pending')).toHaveText(ACKED)
 })
 
-test('the undo and redo keys change nothing in either editor: there is no undo', async ({ context }) => {
+test('the undo and redo keys take back and put back this tab\'s own typing, in both tabs', async ({ context }) => {
   const docName = newDocName()
   const a = await openTab(context, docName)
   const b = await openTab(context, docName)
-  const keys = ['ControlOrMeta+Z', 'ControlOrMeta+Shift+Z', 'ControlOrMeta+Y']
 
+  // A word typed without a pause is one step.
   await content(a).pressSequentially('hello')
   await expect.poll(() => editorText(b)).toBe('hello')
-  // An edit from the other tab in between: an undo that took this back would undo somebody else's typing.
-  for (let i = 0; i < 'hello'.length; i++) await content(b).press('ArrowRight')
-  await content(b).pressSequentially(' world')
+  await content(a).press('ControlOrMeta+z')
+  await expect.poll(() => editorText(a)).toBe('')
+  await expect.poll(() => editorText(b)).toBe('')
+  await content(a).press('ControlOrMeta+Shift+z')
+  await expect.poll(() => editorText(a)).toBe('hello')
+  await expect.poll(() => editorText(b)).toBe('hello')
+  // The other redo key.
+  await content(a).press('ControlOrMeta+z')
+  await expect.poll(() => editorText(b)).toBe('')
+  await content(a).press('ControlOrMeta+y')
+  await expect.poll(() => editorText(a)).toBe('hello')
+  await expect.poll(() => editorText(b)).toBe('hello')
+
+  // After a pause the next word is a step of its own, and one key press takes back one step, not two.
+  await a.waitForTimeout(800)
+  await content(a).pressSequentially(' world')
+  await expect.poll(() => editorText(b)).toBe('hello world')
+  await content(a).press('ControlOrMeta+z')
+  await expect.poll(() => editorText(a)).toBe('hello')
+  await a.waitForTimeout(300)
+  expect(await editorText(a), 'one key press is one step').toBe('hello')
+  expect(await editorText(b)).toBe('hello')
+
+  // Undo from a menu or a gesture arrives with no key, as an input the browser announces. It takes the same path
+  // and the browser's own undo is cancelled.
+  const cancelled = await content(a).evaluate(
+    (node) => !node.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true })),
+  )
+  expect(cancelled, 'the browser was told not to run its own redo').toBe(true)
   await expect.poll(() => editorText(a)).toBe('hello world')
+  await expect.poll(() => editorText(b)).toBe('hello world')
 
-  // Checked after every key. Before the editors cancelled it, Chromium took back the last typed character here.
-  for (const key of keys) {
-    await content(a).press(key)
-    await a.waitForTimeout(200)
-    expect(await editorText(a), `this tab after ${key}`).toBe('hello world')
-    expect(await editorText(b), `the other tab after ${key}`).toBe('hello world')
-  }
-
-  // The editor still takes edits afterwards. End first: this tab's caret is still where its own typing stopped, before " world".
+  // After undo the caret is where the change was, not at the end: the next character lands there.
+  for (let i = 0; i < 'world'.length; i++) await content(a).press('ArrowLeft')
+  await content(a).pressSequentially('XY')
+  await expect.poll(() => editorText(b)).toBe('hello XYworld')
   await content(a).press('End')
+  await content(a).press('ControlOrMeta+z')
+  await expect.poll(() => editorText(a)).toBe('hello world')
   await content(a).pressSequentially('!')
-  await expect.poll(() => editorText(b)).toBe('hello world!')
+  expect(await sameText(a, b)).toBe('hello !world')
   await expect(a.locator('#pending')).toHaveText(ACKED)
 
-  // The textarea editor ignores the keys too.
+  // With the connection cut, undo still works here and reaches the other tab once the connection is back.
+  await a.locator('#offline').click()
+  await content(a).press('ControlOrMeta+z')
+  await expect.poll(() => editorText(a)).toBe('hello world')
+  await expect(a.locator('#pending')).toHaveText('1 local op not acknowledged yet.')
+  expect(await editorText(b)).toBe('hello !world')
+  await a.locator('#offline').click()
+  await expect.poll(() => editorText(b)).toBe('hello world')
+  await expect(a.locator('#pending')).toHaveText(ACKED)
+})
+
+test('undo takes back only what this tab typed, not what another tab typed in the middle of it', async ({ context }) => {
+  const docName = newDocName()
+  const a = await openTab(context, docName)
+  const b = await openTab(context, docName)
+
+  await content(a).pressSequentially('abc')
+  await expect.poll(() => editorText(b)).toBe('abc')
+  await content(b).press('ArrowRight')
+  await content(b).pressSequentially('X')
+  await expect.poll(() => editorText(a)).toBe('aXbc')
+
+  await content(a).press('ControlOrMeta+z')
+  expect(await sameText(a, b)).toBe('X')
+  // The other tab has nothing of its neighbour's to take back, only its own X.
+  await content(a).press('ControlOrMeta+Shift+z')
+  expect(await sameText(a, b)).toBe('aXbc')
+  await content(b).press('ControlOrMeta+z')
+  expect(await sameText(a, b)).toBe('abc')
+  await expect(a.locator('#pending')).toHaveText(ACKED)
+  await expect(b.locator('#pending')).toHaveText(ACKED)
+})
+
+test('the undo and redo keys work in the textarea editor too', async ({ context }) => {
+  const docName = newDocName()
+  const a = await openTab(context, docName)
   const plain = await openTab(context, docName, '&editor=textarea')
   const area = plain.locator('#editor textarea')
+
+  await content(a).pressSequentially('base')
+  await expect(area).toHaveValue('base')
+  // The caret of the textarea is at the start.
   await area.pressSequentially('abc')
-  await expect.poll(() => editorText(a)).toContain('abc')
-  const typed = await area.inputValue()
-  expect(typed).toHaveLength('hello world!abc'.length)
-  for (const key of keys) {
-    await area.press(key)
-    await plain.waitForTimeout(200)
-    expect(await area.inputValue(), `the textarea after ${key}`).toBe(typed)
-    expect(await editorText(a), `the CodeMirror tab after ${key}`).toBe(typed)
-  }
+  await expect.poll(() => editorText(a)).toBe('abcbase')
+
+  await area.press('ControlOrMeta+z')
+  await expect(area).toHaveValue('base')
+  await expect.poll(() => editorText(a)).toBe('base')
+  await plain.waitForTimeout(300)
+  expect(await area.inputValue(), 'one key press is one step, and the text of the other tab stays').toBe('base')
+
+  await area.press('ControlOrMeta+Shift+z')
+  await expect(area).toHaveValue('abcbase')
+  await expect.poll(() => editorText(a)).toBe('abcbase')
+  await area.press('ControlOrMeta+z')
+  await expect(area).toHaveValue('base')
+  await area.press('ControlOrMeta+y')
+  await expect(area).toHaveValue('abcbase')
+
+  // The caret is behind the text that came back: the next character lands there.
+  await area.pressSequentially('!')
+  await expect(area).toHaveValue('abc!base')
+  await expect.poll(() => editorText(a)).toBe('abc!base')
+
+  // A deleted selection comes back with one undo.
+  await area.press('ControlOrMeta+a')
+  await area.press('Backspace')
+  await expect.poll(() => editorText(a)).toBe('')
+  await area.press('ControlOrMeta+z')
+  await expect(area).toHaveValue('abc!base')
+  await expect.poll(() => editorText(a)).toBe('abc!base')
+  await expect(plain.locator('#pending')).toHaveText(ACKED)
 })
 
 test('text from the clipboard is pasted, cut and pasted again, and the other tab follows', async ({ context, browserName }) => {

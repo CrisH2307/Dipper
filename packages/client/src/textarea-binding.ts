@@ -1,6 +1,7 @@
 import type { Doc, Op } from '@dipper/core'
 import { codePointToUtf16, toWellFormed, unitsAt } from './text/codepoints.ts'
-import { applyEdit, diffText } from './text/diff.ts'
+import { applyRecorded, diffText } from './text/diff.ts'
+import type { RecordEdit } from './text/diff.ts'
 
 /**
  * The link between a textarea and a `Doc`, without the DOM: the textarea is
@@ -36,8 +37,11 @@ export const mapOffset = (pos: number, at: number, removed: number, inserted: nu
   return pos - removed + inserted
 }
 
-/** Bind a textarea to a `Doc`. Writes the document text into the textarea first. */
-export const bindTextarea = (doc: Doc, host: TextareaHost): TextareaBinding => {
+/**
+ * Bind a textarea to a `Doc`. Writes the document text into the textarea
+ * first. `record` is told about each input that changed the `Doc`, for the undo list.
+ */
+export const bindTextarea = (doc: Doc, host: TextareaHost, record?: RecordEdit): TextareaBinding => {
   /** The value the textarea is known to show. Equal to `doc.text()` between events. */
   let shown = doc.text()
   host.write(shown, 0, 0)
@@ -49,12 +53,17 @@ export const bindTextarea = (doc: Doc, host: TextareaHost): TextareaBinding => {
     // Same length, so the selection stays valid.
     const clean = toWellFormed(value)
     if (clean !== value) host.write(clean, start, end)
-    const edit = diffText(shown, clean, end)
+    const before = shown
+    const edit = diffText(before, clean, end)
     shown = clean
     if (edit === null) return []
+    const from = codePointToUtf16(before, edit.pos)
+    const deleted = edit.deleteCount === 0 ? '' : before.slice(from, from + codePointToUtf16(before.slice(from), edit.deleteCount))
     writing = true
     try {
-      return applyEdit(doc, edit)
+      const done = applyRecorded(doc, edit, deleted)
+      record?.(done.ops, done.removed)
+      return done.ops
     } finally {
       writing = false
     }

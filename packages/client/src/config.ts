@@ -22,8 +22,15 @@ export const RELAY_PORT = 8787
  * present but wrong is reported, not replaced by the default: opening the
  * wrong document or the wrong ordering without noticing is worse than an
  * error message.
+ *
+ * `relayPort` is the port of the relay next to the pages. `npm run dev`
+ * names another one when 8787 was taken.
  */
-export const readConfig = (search: string, page: { readonly protocol: string; readonly hostname: string }): ConfigResult => {
+export const readConfig = (
+  search: string,
+  page: { readonly protocol: string; readonly hostname: string },
+  relayPort: number = RELAY_PORT,
+): ConfigResult => {
   const params = new URLSearchParams(search)
   const problems: string[] = []
 
@@ -38,11 +45,11 @@ export const readConfig = (search: string, page: { readonly protocol: string; re
   if (editorParam !== 'codemirror' && editorParam !== 'textarea') problems.push(`"${editorParam}" is not an editor. Use "codemirror" or "textarea".`)
 
   // The relay runs next to the dev server, so the page host is the best guess. A secure page may only open secure sockets.
-  let relayUrl = `${page.protocol === 'https:' ? 'wss' : 'ws'}://${page.hostname || 'localhost'}:${RELAY_PORT}`
+  let relayUrl = `${page.protocol === 'https:' ? 'wss' : 'ws'}://${page.hostname || 'localhost'}:${relayPort}`
   const relay = params.get('relay')
   if (relay !== null) {
     if (isWebSocketUrl(relay)) relayUrl = relay
-    else problems.push(`"${relay}" is not a relay address. Use one like "ws://localhost:${RELAY_PORT}".`)
+    else problems.push(`"${relay}" is not a relay address. Use one like "ws://localhost:${relayPort}".`)
   }
 
   if (problems.length > 0 || ordering === undefined) return { ok: false, problems }

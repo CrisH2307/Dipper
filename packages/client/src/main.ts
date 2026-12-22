@@ -1,5 +1,5 @@
 import { Doc } from '@dipper/core'
-import { newReplicaId, readConfig } from './config.ts'
+import { RELAY_PORT, newReplicaId, readConfig } from './config.ts'
 import { Cursors, colorOf, shortName } from './cursors.ts'
 import { byId, el } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
@@ -11,7 +11,9 @@ import { STATUS_TEXT, pendingText, peopleText, refusalText, restoredText, slowCo
 import { SyncClient } from './sync.ts'
 import type { SyncStatus } from './sync.ts'
 
-const result = readConfig(location.search, location)
+// `npm run dev` moves the relay to another port when 8787 is taken, and tells the pages which one through Vite.
+const devRelayPort = Number((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_RELAY_PORT)
+const result = readConfig(location.search, location, Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPort : RELAY_PORT)
 
 if (!result.ok) {
   const box = byId('problems')
