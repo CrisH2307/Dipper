@@ -51,6 +51,8 @@ const wrap = (inner: OpLogStores, replace: (log: OpLogStore) => Partial<OpLogSto
       readFrom: (seq) => log.readFrom(seq),
       saveSnapshot: (snapshot) => log.saveSnapshot(snapshot),
       loadSnapshot: () => log.loadSnapshot(),
+      saveRecord: (record) => log.saveRecord(record),
+      loadRecord: () => log.loadRecord(),
       close: () => log.close(),
     }
     return Object.assign(base, replace(log))

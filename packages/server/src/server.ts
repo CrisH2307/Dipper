@@ -21,6 +21,8 @@ export interface ServerOptions {
   readonly dataDir: string
   /** Called with failures of the store or the listener. Default `console.error`. */
   readonly onError?: (error: unknown) => void
+  /** The clock for the records of documents, in milliseconds since 1970. Default `Date.now`. */
+  readonly now?: () => number
   /** How long `close` waits for peers to answer the close frame before it cuts them off. Default 1000 ms. */
   readonly closeGraceMs?: number
 }
@@ -42,6 +44,7 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     const report = options.onError ?? ((error: unknown) => console.error(error))
     const relay = new Relay(new FileStores(options.dataDir), {
       onSnapshotError: (docName, error) => report(new Error(`no snapshot of ${docName} was saved`, { cause: error })),
+      now: options.now ?? (() => Date.now()),
     })
     const wss = new WebSocketServer({ port: options.port, host, maxPayload: MAX_PAYLOAD })
 

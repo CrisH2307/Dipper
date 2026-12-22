@@ -1,7 +1,7 @@
-import { PROTOCOL_VERSION, ProtocolError, decode, encode, nextSeq } from '@dipper/core'
-import type { ErrorCode, HelloMessage, Id, Message, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
+import { PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } from '@dipper/core'
+import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
 import { SNAPSHOT_EVERY, buildSnapshot, snapshotDue } from './snapshot.ts'
-import type { OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
+import type { DocRecord, OpLogStore, OpLogStores, SavedSnapshot } from './store/types.ts'
 
 /** One client as the relay sees it. The socket code implements this, tests fake it. */
 export interface Connection {
@@ -31,6 +31,12 @@ export interface RelayOptions {
   readonly snapshotEvery?: number
   /** Told when a snapshot could not be built or saved. The relay carries on without it. */
   readonly onSnapshotError?: (docName: string, error: unknown) => void
+  /**
+   * The time, in milliseconds since 1970, for the record of a document. The
+   * relay has no clock of its own: whoever starts it hands one in. Default:
+   * always 0, for callers that never look at a record's times.
+   */
+  readonly now?: () => number
 }
 
 /** What the relay holds for one open document. All of it can be rebuilt from the log. */
@@ -46,6 +52,8 @@ interface Room {
   readonly sessions: Map<string, Session>
   /** Newest saved snapshot that fits the log, sent to clients that join with nothing. */
   snapshot: SavedSnapshot | null
+  /** The record as the store holds it, or null for a document that has none yet. */
+  record: DocRecord | null
 }
 
 type Verdict =
@@ -57,11 +65,13 @@ type Verdict =
 /**
  * The relay: checks messages, appends ops to the log, fans them out.
  *
- * It never decides an order. The log stays in a causal order because an op is
+ * For ops it never decides an order. The log stays in a causal order because an op is
  * appended only after everything it refers to, so any replica can apply the
  * log front to back. Between snapshots it holds no document: a snapshot is
  * built from the log with the code every client runs, saved, and the document
- * is dropped again (see `buildSnapshot`). No socket code lives here:
+ * is dropped again (see `buildSnapshot`). A document's title is the one thing
+ * the relay does decide: it keeps one record per document, and the last
+ * rename to reach it wins. No socket code lives here:
  * the caller hands in frames with `receive` and reports closed sockets with
  * `disconnect`.
  */
@@ -71,12 +81,14 @@ export class Relay {
   private readonly rooms = new Map<string, Room>()
   private readonly snapshotEvery: number
   private readonly onSnapshotError: (docName: string, error: unknown) => void
+  private readonly now: () => number
 
   constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
     this.snapshotEvery = options.snapshotEvery ?? SNAPSHOT_EVERY
     if (!Number.isInteger(this.snapshotEvery) || this.snapshotEvery < 1) throw new RangeError(`snapshotEvery must be a whole number above 0, got ${this.snapshotEvery}`)
     this.onSnapshotError = options.onSnapshotError ?? (() => {})
+    this.now = options.now ?? (() => 0)
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
@@ -100,7 +112,7 @@ export class Relay {
     if (message.t === 'hello') {
       if (room !== null) this.fail(session, 'bad-message', 'hello sent twice', room.log.algorithm)
       else this.onHello(session, message)
-    } else if (message.t !== 'ops' && message.t !== 'presence') {
+    } else if (message.t !== 'ops' && message.t !== 'presence' && message.t !== 'meta') {
       this.fail(session, 'bad-message', `a client cannot send ${message.t}`, room?.log.algorithm ?? message.algorithm)
     } else if (room === null) {
       this.fail(session, 'not-ready', 'the first message must be hello', message.algorithm)
@@ -108,6 +120,8 @@ export class Relay {
       this.fail(session, 'algorithm-mismatch', `document ${room.name} uses ${room.log.algorithm}, not ${message.algorithm}`, room.log.algorithm)
     } else if (message.t === 'ops') {
       this.onOps(session, room, message)
+    } else if (message.t === 'meta') {
+      this.onMeta(session, room, message)
     } else {
       this.onPresence(session, room, message)
     }
@@ -168,7 +182,7 @@ export class Relay {
       .readFrom(saved?.seq ?? 0)
       .filter((entry) => entry.op.id.seq >= nextSeq(hello.version, entry.op.id.agent))
       .map((entry) => entry.op)
-    const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops }
+    const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops, meta: { title: room.record?.title ?? null } }
     this.send(session, saved === null ? welcome : { ...welcome, snapshot: saved.snapshot }, algorithm)
     for (const other of [...room.sessions.values()]) {
       if (other !== session && other.presence !== null) this.send(session, { t: 'presence', agent: other.agent, state: other.presence }, algorithm)
@@ -214,6 +228,29 @@ export class Relay {
     if (stopped !== null) this.fail(session, stopped.code, stopped.why, room.log.algorithm)
     // Last, so nobody waits for a snapshot before seeing the ops that caused it.
     if (this.rooms.get(room.name) === room && snapshotDue(room.log.size, room.snapshot?.seq ?? 0, this.snapshotEvery)) this.takeSnapshot(room)
+  }
+
+  /**
+   * A rename. Saved first, then sent to everyone in the document, the sender
+   * included, so every tab shows what the relay holds and not what it typed.
+   * Throws when the save fails: the old title is then still the one kept, here
+   * and in the store, and nobody was told otherwise.
+   */
+  private onMeta(session: Session, room: Room, message: MetaMessage): void {
+    const title = cleanTitle(message.title)
+    // `decode` let the message through, so this cannot happen. Checked because a record must never hold a bad title.
+    if (title === null) {
+      this.fail(session, 'bad-message', 'not a title', room.log.algorithm)
+      return
+    }
+    if (title !== room.record?.title) {
+      const now = this.now()
+      const record: DocRecord = { id: room.name, title, createdAt: room.record?.createdAt ?? now, updatedAt: now, deletedAt: room.record?.deletedAt ?? null }
+      room.log.saveRecord(record)
+      room.record = record
+    }
+    const frame = envelope({ t: 'meta', title }, room.log.algorithm)
+    for (const each of [...room.sessions.values()]) this.sendFrame(each, frame)
   }
 
   /** Presence is passed on and never logged: it describes a connection, not the document. */
@@ -266,7 +303,14 @@ export class Relay {
       record(logged, op)
     }
     check(log.size)
-    const room: Room = { name, log, logged, sessions: new Map(), snapshot }
+    let kept: DocRecord | null
+    try {
+      kept = log.loadRecord()
+    } catch (e) {
+      log.close()
+      throw e
+    }
+    const room: Room = { name, log, logged, sessions: new Map(), snapshot, record: kept }
     this.rooms.set(name, room)
     return room
   }
