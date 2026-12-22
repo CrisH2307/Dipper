@@ -7,13 +7,22 @@ import { createTextareaEditor } from './editor-textarea.ts'
 import type { Editor } from './editor.ts'
 import { indexedDbStorage } from './indexeddb-storage.ts'
 import { OfflineQueue } from './offline-queue.ts'
+import { defaultOrdering, orderings } from './orderings.ts'
 import { STATUS_TEXT, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import type { SyncStatus } from './sync.ts'
 
+// What Vite tells the page: `DEV` is true under `npm run dev` and false in the product build.
+const env = (import.meta as { env?: { readonly DEV?: boolean; readonly VITE_RELAY_PORT?: string } }).env
 // `npm run dev` moves the relay to another port when 8787 is taken, and tells the pages which one through Vite.
-const devRelayPort = Number((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_RELAY_PORT)
-const result = readConfig(location.search, location, Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPort : RELAY_PORT)
+const devRelayPort = Number(env?.VITE_RELAY_PORT)
+const result = readConfig(
+  location.search,
+  location,
+  Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPort : RELAY_PORT,
+  // The product runs one ordering. The second one is for study, with `npm run dev`.
+  env?.DEV === true ? orderings : [defaultOrdering],
+)
 
 if (!result.ok) {
   const box = byId('problems')

@@ -453,3 +453,11 @@ Checked: `npm test`: 43 files, 598 tests pass, 5 of them new. Run here with both
 
 Not checked: on a Mac. The check connects over the loopback address, which works the same on every system as far as I know, but it was only run on Linux.
 
+## The product build holds only the editor (2026-12-22)
+
+Not a brief. Cris's rule: the comparison page and the fault lab are for his own understanding and do not ship. `npm run build:client` now builds the editor page alone, without the menu that linked to the other two, and the built editor runs FugueMax only. `npm run dev` is unchanged.
+
+Checked: `npm test`: 44 files, 603 tests pass, 5 of them new. A product build made here holds `index.html`, one script and one style sheet. The words "compare.html", "lab.html" and "Fault lab" are not in it, and the build setting that switches RGA off reads as product in the built script.
+
+Not checked: the built page in a browser. There is no browser here, and the browser tests on GitHub run against `npm run dev`, not against the product build.
+

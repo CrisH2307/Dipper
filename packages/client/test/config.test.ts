@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, isValidAgent } from '@dipper/core'
 import { newReplicaId, readConfig } from '../src/config.ts'
+import { defaultOrdering } from '../src/orderings.ts'
 
 const page = { protocol: 'http:', hostname: 'localhost' }
 
@@ -50,6 +51,15 @@ describe('page config', () => {
     expect(bad('?relay=http://localhost:8787')).toHaveLength(1)
     expect(bad('?relay=localhost')).toHaveLength(1)
     expect(bad('?doc=a/b&algorithm=x&editor=y&relay=z')).toHaveLength(4)
+  })
+
+  it('runs only the orderings it is allowed, and the default when the address names none', () => {
+    const only = [defaultOrdering]
+    expect(readConfig('', page, 8787, only)).toMatchObject({ ok: true, config: { ordering: { id: 'fuguemax' } } })
+    expect(readConfig('?algorithm=fuguemax', page, 8787, only)).toMatchObject({ ok: true })
+    const refused = readConfig('?algorithm=rga', page, 8787, only)
+    expect(refused).toEqual({ ok: false, problems: ['"rga" is not an ordering. Use "fuguemax".'] })
+    expect(readConfig('?algorithm=rga', page)).toMatchObject({ ok: true, config: { ordering: { id: 'rga' } } })
   })
 })
 

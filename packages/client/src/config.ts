@@ -1,6 +1,6 @@
 import { isValidDocName } from '@dipper/core'
 import type { EditorKind } from './editor.ts'
-import { defaultOrdering, orderingById, orderings } from './orderings.ts'
+import { defaultOrdering, orderings } from './orderings.ts'
 import type { Ordering } from './orderings.ts'
 
 /** What the editor page reads from its address. */
@@ -25,11 +25,15 @@ export const RELAY_PORT = 8787
  *
  * `relayPort` is the port of the relay next to the pages. `npm run dev`
  * names another one when 8787 was taken.
+ *
+ * `allowed` is the orderings this page may run. The product build passes the
+ * default alone: a second ordering is there to study, not to ship.
  */
 export const readConfig = (
   search: string,
   page: { readonly protocol: string; readonly hostname: string },
   relayPort: number = RELAY_PORT,
+  allowed: readonly Ordering[] = orderings,
 ): ConfigResult => {
   const params = new URLSearchParams(search)
   const problems: string[] = []
@@ -38,8 +42,8 @@ export const readConfig = (
   if (!isValidDocName(docName)) problems.push(`"${docName}" is not a document name. Use 1 to 64 letters, digits, "_" or "-".`)
 
   const algorithm = params.get('algorithm')
-  const ordering = algorithm === null ? defaultOrdering : orderingById(algorithm)
-  if (ordering === undefined) problems.push(`"${algorithm}" is not an ordering. Use ${orderings.map((o) => `"${o.id}"`).join(' or ')}.`)
+  const ordering = algorithm === null ? defaultOrdering : allowed.find((o) => o.id === algorithm)
+  if (ordering === undefined) problems.push(`"${algorithm}" is not an ordering. Use ${allowed.map((o) => `"${o.id}"`).join(' or ')}.`)
 
   const editorParam = params.get('editor') ?? 'codemirror'
   if (editorParam !== 'codemirror' && editorParam !== 'textarea') problems.push(`"${editorParam}" is not an editor. Use "codemirror" or "textarea".`)

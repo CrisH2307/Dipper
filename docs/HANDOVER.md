@@ -96,7 +96,7 @@ npm run bench:order       # ops delivered out of order
 npm run bench:editor      # editor binding on a large document
 npm run bench:relay       # relay under one long run of ops
 npm run dev               # relay on port 8787 plus the client pages, for two tabs
-npm run build:client      # production build of the pages
+npm run build:client      # product build: the editor page only
 npx playwright install chromium   # once per machine, before the next two
 npm run e2e               # 12 browser tests
 npm run walkthrough       # the recorded walkthrough
