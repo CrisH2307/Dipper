@@ -12,8 +12,8 @@ const BASE_FORMAT = 'dipper-base'
 const BASE_FORMAT_VERSION = 1
 const ARCHIVE_FORMAT = 'dipper-archive'
 const ARCHIVE_FORMAT_VERSION = 1
-/** How many entries go into one write when many are written at once. Keeps any one string small. */
-const WRITE_CHUNK = 10_000
+/** How many bytes of the log are copied at a time when a cut moves its lines to another file. */
+const COPY_PIECE = 4 * 1024 * 1024
 /** How much of the end of an archive is read to find its last line. Doubled until a whole line is in it. */
 const TAIL_WINDOW = 64 * 1024
 const SNAPSHOT_FORMAT = 'dipper-snapshot'
@@ -138,6 +138,12 @@ class FileStore implements OpLogStore {
    * in the file, and never in `entries`.
    */
   private first = 0
+  /**
+   * The byte of the log file at which the line of entry `first` begins. With
+   * `ends` it says where every entry in memory is in the file, so a cut can
+   * copy lines from file to file as bytes and need not write them out again.
+   */
+  private start = 0
   /** The base as read when the log was opened, kept for the first `loadBase` so that a base is not read twice in a row. */
   private baseAtOpen: SavedSnapshot | null = null
   private readonly onClose: () => void
@@ -165,7 +171,8 @@ class FileStore implements OpLogStore {
     this.assertOpen()
     if (ops.length === 0) return []
     const first = this.size
-    let data = this.hasHeader ? '' : this.headerLine(this.first)
+    const header = this.hasHeader ? '' : this.headerLine(this.first)
+    let data = header
     const sizes: number[] = []
     for (const [i, op] of ops.entries()) {
       const line = `${JSON.stringify({ seq: first + i, op })}\n`
@@ -183,6 +190,7 @@ class FileStore implements OpLogStore {
       this.close()
       throw e
     }
+    if (!this.hasHeader) this.start = Buffer.byteLength(header)
     this.hasHeader = true
     ops.forEach((op, i) => this.push({ seq: first + i, op }, sizes[i]!))
     return ops.map((_, i) => first + i)
@@ -246,13 +254,14 @@ class FileStore implements OpLogStore {
     // 1. The archive first: from here on it holds every entry below the new base.
     this.archive(base.seq)
     // 2. The new base in place of the old one. A failure before the rename leaves the old base, and nothing has changed.
-    renameInto(this.paths.base, [JSON.stringify({ format: BASE_FORMAT, version: BASE_FORMAT_VERSION, doc: this.docName, seq: base.seq, snapshot: base.snapshot })])
+    renameInto(this.paths.base, JSON.stringify({ format: BASE_FORMAT, version: BASE_FORMAT_VERSION, doc: this.docName, seq: base.seq, snapshot: base.snapshot }))
     // The base file is the new one now, so the log begins there, whatever happens below.
     const cut = base.seq - this.first
     const gone = this.endOf(base.seq)
     this.entries = this.entries.slice(cut)
     this.ends = this.ends.slice(cut).map((end) => end - gone)
     this.first = base.seq
+    this.start += gone
     // The rename of the base must be on disk before the log loses its first
     // entries. If this fails the log file is left as it is.
     syncDir(dirname(this.paths.base))
@@ -295,22 +304,58 @@ class FileStore implements OpLogStore {
     return `${JSON.stringify({ format: FORMAT, version: FORMAT_VERSION, doc: this.docName, algorithm: this.algorithm, base })}\n`
   }
 
-  /** Add the entries below `upTo` that the archive does not hold yet to its end, and sync. */
+  /** The byte of the log file at which the line of entry `seq` begins, or the file ends for `seq` equal to `size`. */
+  private offsetOf(seq: number): number {
+    return this.start + this.endOf(seq)
+  }
+
+  /**
+   * Add the entries below `upTo` that the archive does not hold yet to its
+   * end, and sync. Their lines are copied from the log file as they are.
+   */
   private archive(upTo: number): void {
     const path = this.paths.archive
     const { end, hasHeader } = this.archiveEnd()
     // The archive may be ahead of the log, after a cut that stopped halfway. It must never be behind it.
     if (end < this.first) throw new Error(`archive ${path} ends at sequence number ${end}, but the log begins at ${this.first}: entries are missing`)
-    if (end >= upTo && hasHeader) return
+    if (end >= upTo) return
     const fd = openSync(path, 'a')
     try {
-      if (!hasHeader) writeSync(fd, `${JSON.stringify({ format: ARCHIVE_FORMAT, version: ARCHIVE_FORMAT_VERSION, doc: this.docName, algorithm: this.algorithm })}\n`)
-      for (const lines of this.linesOf(end, upTo)) writeSync(fd, lines)
+      if (!hasHeader) writeAll(fd, Buffer.from(`${JSON.stringify({ format: ARCHIVE_FORMAT, version: ARCHIVE_FORMAT_VERSION, doc: this.docName, algorithm: this.algorithm })}\n`))
+      this.copyLines(fd, this.offsetOf(end), this.offsetOf(upTo))
       fsyncSync(fd)
     } finally {
       closeSync(fd)
     }
     if (!hasHeader) syncDir(dirname(path))
+  }
+
+  /**
+   * Copy the bytes `from` up to, not including, `to` of the log file to the
+   * end of the open file `out`. Both must be where a line begins or the file
+   * ends. That is checked on the file itself before a byte is copied, so a
+   * log that changed on disk under this store can never be cut in the middle
+   * of a line.
+   */
+  private copyLines(out: number, from: number, to: number): void {
+    if (to <= from) return
+    const path = this.paths.log
+    const fd = openSync(path, 'r')
+    try {
+      const edge = Buffer.alloc(1)
+      for (const at of [from - 1, to - 1]) {
+        if (at < 0 || readSync(fd, edge, 0, 1, at) !== 1 || edge[0] !== NEWLINE) throw new Error(`log ${path} has no line that ends at byte ${at}: it is not the file this store wrote`)
+      }
+      const piece = Buffer.allocUnsafe(Math.min(COPY_PIECE, to - from))
+      for (let at = from; at < to; ) {
+        const got = readSync(fd, piece, 0, Math.min(piece.length, to - at), at)
+        if (got === 0) throw new Error(`log ${path} ends at byte ${at}, before byte ${to}: it is not the file this store wrote`)
+        writeAll(out, piece.subarray(0, got))
+        at += got
+      }
+    } finally {
+      closeSync(fd)
+    }
   }
 
   /**
@@ -372,29 +417,26 @@ class FileStore implements OpLogStore {
     }
   }
 
-  /** The lines of the entries from `from` up to, not including, `to`, a chunk at a time. */
-  private *linesOf(from: number, to: number): Generator<string> {
-    for (let at = Math.max(from, this.first); at < to; at += WRITE_CHUNK) {
-      let lines = ''
-      for (const entry of this.entries.slice(at - this.first, Math.min(to, at + WRITE_CHUNK) - this.first)) lines += `${JSON.stringify(entry)}\n`
-      yield lines
-    }
-  }
-
-  /** Write the log file again so that it begins at `first`. The entries stay as they are in memory. */
+  /** Write the log file again so that it begins at `first`: a new header, then the lines of the entries in memory, copied from the old file. */
   private rewrite(): void {
-    const header = this.headerLine(this.first)
-    const lines = this.linesOf(this.first, this.size)
-    const temp = writeTemp(this.paths.log, (function* () {
-      yield header
-      yield* lines
-    })())
+    const path = this.paths.log
+    const header = Buffer.from(this.headerLine(this.first))
+    const temp = `${path}.tmp`
+    const out = openSync(temp, 'w')
+    try {
+      writeAll(out, header)
+      this.copyLines(out, this.offsetOf(this.first), this.offsetOf(this.size))
+      fsyncSync(out)
+    } finally {
+      closeSync(out)
+    }
     // Appends go to the new file from here on, so the old one is let go of first.
     if (this.fd !== null) closeSync(this.fd)
     this.fd = null
-    renameSync(temp, this.paths.log)
+    renameSync(temp, path)
+    this.start = header.length
     this.hasHeader = true
-    syncDir(dirname(this.paths.log))
+    syncDir(dirname(path))
   }
 
   /** The base in its file, for a log made under `algorithm`, or null when there is no such file. Throws on a file it cannot trust: a base is data. */
@@ -445,6 +487,7 @@ class FileStore implements OpLogStore {
       this.entries = this.entries.slice(cut)
       this.ends = this.ends.slice(cut).map((end) => end - gone)
       this.first = base.seq
+      this.start += gone
     }
     this.baseAtOpen = base
     return algorithm
@@ -520,6 +563,7 @@ class FileStore implements OpLogStore {
     this.entries = entries
     this.ends = ends
     this.first = base
+    this.start = Buffer.byteLength(lines[0]!) + 1
     this.hasHeader = true
     return header.algorithm
   }
@@ -607,26 +651,26 @@ export const restoreDoc = (dataDir: string, docName: string, now: number): Resto
 }
 
 const replaceFile = (path: string, data: string): void => {
-  renameInto(path, [data])
+  renameInto(path, data)
   syncDir(dirname(path))
 }
 
-/** Write `chunks` to the temporary file beside `path` and sync it. Returns its path. */
-const writeTemp = (path: string, chunks: Iterable<string>): string => {
+/** Write all of `bytes` to the open file `fd`. One call to `writeSync` may write only a part. */
+const writeAll = (fd: number, bytes: Buffer): void => {
+  for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at, bytes.length - at)
+}
+
+/** `replaceFile` without the last step: the new file is in place, but its directory entry is not synced yet. */
+const renameInto = (path: string, data: string): void => {
   const temp = `${path}.tmp`
   const fd = openSync(temp, 'w')
   try {
-    for (const chunk of chunks) writeSync(fd, chunk)
+    writeAll(fd, Buffer.from(data))
     fsyncSync(fd)
   } finally {
     closeSync(fd)
   }
-  return temp
-}
-
-/** `replaceFile` without the last step: the new file is in place, but its directory entry is not synced yet. */
-const renameInto = (path: string, chunks: Iterable<string>): void => {
-  renameSync(writeTemp(path, chunks), path)
+  renameSync(temp, path)
 }
 
 /** Make a new file's directory entry durable. Windows cannot open a directory for this. */

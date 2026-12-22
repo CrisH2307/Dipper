@@ -631,6 +631,49 @@ describe('file store', () => {
       log.close()
     })
 
+    it('refuses to cut a log file that is not the one it wrote, and changes nothing', () => {
+      const log = filled()
+      log.cutBelow(baseAt(3))
+      const found = readFileSync(path, 'utf8')
+      const archived = readFileSync(archivePath())
+      // Someone edits the file while the relay has it open. One more byte in the header, and every line is one byte further on.
+      const edited = found.replace('"base":3', '"base": 3')
+      expect(edited).not.toBe(found)
+      writeFileSync(path, edited)
+      expect(() => log.cutBelow(baseAt(7))).toThrow(/has no line that ends at byte \d+: it is not the file this store wrote/)
+      expect([log.base, log.size]).toEqual([3, 12])
+      expect(log.loadBase()).toEqual(baseAt(3))
+      expect(readFileSync(archivePath())).toEqual(archived)
+      expect(readFileSync(path, 'utf8')).toBe(edited)
+      // A file that is shorter than the store knows: its header and two entries, where the cut needs four.
+      writeFileSync(path, found.split('\n').slice(0, 3).join('\n') + '\n')
+      expect(() => log.cutBelow(baseAt(7))).toThrow(/it is not the file this store wrote/)
+      expect(readFileSync(archivePath())).toEqual(archived)
+      log.close()
+      // With the file as it was, a new store cuts it.
+      writeFileSync(path, found)
+      const again = reopen()
+      again.cutBelow(baseAt(7))
+      expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 7))
+      again.close()
+    })
+
+    it('copies lines as they are in the file, also lines it would write differently', () => {
+      // A log written by hand, with spaces a relay never writes.
+      const lines = all.map((entry) => `{ "seq": ${entry.seq}, "op": ${JSON.stringify(entry.op)} }`)
+      writeFileSync(path, `${JSON.stringify(header)}\n${lines.join('\n')}\n`)
+      const log = reopen()
+      log.cutBelow(baseAt(5))
+      expect(readFileSync(archivePath(), 'utf8').split('\n').slice(1, -1)).toEqual(lines.slice(0, 5))
+      expect(readFileSync(path, 'utf8').split('\n').slice(1, -1)).toEqual(lines.slice(5))
+      expect(log.bytesFrom(5)).toBe(Buffer.byteLength(`${lines.slice(5).join('\n')}\n`))
+      log.close()
+      const again = reopen()
+      expect(again.readFrom(5)).toEqual(all.slice(5))
+      expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 5))
+      again.close()
+    })
+
     describe('files it cannot trust', () => {
       /** A log cut at 5, closed. */
       const cut = (): void => {
