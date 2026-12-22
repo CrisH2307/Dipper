@@ -386,6 +386,40 @@ What these numbers do not show:
 - The script as it is now was not run on Cris's machine. His table above is from the version before the last fix. Its first three rows are not touched by that fix.
 - Why his relay is slower per message was not measured. The slow disk sync is a reading of his numbers and of a test here.
 
+## Typing: a key to the screen
+
+Added with brief B10 (2026-12-22). Run with `npm run e2e:latency`, which takes about half a minute and needs `npx playwright install chromium` once. It is a browser test (`e2e/editor.latency.ts`) that is kept out of `npm run e2e`, because times depend on the machine. It opens the editor page twice in one Chromium, each in a browser context of its own so that neither is a hidden tab, and types 200 characters, 50 ms apart, into one of them. It does that twice: on an empty document, and at the start of a document of 100,000 characters that both tabs load from a snapshot.
+
+- **Input to the next frame** is from the `input` event of a key in the typing tab to the next animation frame of that tab. A browser draws a frame every 16.7 ms, so this number is mostly where in a frame the key fell. It can not go below that, and it does not include the paint itself. What it shows: a value up to about 17 ms means the key was in the very next frame. A missed frame shows as 33 ms or more.
+- **Script for one key** is from that same `input` event on its way down to the editor, to the same event on its way back up. In between the editor reads the key, the document takes the edit and the op is handed to the socket. Layout and paint are not in it.
+- **To the other tab** is from the `input` event in the typing tab to the moment the character is in the editor of the other tab, told by a `MutationObserver`. Both tabs run on one machine, so no network time is in it. The paint in the other tab comes up to one frame later.
+
+Machine: a GitHub Actions runner (`ubuntu-24.04`, `AMD EPYC 9V45 96-Core Processor`, 4 cores of it, a shared virtual machine), Chromium 160.0.8195.19 without a window. Two runs, one after the other, 200 keys each. All times in ms.
+
+| Case | Run | Input to the next frame, p50 / p95 / max | Script for one key, p50 / p95 / max | To the other tab, p50 / p95 / max |
+| --- | --- | --- | --- | --- |
+| Empty document | 1 | 1.7 / 15.1 / 16.3 | 0.8 / 1.1 / 5.5 | 2.4 / 3.7 / 19.3 |
+| Empty document | 2 | 1.7 / 14.9 / 16.2 | 0.8 / 1.1 / 6.1 | 2.6 / 12.1 / 35.0 |
+| 100,000 characters, from a snapshot | 1 | 1.8 / 15.8 / 17.8 | 0.8 / 1.2 / 4.6 | 2.3 / 6.6 / 19.9 |
+| 100,000 characters, from a snapshot | 2 | 1.9 / 15.6 / 17.4 | 0.9 / 1.3 / 4.5 | 2.8 / 20.9 / 160.5 |
+
+Machine: Cris's Mac (`Apple M5`, 10 cores, macOS with Darwin 27.2.0), Chromium 160.0.8195.19 without a window. One run by Cris on 2026-12-22, 200 keys in each case. All times in ms.
+
+| Case | Input to the next frame, p50 / p95 / max | Script for one key, p50 / p95 / max | To the other tab, p50 / p95 / max |
+| --- | --- | --- | --- |
+| Empty document | 2.6 / 14.9 / 17.2 | 1.1 / 1.6 / 3.1 | 6.8 / 8.8 / 11.1 |
+| 100,000 characters, from a snapshot | 2.7 / 14.9 / 16.2 | 1.2 / 1.7 / 2.5 | 7.0 / 9.3 / 15.5 |
+
+What the numbers say, and what they do not:
+
+- No key missed its next frame in any case on either machine: the largest input to frame time was 17.8 ms on GitHub and 17.2 ms on the Mac, and a missed frame would be 33 ms or more.
+- The script for one key took 1 to 2 ms at p95 on both machines, and the large document did not make it slower in these runs.
+- On the Mac the other tab had the character within 9.3 ms at p95 and 15.5 ms at most. That is one run, so how much it moves from run to run on the Mac is not known.
+- On GitHub the other tab had it within 21 ms at p95. The p95 moved between 3.7 and 20.9 ms from run to run and one key took 160 ms, on a shared machine. So there the p50 is steady and the p95 and max are noise as much as Dipper.
+- The p50 to the other tab was 7 ms on the Mac and 2.5 ms on GitHub. Why the Mac's is higher was not looked into.
+- One machine and one relay with two tabs. A real network adds its own time to the last column, and so do more people in the document (`Load`, above).
+- The test fails only on loose limits: input to the next frame under 50 ms at p95, and to the other tab under 500 ms at p95. It is there to print numbers and to catch a page that got many times slower.
+
 ## Yardsticks
 
 Other people's numbers, on other machines, not rerun here. `docs/research/testing.md` records these timings for the automerge-paper trace and cites the article "5000x faster CRDTs" (https://josephg.com/blog/crdts-go-brrr, source [18] in that file):

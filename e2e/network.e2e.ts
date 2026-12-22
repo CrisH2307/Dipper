@@ -1,14 +1,14 @@
 import { expect, test } from '@playwright/test'
-import { RELAY_PORT } from '../packages/client/src/config.ts'
 import { content, editorText, expectLive, newDocName, openTab, pageErrors, sameText, shortId, storedOps } from './helpers.ts'
 import { openLink } from './link.ts'
+import { relayPort } from './ports.ts'
 
 test.afterEach(({ context }) => {
   expect(pageErrors.get(context) ?? [], 'uncaught errors in the pages').toEqual([])
 })
 
 test('a tab whose connection drops keeps its edits, keeps retrying, and catches up when the relay answers again', async ({ context }) => {
-  const link = await openLink(RELAY_PORT)
+  const link = await openLink(relayPort())
   try {
     const docName = newDocName()
     const a = await openTab(context, docName)
