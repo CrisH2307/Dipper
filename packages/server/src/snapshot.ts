@@ -35,7 +35,7 @@ export const snapshotBytes = (saved: SavedSnapshot): number => Buffer.byteLength
  * It is what a cut of the log needs: the log that is kept then stays within
  * a fixed multiple of the snapshot. The relay uses it only when it is told a
  * factor (`RelayOptions.snapshotTailFactor`). It is not the default, because
- * it was measured to make a long run 1.3 to 10 times slower than the rule
+ * it was measured to make a long run 1.4 to 10 times slower than the rule
  * above. See docs/DESIGN.md, "Snapshot by bytes, measured and left off".
  */
 export const snapshotDueByBytes = (tail: Tail, lastBytes: number | null, every: number, factor: number): boolean =>
