@@ -24,6 +24,8 @@ export default defineConfig({
     { name: 'chromium', use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
     // The recorded walkthrough: slow on purpose, so it is a project of its own and `npm run e2e` stays fast.
     { name: 'walkthrough', testMatch: '**/*.walkthrough.ts', use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
+    // Timings of typing: they depend on the machine, so they run by hand (`npm run e2e:latency`) and never block a merge.
+    { name: 'latency', testMatch: '**/*.latency.ts', timeout: 120_000, use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
   ],
   webServer: {
     // The same command a person runs: the relay on 8787 and the pages on 5173.

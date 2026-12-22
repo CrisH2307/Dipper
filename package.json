@@ -14,6 +14,7 @@
     "test": "vitest run",
     "e2e": "playwright test --project=chromium",
     "walkthrough": "playwright test --project=walkthrough",
+    "e2e:latency": "playwright test --project=latency",
     "fuzz": "node packages/core/fuzz/run.ts",
     "bench": "node --expose-gc packages/core/bench/replay.ts",
     "bench:order": "node packages/core/bench/out-of-order.ts",
