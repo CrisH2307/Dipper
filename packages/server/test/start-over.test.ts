@@ -113,7 +113,10 @@ describe('the relay and a client that is behind the base', () => {
 
   it('has no base unless it is handed one: every client gets ops, however far behind', () => {
     const { ops } = history(11)
-    const { relay } = relayWith(ops, { snapshotEvery: 16, baseOf: undefined })
+    const relay = new Relay(new MemoryStores(), { snapshotEvery: 16 })
+    const writer = new Conn()
+    relay.receive(writer, frame({ t: 'hello', doc: 'notes', agent: 'writer', version: {} }))
+    relay.receive(writer, frame({ t: 'ops', ops }))
     const conn = new Conn()
     relay.receive(conn, frame({ t: 'hello', doc: 'notes', agent: 'late', version: { late: 0 } }))
     const [welcome] = conn.take()

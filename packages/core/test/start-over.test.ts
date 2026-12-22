@@ -51,12 +51,16 @@ describe('Doc.startOver', () => {
     expect(relay.text()).toBe(ann.text())
   })
 
-  it('goes on under the same agent without using an ID twice', () => {
+  it('goes on under the same agent without using an ID twice, and with a clock past every op it holds', () => {
     const { relay, ann, snapshot, after } = apart()
     const before = ann.version().ann
+    const newest = Math.max(...relay.allOps().map((op) => op.lamport), ...ann.allOps().map((op) => op.lamport))
     ann.startOver(snapshot, after)
+    expect(ann.snapshot().maxLamport).toBe(newest)
     const [next] = ann.insert(0, '>')
     expect(next?.id).toEqual({ agent: 'ann', seq: before })
+    // An op made after seeing the relay's ops must count as later than each of them.
+    expect(next?.lamport).toBe(newest + 1)
     relay.applyAll(ann.opsSince(relay.version()))
     expect(relay.text()).toBe(ann.text())
     expect(relay.pendingCount).toBe(0)
@@ -242,6 +246,8 @@ describe.each([
       expect(doc.text(), `seed ${seed}`).toBe(all.text())
       expect(doc.itemIds(), `seed ${seed}`).toEqual(all.itemIds())
       expect(doc.version(), `seed ${seed}`).toEqual(all.version())
+      expect(doc.snapshot().maxLamport, `seed ${seed}`).toBe(all.snapshot().maxLamport)
+      expect(doc.snapshot().runs, `seed ${seed}`).toEqual(all.snapshot().runs)
       expect(doc.pendingCount, `seed ${seed}`).toBe(0)
       expect(count(doc), `seed ${seed}`).toBeGreaterThanOrEqual(applied)
       // The handshake that follows: the relay takes what it lacks, in order, each op once.
