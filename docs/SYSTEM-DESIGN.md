@@ -209,7 +209,7 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 - `Snapshot` is `{algorithm, version, heads, maxLamport, runs}`. A run packs typed text of one agent, with a list of
   visible and deleted lengths. Tombstones stay in runs because later ops may name them.
 
-### 5.3 Wire protocol (version 3)
+### 5.3 Wire protocol (version 4)
 
 | Message | From | Fields | Meaning |
 | --- | --- | --- | --- |
@@ -219,7 +219,8 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 | `ack` | relay | `version` | These are in my log |
 | `presence` | both | `agent, state` | Caret and selection as anchors, or null when gone |
 | `meta` | both | `title` | From a client: rename the document. From the relay: the title is now this, sent to everyone in the document (B24, version 3) |
-| `error` | relay | `code, message` | `bad-message`, `unsupported-version`, `algorithm-mismatch`, `agent-in-use`, `not-ready`, `gap` |
+| `delete` | client | none | Delete the document this connection has open, for everyone. The relay answers every session in it with the error `gone` (B26, version 4) |
+| `error` | relay | `code, message` | `bad-message`, `unsupported-version`, `algorithm-mismatch`, `agent-in-use`, `not-ready`, `gap`, `gone` (the document was deleted) |
 
 Every message carries `v` (protocol version) and `algorithm`. A peer on another version is refused, not half
 understood. The build plan adds `ping` and `pong` (B2), `start-over` in `welcome` (B4) and `token` in `hello` (B6).
@@ -570,6 +571,9 @@ documents and no delete (FR21 to FR23).
   signed links, only a link with the role `owner` may delete (B6 gains that role).
 - **A tab that was offline** and comes back to a deleted document gets `gone`. The page says so and keeps its
   unsent edits in the queue, so a restore does not lose them.
+- **As built (B26):** `delete` carries no field and is taken only after the handshake, like `meta`. The restore
+  also sets `updatedAt`, and the relay need not stop for it. The start page deletes a row over one short
+  connection of its own (hello, `delete`, wait for `gone`). Details in `docs/DESIGN.md`, "Deleting a document".
 
 ### 6.12 Up to 100 people in one document
 

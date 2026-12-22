@@ -532,6 +532,34 @@ Brief B25, design in `docs/SYSTEM-DESIGN.md` section 6.11. An address with no `?
 
 **Not built:** a list from the relay, search, folders, a list per person (needs accounts).
 
+## Deleting a document
+
+Brief B26, design in `docs/SYSTEM-DESIGN.md` section 6.11. A delete takes a document away from everyone, and removes nothing from disk.
+
+**A delete is a mark, not a removal.** The relay writes the time into `deletedAt` of the document's record (the file from B24). The log, the snapshot and the record stay where they are. Why: a delete is the one message that takes a document from everyone at once, and a wrong click must be something Cris can undo. Clearing `deletedAt` is the whole of a restore.
+
+**Saved first, told second.** `Relay.onDelete` saves the record, and only then sends the error `gone` to every session in the document, the sender included, closes them, and unloads the document. If the save fails it throws: nobody was told, and the document is still open, here and on disk. Each session gets exactly one frame. They are detached before they are closed, so the relay does not also tell 100 people that 99 others left.
+
+**`gone` is an error code, not a new message.** After any error the relay closes the connection, which is what a delete needs. A client already reads errors whatever their algorithm tag. Frames that still arrive from a closed session are dropped, as before, so ops sent after the delete are not logged.
+
+**A later hello is turned away at the door.** `onHello` checks `deletedAt` before anything else, also before the ordering check, and answers `gone`. The room is loaded for that one hello and closed again without a snapshot: turning someone away writes nothing. A deleted document is never kept loaded, so the relay reads its record again at the next hello. That is why a restore works while the relay runs.
+
+**Protocol version 4.** `{t: 'delete'}` carries no field: the handshake already said which document. It is taken only after the handshake, like `meta`. One way in means one place to check who may delete, once links are signed (B6).
+
+**Restore.** `restoreDoc(dataDir, id, now)` in `packages/server/src/store/file.ts` reads the record, clears `deletedAt`, sets `updatedAt`, and writes it like any record (temp file, sync, rename). `scripts/restore-doc.mjs <id>` is a thin command around it, with `DATA_DIR` as for the relay. An ID with no record is an error, so a mistyped ID cannot pass for a restore. A document that is not deleted is left as found. A record that cannot be read is an error, and the file is left as found. Nothing is created.
+
+**The client stops, and keeps what it has.** On `gone` the sync client goes to a new status, `gone`, and schedules no retry: asking again gets the same answer. Nothing was acknowledged, so the ops the relay never got stay pending and stay in the offline queue. After a restore the next page load sends them. A delete, like a rename, is not queued: `deleteDocument()` sends only while live, and the document counts as deleted only when the relay says `gone`.
+
+**The page.** "Delete document" stands above the editor and works only while live. The question before it (`confirm`) names the title and the ID, because many documents can be called "Untitled". The tab that deleted takes the document off this device's list and goes back to the start page. Every other tab shows "Deleted", a notice, and how many of its edits never reached the relay. That count follows edits typed after the notice, because the editor is not locked. A deleted document is also taken off the list of any browser that hears `gone` for it.
+
+**Delete from the start page.** The start page has no connection. "Delete for everyone" on a row opens one (`deleteOnRelay`): hello with nothing, `delete` after the welcome, wait for `gone`. The relay and the ordering come from the row's own address. The row leaves the list only once the relay said `gone`. If the relay does not answer within 8 seconds, or refuses, the page says that nothing was deleted. Cost: the hello says "I have nothing", so the relay sends the document (a snapshot and the ops after it) before the delete can be sent, and the page drops it. For a document of 1,000,000 characters that is megabytes read for nothing. Accepted for now: deleting from the list is rare, and a second way in without a handshake would be a second place to check who may delete.
+
+**Who may delete.** Anyone who can reach the relay. With no key set the relay listens on `127.0.0.1` only, so that is Cris. B6 limits `delete` to a link with the role `owner`.
+
+**Tests.** Relay: `packages/server/test/relay.test.ts`, "deleting a document" (8 tests, written before the code): both sessions get `gone` and are closed, a later hello gets `gone` also from a new relay, ops after the delete are not logged, the same text and title come back after a restore, a failed save tells nobody. Over real sockets with the files checked on disk: `integration.test.ts` (2 tests). Restore: `file-store.test.ts` (4 tests). Client: `sync.test.ts` "a deleted document" (5 tests), `offline.test.ts` (the queue keeps the unsent edits and sends them after a restore), `delete-doc.test.ts` (7 tests). Browser: `e2e/pages.e2e.ts`, one test, runs on GitHub only.
+
+**Not built:** removing files, a trash view, restore from the page, locking the editor of a deleted document, delete on the Cloudflare relay (B22).
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
