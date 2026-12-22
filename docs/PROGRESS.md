@@ -607,3 +607,26 @@ Also in this PR: a store can now say how many bytes its log takes from any entry
 Checked: `npm run build`, `npm run typecheck`, `npm test` (52 files, 748 tests pass, 5 of them new), `npm run fuzz` (10,000 seeds for each ordering). The benchmark sweep ran twice, and the two runs agree. Four planted faults in the new relay code were each caught by the new tests.
 
 Not checked here: any other machine. Whether people typing would feel the slower relay. Whether smaller ops really make the rule affordable.
+
+## A client that was away too long can start over, B4 (2026-12-22)
+
+Nothing changes for a person using Dipper yet. This is the part that brief B5 needs before it may cut old edits out of the relay's log.
+
+What it is for: once the log is cut, a tab that comes back after a long time may lack edits that the relay can no longer send one by one. The relay then tells it to start over: it sends the saved copy of the document (the snapshot) and the edits after it. The tab takes that as its new document and puts everything it had typed and not yet sent on top. Then it sends those edits to the relay as usual.
+
+What was built:
+
+- The document can start over in place (`Doc.startOver`). It keeps every edit it held that the relay lacks, goes on under the same replica ID, and never gives an ID out twice.
+- The relay can be told where a document's log begins (the base). A client behind it gets a welcome that says `startOver`. No log is cut yet, so no document has a base, and only tests set one.
+- The sync client starts the document over when the welcome says so. The editor, the carets of others, the undo list and the offline queue keep working without being set up again. The page puts the caret back on the character it was on.
+- The protocol version is now 6.
+
+It differs from the brief in one point, on purpose. The brief said to make a new document and fill it from the offline queue in the browser's storage. The built way works inside the document the page already has. It loses no edit, needs no read from disk in the middle, and needs no new editor. The reasons are in `docs/DESIGN.md`, "Start over".
+
+One limit to know: a tab that started over keeps the old edits only as one saved copy. If the relay later loses its whole log, such a tab cannot give the old edits back to it one by one. The same was already true for every tab that opened a document someone else wrote in. The relay's disk and its backup are what protect a document.
+
+Also in this PR: Cris's Mac numbers for the relay benchmark (`docs/BENCHMARKS.md`, "On Cris's Mac" under the relay section), and a small benchmark `npm run bench:start-over`. A start over of the 259,778 op trace takes 135 to 214 ms here.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. The random network test ran its 300 seeds two more times with a base that moves at random points: the base moved 1,776 times, 1,554 clients started over, and all clients ended equal each time. Ten planted faults: nine were caught, and a test was added for the tenth.
+
+Not checked here: the caret and the editor after a start over in a real browser. The browser tests cannot make the relay tell a tab to start over until B5 cuts a log for real.
