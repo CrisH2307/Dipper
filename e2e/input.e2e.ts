@@ -86,26 +86,25 @@ test('the undo and redo keys take back and put back this tab\'s own typing, in b
   await expect.poll(() => editorText(a)).toBe('hello world')
   await expect.poll(() => editorText(b)).toBe('hello world')
 
+  // After undo the caret is where the change was, not at the end: the next character lands there.
+  for (let i = 0; i < 'world'.length; i++) await content(a).press('ArrowLeft')
+  await content(a).pressSequentially('XY')
+  await expect.poll(() => editorText(b)).toBe('hello XYworld')
+  await content(a).press('End')
+  await content(a).press('ControlOrMeta+z')
+  await expect.poll(() => editorText(a)).toBe('hello world')
+  await content(a).pressSequentially('!')
+  expect(await sameText(a, b)).toBe('hello !world')
+  await expect(a.locator('#pending')).toHaveText(ACKED)
+
   // With the connection cut, undo still works here and reaches the other tab once the connection is back.
   await a.locator('#offline').click()
   await content(a).press('ControlOrMeta+z')
-  await expect.poll(() => editorText(a)).toBe('hello')
-  await expect(a.locator('#pending')).toHaveText('6 local ops not acknowledged yet.')
-  expect(await editorText(b)).toBe('hello world')
+  await expect.poll(() => editorText(a)).toBe('hello world')
+  await expect(a.locator('#pending')).toHaveText('1 local op not acknowledged yet.')
+  expect(await editorText(b)).toBe('hello !world')
   await a.locator('#offline').click()
-  await expect.poll(() => editorText(b)).toBe('hello')
-  await expect(a.locator('#pending')).toHaveText(ACKED)
-
-  // After undo the caret is where the change was, not at the end: the next character lands there.
-  await content(a).press('Home')
-  await content(a).press('ArrowRight')
-  await content(a).pressSequentially('XY')
-  await expect.poll(() => editorText(b)).toBe('hXYello')
-  await content(a).press('End')
-  await content(a).press('ControlOrMeta+z')
-  await expect.poll(() => editorText(a)).toBe('hello')
-  await content(a).pressSequentially('!')
-  expect(await sameText(a, b)).toBe('h!ello')
+  await expect.poll(() => editorText(b)).toBe('hello world')
   await expect(a.locator('#pending')).toHaveText(ACKED)
 })
 
