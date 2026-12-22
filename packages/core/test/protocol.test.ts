@@ -92,6 +92,17 @@ describe('protocol', () => {
     expect(codeOf(JSON.stringify({ ...welcome, snapshot: null }))).toBe('bad-message')
   })
 
+  it('tells a client to start over only in a welcome that carries the snapshot to start from', () => {
+    const d = new Doc('ann')
+    d.insert(0, 'hi')
+    const welcome = { ...base, t: 'welcome', doc: 'notes', version: d.version(), ops: [], meta: { title: null }, snapshot: d.snapshot(), startOver: true }
+    expect(decode(JSON.stringify(welcome))).toEqual(welcome)
+    const { snapshot: _snapshot, ...bare } = welcome
+    expect(codeOf(JSON.stringify(bare))).toBe('bad-message')
+    // Absent means no. Any other value is not a message this protocol has.
+    for (const startOver of [false, null, 1, 'yes']) expect(codeOf(JSON.stringify({ ...welcome, startOver })), String(startOver)).toBe('bad-message')
+  })
+
   it('carries presence with a caret or with null for leaving', () => {
     const here = { ...base, t: 'presence', agent: 'ann', state: { head: { agent: 'bob', seq: 3 }, anchor: null } }
     expect(decode(JSON.stringify(here))).toEqual(here)

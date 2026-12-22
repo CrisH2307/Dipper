@@ -16,7 +16,8 @@ import type { Op, Version } from './types.ts'
  *   2. relay  -> welcome  the ops the client lacks, and the relay's vector
  *   3. client -> ops      the ops the relay lacks
  * A client that says it has nothing may get a snapshot in the welcome, with
- * only the ops after it.
+ * only the ops after it. So does a client that holds something but lacks ops
+ * the relay can no longer send one by one: its welcome says `startOver`.
  * After that both sides send `ops` as edits happen. The relay answers a
  * client's `ops` with `ack` once they are in its log.
  */
@@ -25,8 +26,9 @@ import type { Op, Version } from './types.ts'
  * 3 since documents have titles: a welcome carries `meta`, and `meta` exists. An older peer can read neither.
  * 4 since a document can be deleted: `delete` exists, and so does the error code `gone`.
  * 5 since a client can ask for a sign of life: `ping` and `pong` exist.
+ * 6 since a client that was away too long is told to start over: a welcome may carry `startOver`.
  */
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 6
 
 /** Longest title, in characters (code points), counted after trimming. */
 export const MAX_TITLE_LENGTH = 200
@@ -85,10 +87,19 @@ export interface WelcomeMessage extends Envelope {
   /** The document's title as the relay holds it now. */
   readonly meta: DocMeta
   /**
-   * Sent only to a client that said it has nothing, when the relay holds a
+   * Sent to a client that said it has nothing, when the relay holds a
    * snapshot: the document up to some point, in place of the ops before it.
+   * Also sent with `startOver`.
    */
   readonly snapshot?: Snapshot
+  /**
+   * Set for a client that holds something, but is behind the point where the
+   * relay's log begins. The relay cannot send it the ops it lacks, so it
+   * sends the snapshot and every op after it, whatever the client said it
+   * has. The client starts over from those and keeps what it holds beyond
+   * them (`Doc.startOver`). Never set without a snapshot.
+   */
+  readonly startOver?: true
 }
 
 export interface OpsMessage extends Envelope {
@@ -220,7 +231,12 @@ export const decode = (raw: string): Message => {
     m.t === 'hello'
       ? isValidDocName(m.doc) && isValidAgent(m.agent) && isVersion(m.version)
       : m.t === 'welcome'
-        ? isValidDocName(m.doc) && isVersion(m.version) && isOps(m.ops) && isMeta(m.meta) && (m.snapshot === undefined || isSnapshot(m.snapshot))
+        ? isValidDocName(m.doc) &&
+          isVersion(m.version) &&
+          isOps(m.ops) &&
+          isMeta(m.meta) &&
+          (m.snapshot === undefined || isSnapshot(m.snapshot)) &&
+          (m.startOver === undefined || (m.startOver === true && m.snapshot !== undefined))
         : m.t === 'ops'
           ? isOps(m.ops)
           : m.t === 'ack'
