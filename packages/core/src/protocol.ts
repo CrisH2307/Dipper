@@ -24,8 +24,9 @@ import type { Op, Version } from './types.ts'
  * 2 since M6: a welcome may carry a snapshot, and `presence` exists.
  * 3 since documents have titles: a welcome carries `meta`, and `meta` exists. An older peer can read neither.
  * 4 since a document can be deleted: `delete` exists, and so does the error code `gone`.
+ * 5 since a client can ask for a sign of life: `ping` and `pong` exist.
  */
-export const PROTOCOL_VERSION = 4
+export const PROTOCOL_VERSION = 5
 
 /** Longest title, in characters (code points), counted after trimming. */
 export const MAX_TITLE_LENGTH = 200
@@ -137,8 +138,22 @@ export interface DeleteMessage extends Envelope {
   readonly t: 'delete'
 }
 
-export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage | MetaMessage | DeleteMessage
-export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage | MetaMessage
+/**
+ * "Are you there?" A client sends it while its socket is open, at any time,
+ * also before `hello`. A link can go silent without closing, and a client
+ * that hears nothing for too long gives it up and connects again.
+ */
+export interface PingMessage extends Envelope {
+  readonly t: 'ping'
+}
+
+/** The relay's answer to a `ping`, sent to the client that asked and to nobody else. */
+export interface PongMessage extends Envelope {
+  readonly t: 'pong'
+}
+
+export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage | MetaMessage | DeleteMessage | PingMessage
+export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage | MetaMessage | PongMessage
 export type Message = ClientMessage | ServerMessage
 
 /** Thrown by `decode`. `code` is what the relay reports back before closing. */
@@ -216,7 +231,7 @@ export const decode = (raw: string): Message => {
                 ? isValidAgent(m.agent) && (m.state === null || isPresenceState(m.state))
                 : m.t === 'meta'
                   ? cleanTitle(m.title) !== null
-                  : m.t === 'delete'
+                  : m.t === 'delete' || m.t === 'ping' || m.t === 'pong'
   if (!ok) throw new ProtocolError('bad-message', `malformed ${typeof m.t === 'string' ? m.t : 'message'}`)
   return m as unknown as Message
 }
