@@ -5,12 +5,15 @@ import { byId, el } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
 import { createTextareaEditor } from './editor-textarea.ts'
 import type { Editor } from './editor.ts'
-import { indexedDbStorage } from './indexeddb-storage.ts'
+import { DocList } from './doc-list.ts'
+import { indexedDbDocList, indexedDbStorage } from './indexeddb-storage.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
+import { showStartPage } from './start-page.ts'
 import { STATUS_TEXT, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
+import { isStartPage } from './config.ts'
 import type { SyncStatus } from './sync.ts'
 
 // What Vite tells the page: `DEV` is true under `npm run dev` and false in the product build.
@@ -25,7 +28,20 @@ const result = readConfig(
   env?.DEV === true ? orderings : [defaultOrdering],
 )
 
-if (!result.ok) {
+// The documents opened on this device, for the start page. Kept in this browser. Without IndexedDB there is no
+// list, and everything else works.
+let docList: DocList | null = null
+try {
+  docList = new DocList(indexedDbDocList())
+} catch (e) {
+  console.warn('Dipper: this browser has no storage for the list of documents', e)
+}
+const listFailed = (e: unknown): void => console.warn('Dipper: the list of documents was not updated', e)
+
+if (isStartPage(location.search)) {
+  // No document named: show the list, start no editor and no connection.
+  showStartPage(docList)
+} else if (!result.ok) {
   const box = byId('problems')
   box.append('This page cannot start:', el('ul', {}, ...result.problems.map((p) => el('li', {}, p))))
   box.hidden = false
@@ -110,6 +126,8 @@ if (!result.ok) {
     const show = titleBox.receive(title, titleField.value, document.activeElement === titleField)
     if (show !== null) titleField.value = show
     document.title = tabTitle(title)
+    // Keeps the row of a listed document in step with a rename by anyone.
+    docList?.titled(docName, title).catch(listFailed)
   }
 
   const sync: SyncClient = new SyncClient({
@@ -120,6 +138,8 @@ if (!result.ok) {
       showStatus(status, detail)
       // A rename needs the relay, so the field is open only while live.
       titleField.disabled = status !== 'live'
+      // Going live is what puts a document on this device's list, with the address it was opened by.
+      if (status === 'live') docList?.opened(docName, location.href, titleBox.title).catch(listFailed)
       // Nothing is heard about the others while the connection is down, so their carets are not shown as if it were.
       if (status !== 'live') {
         cursors.clear()

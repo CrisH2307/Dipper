@@ -38,6 +38,14 @@ describe('pages', () => {
     })
   }
 
+  it('index.html has every element the start page looks up', () => {
+    const markup = read('index.html')
+    const ids = new Set(Array.from(markup.matchAll(/\sid="([^"]+)"/g), (m) => m[1]))
+    const wanted = Array.from(read('src/start-page.ts').matchAll(/byId(?:<[^>]+>)?\('([^']+)'\)/g), (m) => m[1])
+    expect(wanted.length).toBeGreaterThan(3)
+    expect(wanted.filter((id) => !ids.has(id))).toEqual([])
+  })
+
   it('the product build takes the editor page alone and cuts its links to the other two', () => {
     const config = read('vite.config.ts')
     // With no list of inputs Vite builds `index.html` and nothing else.
