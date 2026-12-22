@@ -69,6 +69,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
   const ackeds: Version[] = []
   const seen: [string, PresenceState | null][] = []
   const titles: (string | null)[] = []
+  const startedOver = { times: 0 }
   const client = new SyncClient({
     url: 'ws://relay.test',
     docName: 'notes',
@@ -83,6 +84,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     onAcked: (version) => ackeds.push(version),
     onPresence: (who, state) => seen.push([who, state]),
     onTitle: (title) => titles.push(title),
+    onStartOver: () => startedOver.times++,
     // The watch for a silent link has timers of its own. It is tested apart, with a clock, in "a link that goes silent".
     watchLink: false,
     setTimer: (fn, ms) => {
@@ -115,7 +117,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     s.take()
     return s
   }
-  return { doc, client, sockets, timers, statuses, pendings, ackeds, seen, titles, socket, due, fire, goLive }
+  return { doc, client, sockets, timers, statuses, pendings, ackeds, seen, titles, startedOver, socket, due, fire, goLive }
 }
 
 /** Local edits are sent in a microtask. */
@@ -951,6 +953,116 @@ describe('snapshot in the welcome', () => {
     socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [] })
     expect(client.status).toBe('live')
     expect(client.pending).toBe(0)
+  })
+})
+
+describe('start over in the welcome', () => {
+  /**
+   * A client that synced "hello" and then lost its connection, and the author
+   * who went on without it. Returns what a relay sends a client it can no
+   * longer bring up to date with ops: a snapshot and the ops after it.
+   */
+  const away = () => {
+    const h = harness()
+    const author = new Doc('bob')
+    const first = author.insert(0, 'hello')
+    h.goLive(first, author.version()).drop()
+    author.delete(0, 1)
+    const snapshot = author.snapshot()
+    const tail = author.insert(4, '?')
+    return { ...h, author, snapshot, tail }
+  }
+
+  it('starts the document over, keeps the unsent edits, sends them and goes live', () => {
+    const { doc, client, socket, fire, startedOver, author, snapshot, tail, pendings } = away()
+    const mine = doc.insert(5, '!')
+    expect(client.pending).toBe(1)
+    fire()
+    socket().open()
+    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { bob: 5, ann: 1 } }])
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot, startOver: true })
+
+    expect(startedOver.times).toBe(1)
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+    expect(client.status).toBe('live')
+    author.applyAll(mine)
+    expect(doc.text()).toBe(author.text())
+    expect(doc.itemIds()).toEqual(author.itemIds())
+    // The unsent edit still counts until the relay acks it.
+    expect(client.pending).toBe(1)
+    socket().receive({ t: 'ack', version: { ann: 1 } })
+    expect(client.pending).toBe(0)
+    expect(pendings).toEqual([1, 0])
+  })
+
+  it('sends nothing back when the document holds nothing that the relay lacks', () => {
+    const { doc, client, socket, fire, startedOver, author, snapshot, tail } = away()
+    fire()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot, startOver: true })
+    expect(startedOver.times).toBe(1)
+    expect(socket().take()).toEqual([])
+    expect(client.status).toBe('live')
+    expect(doc.text()).toBe('ello?')
+    expect(doc.itemIds()).toEqual(author.itemIds())
+  })
+
+  it('keeps an edit made between the hello and the welcome', () => {
+    const { doc, socket, fire, author, snapshot, tail } = away()
+    fire()
+    socket().open()
+    socket().take()
+    const late = doc.insert(0, '>')
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot, startOver: true })
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: late }])
+    expect(doc.text()).toBe('>ello?')
+  })
+
+  it('goes on syncing afterwards: edits go out and ops come in', async () => {
+    const { doc, socket, fire, author, snapshot, tail } = away()
+    fire()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot, startOver: true })
+    socket().take()
+    const mine = doc.insert(0, 'A')
+    await tick()
+    expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
+    socket().receive({ t: 'ops', ops: author.insert(0, 'B') })
+    author.applyAll(mine)
+    expect(doc.text()).toBe(author.text())
+  })
+
+  it('waits and tries again when it cannot start over without losing text, and changes nothing', () => {
+    const { doc, client, socket, fire, statuses, due, startedOver } = harness()
+    const author = new Doc('bob')
+    author.insert(0, 'hello')
+    const early = author.snapshot()
+    author.insert(5, ' there')
+    // This client began as the later snapshot. It cannot hand over single ops from below it.
+    client.start()
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [], snapshot: author.snapshot() })
+    socket().drop()
+    doc.insert(0, 'X')
+    fire()
+    socket().open()
+    socket().take()
+    // A relay that lost the end of its log and is back at the earlier snapshot.
+    socket().receive({ t: 'welcome', doc: 'notes', version: { bob: 5 }, ops: [], snapshot: early, startOver: true })
+    expect(startedOver.times).toBe(0)
+    expect(client.status).toBe('connecting')
+    expect(statuses.at(-1)?.[1]).toMatch(/lacks ops/)
+    expect(socket().closed).toBe(true)
+    expect(due()).toHaveLength(1)
+    expect(doc.text()).toBe('Xhello there')
+    // Once the log is whole again, the next try goes through as a plain handshake.
+    fire()
+    socket().open()
+    socket().take()
+    socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [] })
+    expect(client.status).toBe('live')
+    expect(client.pending).toBe(1)
   })
 })
 

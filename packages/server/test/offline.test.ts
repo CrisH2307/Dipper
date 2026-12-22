@@ -106,13 +106,14 @@ const world = () => {
     for (const op of log()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
     return replica.text()
   }
-  /** Every op the store holds for `notes`, read past the relay. Works with a base set, when `log` would be told to start over. */
+  /** The whole log also when a base is set: read with the base lifted, or the reader would be told to start over. */
   const stored = (): Op[] => {
-    const opened = stores.open('notes', 'fuguemax')
+    const kept = base.version
+    base.version = null
     try {
-      return opened.readFrom(0).map((entry) => entry.op)
+      return log()
     } finally {
-      opened.close()
+      base.version = kept
     }
   }
   return { relay, stores, base, open, run, log, replayed, stored }
@@ -296,9 +297,10 @@ describe('a client that was away too long', () => {
     expect(a.queue.size).toBe(9)
 
     // Bob keeps typing. Then the relay's log begins past everything Ann has seen.
-    b.doc.insert(0, 'Bob was here. ')
+    b.doc.insert(6, ' more')
     b.doc.delete(b.doc.length - 4, 4)
     await b.settle()
+    expect(b.doc.text()).toBe('shared more ')
     base.version = b.doc.version()
 
     a.client.setOnline(true)
@@ -310,8 +312,8 @@ describe('a client that was away too long', () => {
     expect(a.client.status).toBe('live')
     expect(a.doc.text()).toBe(b.doc.text())
     expect(a.doc.itemIds()).toEqual(b.doc.itemIds())
-    // Ann's offline edits are in it: the capital, and her words after what is left of the shared text.
-    expect(a.doc.text()).toBe('Bob was here. Shared  by ann')
+    // Both sides are in it: Ann's capital and her last words, Bob's word and his delete of "text".
+    expect(a.doc.text()).toBe('Shared more  by ann')
     expect([a.client.pending, a.queue.size, storage.size]).toEqual([0, 0, 0])
     // The relay holds every op once, and they replay to the same document.
     const replica = new Doc('replica')
@@ -322,7 +324,7 @@ describe('a client that was away too long', () => {
     a.doc.insert(0, '>')
     await a.settle()
     await b.settle()
-    expect(b.doc.text()).toBe('>Bob was here. Shared  by ann')
+    expect(b.doc.text()).toBe('>Shared more  by ann')
     expect(stored()).toHaveLength(Object.values(b.doc.version()).reduce((sum, seq) => sum + seq, 0))
   })
 

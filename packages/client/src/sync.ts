@@ -59,6 +59,12 @@ export interface SyncOptions {
    * client included.
    */
   readonly onTitle?: (title: string | null) => void
+  /**
+   * Called when the relay told this client to start over and the document
+   * has done so (`Doc.startOver`): its text may have changed all at once.
+   * The document object is the same and nothing made here is lost.
+   */
+  readonly onStartOver?: () => void
   /** How often this client repeats its presence while live, in milliseconds. Default `PRESENCE_HEARTBEAT_MS`. */
   readonly heartbeatMs?: number
   /**
@@ -96,6 +102,9 @@ export interface SyncOptions {
  */
 const MAX_BATCH = 500
 
+/** Shown while this client waits for a relay that lost ops which this document cannot send again. */
+const LOST_LOG = 'the relay lacks ops that this document was loaded without: waiting for another client to send them'
+
 /** The default socket: the platform `WebSocket` of a browser or of Node 22. */
 export const platformSocket: SocketFactory = (url, handlers) => {
   const ws = new WebSocket(url)
@@ -125,7 +134,10 @@ export const platformSocket: SocketFactory = (url, handlers) => {
  * the relay and every `Doc` ignore duplicates.
  *
  * A document that holds nothing may be answered with a snapshot and the ops
- * after it, in place of every op from the start.
+ * after it, in place of every op from the start. A document that holds
+ * something, but was away so long that the relay cannot send the ops it
+ * lacks, is told to start over from a snapshot. It keeps what it holds
+ * beyond the snapshot, and the rest of the handshake is the same.
  */
 export class SyncClient {
   private readonly options: SyncOptions
@@ -334,7 +346,17 @@ export class SyncClient {
     }
     switch (message.t) {
       case 'welcome': {
-        if (message.snapshot !== undefined) {
+        if (message.startOver === true && message.snapshot !== undefined) {
+          try {
+            this.doc.startOver(message.snapshot, message.ops)
+          } catch {
+            // This document began as a snapshot and holds ops below it that the relay has lost. It cannot
+            // carry them over, and starting over without them would lose text. Wait, as below.
+            this.onClose(LOST_LOG)
+            return
+          }
+          this.options.onStartOver?.()
+        } else if (message.snapshot !== undefined) {
           // The relay answers a hello that claimed nothing with a snapshot. If
           // an edit was made since that hello, the document is no longer empty
           // and cannot load it: ask again, saying what it holds now.
@@ -343,8 +365,10 @@ export class SyncClient {
             return
           }
           this.doc.loadSnapshot(message.snapshot)
+          this.doc.applyAll(message.ops)
+        } else {
+          this.doc.applyAll(message.ops)
         }
-        this.doc.applyAll(message.ops)
         let missing: Op[]
         try {
           missing = this.doc.opsSince(message.version)
@@ -353,7 +377,7 @@ export class SyncClient {
           // that came before it. A relay that asks for them has lost its log.
           // A client that holds the whole history can fill the log in again,
           // so this is a wait and not a refusal: ask again later.
-          this.onClose('the relay lacks ops that this document was loaded without: waiting for another client to send them')
+          this.onClose(LOST_LOG)
           return
         }
         this.acked = { ...message.version }
