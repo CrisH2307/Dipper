@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
-import type { DocRecord, OpLogStores } from '../src/store/types.ts'
+import type { DocRecord, LogEntry, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
+
+/** Reads the archive of a document past the store, which has no call for it: the relay never reads an archive. */
+export type ReadArchive = (docName: string) => LogEntry[]
 
 /** What the relay relies on from any store. Run against each implementation. */
-export const storeContract = (name: string, withStores: (run: (stores: OpLogStores) => void) => void): void => {
+export const storeContract = (name: string, withStores: (run: (stores: OpLogStores, archived: ReadArchive) => void) => void): void => {
   describe(`${name}: store contract`, () => {
     it('numbers appended ops from 0 with no gaps and reads them back in order', () => {
       withStores((stores) => {
@@ -143,6 +146,148 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
         a.append(doc.insert(0, 'x'))
         a.saveSnapshot({ seq: 1, snapshot: doc.snapshot() })
         expect(b.loadSnapshot()).toBeNull()
+        a.close()
+        b.close()
+      })
+    })
+
+    /** Twelve ops of one writer, and a snapshot of exactly the first `seq` of them. */
+    const typed = () => {
+      const doc = new Doc('ann')
+      const ops = [...doc.insert(0, 'abcdefgh'), ...doc.delete(2, 2), ...doc.insert(0, 'h\u00e9')]
+      const baseAt = (seq: number): SavedSnapshot => {
+        const upTo = new Doc('relay')
+        upTo.applyAll(ops.slice(0, seq))
+        return { seq, snapshot: upTo.snapshot() }
+      }
+      return { ops, baseAt }
+    }
+
+    it('cuts the log below a base: the rest reads the same, seqs stay, and the archive holds what was cut', () => {
+      withStores((stores, archived) => {
+        const { ops, baseAt } = typed()
+        let log = stores.open('notes', 'fuguemax')
+        log.append(ops.slice(0, 10))
+        expect(log.base).toBe(0)
+        expect(log.loadBase()).toBeNull()
+        expect(archived('notes')).toEqual([])
+        const whole = [...log.readFrom(0)]
+        const bytesFrom5 = log.bytesFrom(5)
+
+        const base = baseAt(5)
+        log.cutBelow(base)
+        expect(log.base).toBe(5)
+        expect(log.size).toBe(10)
+        expect(log.readFrom(5)).toEqual(whole.slice(5))
+        expect(log.readFrom(8)).toEqual(whole.slice(8))
+        expect(log.readFrom(10)).toEqual([])
+        for (const below of [0, 4]) expect(() => log.readFrom(below), `readFrom ${below}`).toThrow(RangeError)
+        expect(log.bytesFrom(5)).toBe(bytesFrom5)
+        expect(log.bytesFrom(10)).toBe(0)
+        for (const below of [0, 4]) expect(() => log.bytesFrom(below), `bytesFrom ${below}`).toThrow(RangeError)
+        expect(log.loadBase()).toEqual(base)
+        expect(archived('notes')).toEqual(whole.slice(0, 5))
+        // Appends go on with the absolute sequence numbers.
+        expect(log.append(ops.slice(10))).toEqual([10, 11])
+        const all = [...whole, { seq: 10, op: ops[10] }, { seq: 11, op: ops[11] }]
+
+        // The same after close and open.
+        log.close()
+        log = stores.open('notes', 'fuguemax')
+        expect([log.base, log.size]).toEqual([5, 12])
+        expect(log.readFrom(5)).toEqual(all.slice(5))
+        expect(() => log.readFrom(4)).toThrow(RangeError)
+        expect(log.loadBase()).toEqual(base)
+        expect(log.bytesFrom(5)).toBe(bytesFrom5 + Buffer.byteLength(`${JSON.stringify(all[10])}\n${JSON.stringify(all[11])}\n`))
+
+        // A second cut, further on. The archive followed by the log is the whole log, entry for entry.
+        const later = baseAt(9)
+        log.cutBelow(later)
+        expect([log.base, log.size]).toEqual([9, 12])
+        expect(log.loadBase()).toEqual(later)
+        expect([...archived('notes'), ...log.readFrom(9)]).toEqual(all)
+        expect(archived('notes')).toEqual(all.slice(0, 9))
+        expect(log.append(new Doc('bob').insert(0, 'z'))).toEqual([12])
+        log.close()
+        log = stores.open('notes', 'fuguemax')
+        expect([log.base, log.size]).toEqual([9, 13])
+        expect([...archived('notes'), ...log.readFrom(9)].slice(0, 12)).toEqual(all)
+        log.close()
+      })
+    })
+
+    it('cuts at the very end of the log and goes on from there', () => {
+      withStores((stores, archived) => {
+        const { ops, baseAt } = typed()
+        let log = stores.open('notes', 'fuguemax')
+        log.append(ops)
+        log.cutBelow(baseAt(12))
+        expect([log.base, log.size]).toEqual([12, 12])
+        expect(log.readFrom(12)).toEqual([])
+        expect(log.bytesFrom(12)).toBe(0)
+        log.close()
+        log = stores.open('notes', 'fuguemax')
+        expect([log.base, log.size, log.algorithm]).toEqual([12, 12, 'fuguemax'])
+        const more = new Doc('bob').insert(0, 'z')
+        expect(log.append(more)).toEqual([12])
+        expect(log.readFrom(12)).toEqual([{ seq: 12, op: more[0] }])
+        expect(archived('notes')).toHaveLength(12)
+        log.close()
+      })
+    })
+
+    it('refuses a cut that does not fit the log, and changes nothing', () => {
+      withStores((stores, archived) => {
+        const { ops, baseAt } = typed()
+        const log = stores.open('notes', 'fuguemax')
+        log.append(ops)
+        expect(() => log.cutBelow(baseAt(0))).toThrow(RangeError)
+        expect(() => log.cutBelow({ ...baseAt(12), seq: 13 })).toThrow(RangeError)
+        expect(() => log.cutBelow({ seq: 5, snapshot: { ...baseAt(5).snapshot, algorithm: 'rga' } })).toThrow(/does not fit/)
+        expect([log.base, archived('notes').length]).toEqual([0, 0])
+        log.cutBelow(baseAt(6))
+        // A base can only move forward.
+        for (const seq of [6, 3]) expect(() => log.cutBelow(baseAt(seq)), `cut at ${seq}`).toThrow(RangeError)
+        expect(log.base).toBe(6)
+        expect(archived('notes')).toHaveLength(6)
+        expect(log.readFrom(6)).toHaveLength(6)
+        log.close()
+        expect(() => log.cutBelow(baseAt(8))).toThrow(/closed/)
+        expect(() => log.loadBase()).toThrow(/closed/)
+      })
+    })
+
+    it('keeps only a snapshot that holds everything below the base', () => {
+      withStores((stores) => {
+        const { ops, baseAt } = typed()
+        let log = stores.open('notes', 'fuguemax')
+        log.append(ops)
+        log.saveSnapshot(baseAt(4))
+        log.cutBelow(baseAt(6))
+        // The snapshot from before the cut covers less than the base: it is of no use any more.
+        expect(log.loadSnapshot()).toBeNull()
+        expect(() => log.saveSnapshot(baseAt(5))).toThrow(RangeError)
+        log.saveSnapshot(baseAt(6))
+        log.saveSnapshot(baseAt(10))
+        log.close()
+        log = stores.open('notes', 'fuguemax')
+        expect(log.loadSnapshot()).toEqual(baseAt(10))
+        log.close()
+      })
+    })
+
+    it('keeps the base and the archive of two documents apart', () => {
+      withStores((stores, archived) => {
+        const { ops, baseAt } = typed()
+        const a = stores.open('a', 'fuguemax')
+        const b = stores.open('b', 'fuguemax')
+        a.append(ops)
+        b.append(ops)
+        a.cutBelow(baseAt(7))
+        expect([a.base, b.base]).toEqual([7, 0])
+        expect(b.loadBase()).toBeNull()
+        expect([archived('a').length, archived('b').length]).toEqual([7, 0])
+        expect(b.readFrom(0)).toHaveLength(12)
         a.close()
         b.close()
       })

@@ -1,7 +1,7 @@
 import { cleanTitle } from '@dipper/core'
 import type { Op, Snapshot } from '@dipper/core'
 
-/** One logged op. `seq` is its position in this document's log, from 0 with no gaps. */
+/** One logged op. `seq` is its position in this document's log, from 0 with no gaps. A cut never changes it. */
 export interface LogEntry {
   readonly seq: number
   readonly op: Op
@@ -33,7 +33,9 @@ export interface DocRecord {
 }
 
 /**
- * The op log of one document, append only, and the record kept beside it.
+ * The op log of one document, and the record kept beside it. Ops are only
+ * ever added at the end. A cut moves the oldest ones out of the log into an
+ * archive, and nothing is deleted.
  *
  * The calls are synchronous on purpose: the relay then handles one message
  * from start to finish with nothing interleaved, at the price of blocking the
@@ -43,31 +45,54 @@ export interface OpLogStore {
   readonly docName: string
   /** Ordering rule every op in this log was made under. */
   readonly algorithm: string
-  /** Number of logged ops, which is also the next server sequence number. */
+  /** Number of ops ever logged, which is also the next server sequence number. A cut does not lower it. */
   readonly size: number
+  /**
+   * Where the log begins: the server sequence number of its first entry. 0
+   * until the first cut. The ops below it are in the archive, and the
+   * document they add up to is `loadBase()`.
+   */
+  readonly base: number
   /**
    * Add ops at the end, all in one write. Returns their server sequence
    * numbers. When this returns the ops are as durable as the store makes
    * them. When it throws, the store must not be used again: open it anew.
    */
   append(ops: readonly Op[]): number[]
-  /** Entries with a server sequence number of `seq` or higher, in log order. */
+  /** Entries with a server sequence number of `seq` or higher, in log order. `seq` must not be below `base`. */
   readFrom(seq: number): readonly LogEntry[]
   /**
    * How many bytes the entries with a server sequence number of `seq` or
    * higher take in the log, as UTF-8. 0 for `seq` equal to `size`. The relay
    * weighs this against the size of a snapshot. Answered without reading the
-   * entries, so it may be asked after every batch.
+   * entries, so it may be asked after every batch. `seq` must not be below
+   * `base`.
    */
   bytesFrom(seq: number): number
   /**
    * Keep `saved` in place of any earlier snapshot. It must cover at least one
-   * logged op and none beyond the log. A snapshot is a cache of the log:
-   * losing one costs time, never data.
+   * logged op, none beyond the log, and everything below `base`. A snapshot
+   * is a cache of the base and the log: losing one costs time, never data.
    */
   saveSnapshot(saved: SavedSnapshot): void
   /** The saved snapshot, or null when there is none that fits this log. */
   loadSnapshot(): SavedSnapshot | null
+  /**
+   * Cut the log below `base`: a snapshot of exactly the first `base.seq`
+   * logged ops, further on than the base so far. The entries below it go to
+   * the end of the archive, `base` is kept as the base, and the log then
+   * begins at `base.seq`. Nothing is deleted, and no entry is archived twice.
+   *
+   * From then on the base is data, not a cache: it is the only form in which
+   * the relay still reads the ops below it.
+   *
+   * When this throws, `base` and `readFrom` still describe the log truly and
+   * the store can be used on, unless it reports itself closed. A cut that
+   * stopped halfway is finished by the next one.
+   */
+  cutBelow(base: SavedSnapshot): void
+  /** The base the log was last cut at, or null for a log that was never cut. */
+  loadBase(): SavedSnapshot | null
   /**
    * Keep `record` in place of any earlier one. When this returns the record
    * is as durable as the store makes it. When it throws, the earlier record
@@ -92,12 +117,24 @@ export interface OpLogStores {
   open(docName: string, algorithm: string): OpLogStore
 }
 
-/** Throws unless `saved` may be kept for a log of `size` ops made under `algorithm`. */
-export const assertFits = (saved: SavedSnapshot, algorithm: string, size: number): void => {
-  if (!Number.isInteger(saved.seq) || saved.seq < 1 || saved.seq > size) {
-    throw new RangeError(`a snapshot must cover between 1 and ${size} logged ops, got ${saved.seq}`)
+/**
+ * Throws unless `saved` may be kept for a log of `size` ops made under
+ * `algorithm` that begins at `base`.
+ */
+export const assertFits = (saved: SavedSnapshot, algorithm: string, size: number, base = 0): void => {
+  const least = Math.max(1, base)
+  if (!Number.isInteger(saved.seq) || saved.seq < least || saved.seq > size) {
+    throw new RangeError(`a snapshot must cover between ${least} and ${size} logged ops, got ${saved.seq}`)
   }
   if (saved.snapshot.algorithm !== algorithm) throw new Error(`a ${saved.snapshot.algorithm} snapshot does not fit a ${algorithm} log`)
+}
+
+/** Throws unless `base` may become the base of a log of `size` ops under `algorithm` whose base so far is `current`. */
+export const assertCut = (base: SavedSnapshot, algorithm: string, size: number, current: number): void => {
+  if (!Number.isInteger(base.seq) || base.seq <= current || base.seq > size) {
+    throw new RangeError(`a cut must be above ${current} and at most ${size}, got ${base.seq}`)
+  }
+  if (base.snapshot.algorithm !== algorithm) throw new Error(`a ${base.snapshot.algorithm} snapshot does not fit a ${algorithm} log`)
 }
 
 const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
