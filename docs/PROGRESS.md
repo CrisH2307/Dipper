@@ -989,3 +989,24 @@ What the missed faults led to:
 Not checked: anything in a browser, because the page does not send a token yet (part 3). No real key was used anywhere: the tests use made up keys, and none is in the repository.
 
 What comes next: part 2 gives the relay its key from the environment and refuses to listen beyond this machine without one, and adds the command that prints a link. Part 3 teaches the page.
+
+## B6, part 2: the key, the pages that may connect, and the command that makes a link (2026-12-23)
+
+The second of three parts. On top of part 1.
+
+What changes for a person using Dipper: nothing, as long as no key is set. `npm run dev` works as before. With `DIPPER_KEY` set, the relay opens a document only for a link made with that key. The page cannot use such a link yet (part 3), so do not set a key on a relay you edit through until part 3 is merged.
+
+What was built:
+
+- `DIPPER_KEY`: the relay reads the key from the environment and checks every hello with it.
+- A relay with no key starts only on this machine's own address. On any other address it stops and says why.
+- `DIPPER_ORIGINS`: a list of sites whose pages may open a socket. A page of any other site is refused.
+- `npm run link -- <id> --role read --days 7`: prints a link for one document and one role. `--new` makes one for a new document.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (71 files, 1,122 tests passed, 1 skipped as before), `npm run fuzz`. 43 faults planted: 42 caught, and the last one showed a check that could never fire, which was taken out.
+
+By hand, with a key made up for the run: the relay refuses to start on `0.0.0.0` without a key, with a key that is too short, and with a list entry that is not a site. Started with a key, it refuses a hello with no token, welcomes the token of a printed link as `read`, and refuses the same token from a page of a site that is not on the list. The key is not in the relay's output.
+
+Not checked: a browser, your Mac, a real `https` address.
+
+One thing found on the way, not new: with no key and no list of sites, a page of any site that is open in a browser on the same machine can open a socket to a relay on `localhost`. Setting `DIPPER_ORIGINS` closes it.
