@@ -82,6 +82,24 @@ const offsetOf = (content: string, len: number, k: number): number => {
   return at
 }
 
+let piece = 0
+
+/**
+ * Make the engine keep `content` as one piece of memory.
+ *
+ * A text that grows by one character at a time is held by V8 as a chain, one
+ * small object for every character added, until something reads a character
+ * out of it. A run of typed text is never read that way while it is only
+ * added to, so a typed document held those chains: 7.10 MB for the
+ * automerge-paper trace where the text in one piece takes 6.04 (measured in
+ * docs/BENCHMARKS.md). Reading one character from the middle makes it one
+ * piece. The read goes into `piece` so that it is not dropped as unused.
+ * This changes memory only, never what the store answers.
+ */
+const inOnePiece = (content: string): void => {
+  piece = (piece ^ content.charCodeAt(content.length >> 1)) & 0xffff
+}
+
 const makeItem = (run: Run, k: number, content: string): Item => ({
   id: { agent: run.agent, seq: run.seq + k },
   content,
@@ -310,6 +328,7 @@ export class TreeStore implements ItemStore {
     } else if (this.canJoin(before, fresh)) {
       before.len++
       before.content += fresh.content
+      if ((before.len & 15) === 0) inOnePiece(before.content)
     } else {
       this.place(node, j + 1, fresh)
     }
@@ -347,6 +366,15 @@ export class TreeStore implements ItemStore {
     this.addCounts(leaf, 0, -1)
     if (runs.length > this.width) this.splitLeaf(leaf)
     return true
+  }
+
+  /** One string per run that is not deleted, joined once: the text of a long document without one object per character. */
+  text(): string {
+    const parts: string[] = []
+    for (let leaf: Leaf | null = this.first; leaf !== null; leaf = leaf.next) {
+      for (const run of leaf.runs) if (!run.deleted) parts.push(run.content)
+    }
+    return parts.join('')
   }
 
   *items(): IterableIterator<Item> {
@@ -496,6 +524,7 @@ export class TreeStore implements ItemStore {
   private join(a: Run, b: Run, at: number): void {
     a.len += b.len
     a.content += b.content
+    inOnePiece(a.content)
     a.leaf.runs.splice(at, 1)
     this.index.remove(b)
   }

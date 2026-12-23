@@ -175,6 +175,10 @@ class Recorder implements ItemStore {
   items(): Iterable<Item> {
     return this.inner.items()
   }
+
+  text(): string {
+    return this.inner.text()
+  }
 }
 
 /** A bare store after the recorded calls. The parsed call list dies with this function. */

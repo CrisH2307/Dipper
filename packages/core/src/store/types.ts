@@ -30,4 +30,6 @@ export interface ItemStore {
   markDeleted(id: Id): boolean
   /** All items in order, tombstones included. */
   items(): Iterable<Item>
+  /** The visible text: the content of every item that is not deleted, in order. */
+  text(): string
 }
