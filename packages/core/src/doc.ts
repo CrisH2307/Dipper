@@ -5,8 +5,8 @@ import { TreeStore } from './store/tree.ts'
 import type { ItemStore } from './store/types.ts'
 import { RunList, runsNotIn, unpackRun } from './run.ts'
 import type { OpRun } from './run.ts'
-import { SNAPSHOT_FORMAT, assertSnapshotShape, decodeRuns, encodeRuns } from './snapshot.ts'
-import type { Snapshot } from './snapshot.ts'
+import { RunCheck, SNAPSHOT_FORMAT, assertSnapshotHeadShape, decodeRuns, encodeRuns } from './snapshot.ts'
+import type { Snapshot, SnapshotHead, SnapshotRun } from './snapshot.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 
 export interface DocOptions {
@@ -30,6 +30,22 @@ export type TextChange =
    * single op stands behind it.
    */
   | { readonly kind: 'load'; readonly text: string; readonly local: false }
+
+/**
+ * A snapshot on its way into a document, some runs at a time (`Doc.beginLoad`).
+ * Until `finish` the document is not usable: it holds a part of the text and
+ * no version.
+ */
+export interface SnapshotLoad {
+  /**
+   * Take the next runs of the snapshot, in document order. Checks them like
+   * `assertSnapshotShape` does. After a throw the load is over and the
+   * document is empty again.
+   */
+  add(runs: readonly SnapshotRun[]): void
+  /** The last run is in. The document is usable from here. Returns the number of ops applied from the waiting buffer. */
+  finish(): number
+}
 
 export type ChangeListener = (change: TextChange) => void
 export type SettledListener = () => void
@@ -73,6 +89,8 @@ export class Doc {
   private maxLamport = 0
   /** Version of the snapshot this document was loaded from. Ops below it are not in `log`. */
   private base: Version = {}
+  /** True between `beginLoad` and the `finish` of that load. */
+  private loading = false
 
   constructor(agent: string, options: DocOptions = {}) {
     if (!isValidAgent(agent)) throw new Error(`invalid agent ${JSON.stringify(agent)}`)
@@ -90,9 +108,7 @@ export class Doc {
   }
 
   text(): string {
-    let out = ''
-    for (const item of this.store.items()) if (!item.deleted) out += item.content
-    return out
+    return this.store.text()
   }
 
   /** IDs of every item in document order, tombstones included. */
@@ -146,6 +162,7 @@ export class Doc {
 
   /** The document as it stands, without the ops that led here. See `Snapshot`. */
   snapshot(): Snapshot {
+    this.notLoading('make a snapshot')
     return {
       format: SNAPSHOT_FORMAT,
       algorithm: this.algorithm,
@@ -156,47 +173,102 @@ export class Doc {
     }
   }
 
+  private notLoading(what: string): void {
+    if (this.loading) throw new Error(`a document cannot ${what} while a snapshot is being loaded into it`)
+  }
+
   /**
    * Fill this document from a snapshot. Only a document that has applied
    * nothing may do this. Ops that arrived early and are waiting for their
    * parents are applied afterwards if the snapshot covers what they need.
    *
    * Afterwards `allOps` and `opsSince` hold only ops newer than the snapshot.
-   * Returns the number of ops applied from the waiting buffer.
+   * Returns the number of ops applied from the waiting buffer. Throws, and
+   * changes nothing, for a snapshot that is malformed.
    */
   loadSnapshot(snapshot: Snapshot): number {
-    assertSnapshotShape(snapshot)
-    if (snapshot.algorithm !== this.algorithm) throw new Error(`cannot load a ${snapshot.algorithm} snapshot into a ${this.algorithm} document`)
-    if (this.next.size > 0) throw new Error('only an empty document can load a snapshot')
-    this.depth++
-    try {
-      return this.loadChecked(snapshot)
-    } finally {
-      this.settle()
-    }
+    const load = this.beginLoad(snapshot)
+    load.add(snapshot.runs)
+    return load.finish()
   }
 
-  private loadChecked(snapshot: Snapshot): number {
+  /**
+   * Begin to fill this document from a snapshot whose runs come in steps:
+   * `head` now, the runs through `add` in document order, then `finish`. A
+   * large snapshot can so be loaded a part at a time, with other work in
+   * between (docs/DESIGN.md, "A snapshot in parts").
+   *
+   * Only a document that has applied nothing may do this. Between this call
+   * and `finish` the document takes no edit and no op, and makes no snapshot:
+   * those calls throw. Listeners hear one `load` change, at `finish`.
+   */
+  beginLoad(head: SnapshotHead): SnapshotLoad {
+    assertSnapshotHeadShape(head)
+    if (head.algorithm !== this.algorithm) throw new Error(`cannot load a ${head.algorithm} snapshot into a ${this.algorithm} document`)
+    this.notLoading('load a snapshot')
+    if (this.next.size > 0) throw new Error('only an empty document can load a snapshot')
+    // A copy, so that nothing the caller does to `head` later changes what is loaded.
+    const own: SnapshotHead = {
+      format: head.format,
+      algorithm: head.algorithm,
+      version: { ...head.version },
+      heads: head.heads.map((id) => ({ agent: id.agent, seq: id.seq })),
+      maxLamport: head.maxLamport,
+    }
+    const check: RunCheck = new RunCheck(own)
+    const texts: string[] = []
     let raw = 0
-    let text = ''
-    for (const item of decodeRuns(snapshot.runs)) {
-      const deleted = item.deleted
-      item.deleted = false
-      this.store.insertAt(raw++, item)
-      if (deleted) this.store.markDeleted(item.id)
-      else text += item.content
+    let open = true
+    this.loading = true
+    const giveUp = (): void => {
+      open = false
+      this.loading = false
+      this.store = (this.options.store ?? (() => new TreeStore()))()
     }
-    for (const [agent, seq] of Object.entries(snapshot.version)) if (seq > 0) this.next.set(agent, seq)
-    for (const head of snapshot.heads) this.frontier.set(head.agent, head)
-    this.maxLamport = snapshot.maxLamport
-    this.base = this.version()
-    // Ops the snapshot already covers may sit in the buffer. They will never be ready, so drop them.
-    for (const [key, op] of this.pending) if (this.hasSeen(op.id)) this.pending.delete(key)
-    if (text !== '') {
-      this.unsettled = true
-      this.emit({ kind: 'load', text, local: false })
+    return {
+      add: (runs) => {
+        if (!open) throw new Error('this load is over')
+        try {
+          check.add(runs)
+        } catch (e) {
+          giveUp()
+          throw e
+        }
+        for (const run of runs) {
+          // A run with nothing deleted is its own visible text. Otherwise the visible items are picked out one by one.
+          let visible = run.deleted.length === 0 ? run.text : ''
+          for (const item of decodeRuns([run])) {
+            const deleted = item.deleted
+            item.deleted = false
+            this.store.insertAt(raw++, item)
+            if (deleted) this.store.markDeleted(item.id)
+            else if (run.deleted.length > 0) visible += item.content
+          }
+          if (visible !== '') texts.push(visible)
+        }
+      },
+      finish: () => {
+        if (!open) throw new Error('this load is over')
+        open = false
+        this.loading = false
+        this.depth++
+        try {
+          for (const [agent, seq] of Object.entries(own.version)) if (seq > 0) this.next.set(agent, seq)
+          for (const head of own.heads) this.frontier.set(head.agent, head)
+          this.maxLamport = own.maxLamport
+          this.base = this.version()
+          // Ops the snapshot already covers may sit in the buffer. They will never be ready, so drop them.
+          for (const [key, op] of this.pending) if (this.hasSeen(op.id)) this.pending.delete(key)
+          if (texts.length > 0) {
+            this.unsettled = true
+            this.emit({ kind: 'load', text: texts.join(''), local: false })
+          }
+          return this.refile()
+        } finally {
+          this.settle()
+        }
+      },
     }
-    return this.refile()
   }
 
   /**
@@ -219,9 +291,26 @@ export class Doc {
    */
   startOver(snapshot: Snapshot, ops: Iterable<Op>): boolean {
     if (this.depth > 0) throw new Error('a document cannot start over while it is changing')
+    this.notLoading('start over')
     const fresh = new Doc(this.agent, this.options)
     fresh.loadSnapshot(snapshot)
     fresh.applyAll(ops)
+    return this.startOverFrom(fresh)
+  }
+
+  /**
+   * `startOver`, from a document that already holds what the relay holds:
+   * `fresh` was made for the same agent with the same ordering rule, loaded
+   * the relay's snapshot (at once or in parts) and applied the relay's ops
+   * after it. `fresh` is used up by this call, whatever it returns: do not
+   * use it afterwards.
+   */
+  startOverFrom(fresh: Doc): boolean {
+    if (this.depth > 0) throw new Error('a document cannot start over while it is changing')
+    this.notLoading('start over')
+    if (fresh === this) throw new Error('a document cannot start over from itself')
+    if (fresh.agent !== this.agent || fresh.algorithm !== this.algorithm) throw new Error('a document can only start over from one of the same agent and ordering rule')
+    if (fresh.loading || fresh.depth > 0) throw new Error('a document cannot start over from one that is still being loaded or changed')
     if (this.notKeptFor(fresh.version()) !== null) return false
     // Every op here that the relay lacks. Its causes are in the relay's ops or in this list, so all of it applies.
     fresh.applyAll(this.opsSince(fresh.version()))
@@ -331,6 +420,7 @@ export class Doc {
 
   /** Insert `text` at visible position `pos`. Returns the ops to broadcast. */
   insert(pos: number, text: string): InsertOp[] {
+    this.notLoading('edit')
     if (!Number.isInteger(pos) || pos < 0 || pos > this.length) throw new RangeError(`insert position ${pos} out of range`)
     const ops: InsertOp[] = []
     this.depth++
@@ -360,6 +450,7 @@ export class Doc {
 
   /** Delete `count` visible characters starting at `pos`. Returns the ops to broadcast. */
   delete(pos: number, count = 1): DeleteOp[] {
+    this.notLoading('edit')
     if (!Number.isInteger(pos) || !Number.isInteger(count) || pos < 0 || count < 0 || pos + count > this.length) {
       throw new RangeError(`delete range ${pos}+${count} out of range`)
     }
@@ -395,6 +486,7 @@ export class Doc {
    * including buffered ones it unblocked.
    */
   apply(op: Op): number {
+    this.notLoading('take an op')
     this.depth++
     try {
       return this.applyOne(op)
@@ -404,6 +496,7 @@ export class Doc {
   }
 
   applyAll(ops: Iterable<Op>): number {
+    this.notLoading('take ops')
     this.depth++
     try {
       let n = 0
