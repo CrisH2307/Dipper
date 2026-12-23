@@ -84,6 +84,26 @@ STATIC_DIR=packages/client/dist npm run dev:server
 
 Open http://localhost:8787/?doc=demo in two tabs. The page finds the relay by itself at `/ws` on the same address. http://localhost:8787/healthz answers `{"ok":true}` while the relay can write its data folder.
 
+### Documents that open only from a link
+
+Give the relay a key, and it opens a document only for a link made with that key. Make a key once and keep it out of the repository:
+
+```bash
+export DIPPER_KEY="$(openssl rand -base64 32)"
+```
+
+Start the relay with it, and print a link for a document:
+
+```bash
+STATIC_DIR=packages/client/dist npm run dev:server
+npm run link -- notes --role write --days 7
+npm run link -- --new --role owner
+```
+
+A link is for one document and one role, until the day it runs out. `read` sees the document, `write` also edits and renames, `owner` also deletes. `--new` makes a link for a document that does not exist yet. `--base https://your-host` sets the address the link points at. Whoever has a link has its role, so send it only to the people it is for. One link cannot be taken back: a new key ends all links at once.
+
+The page does not read the key from a link yet. That is the next step.
+
 Things to try in the editor: give the document a title in the field above the text and watch it change in the other tab, type in both tabs at once, press "Go offline" in one tab and edit in both and go back online, reload a tab while it is offline, stop and restart `npm run dev`, move the caret in one tab and watch it in the other.
 
 Other commands:
@@ -107,8 +127,9 @@ Other commands:
 | `npm run bench:join` | Opens a large made up document with a real relay and a real sync client in one program, and prints the longest pause on each side. 200,000 characters by default, about 20 seconds. Add `-- --chars 1000000` for the large case: about 3 minutes and 2 GB of memory. |
 | `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
+| `npm run link -- <id>` | Prints a link that opens one document, for a relay that has a key. Needs `DIPPER_KEY`. |
 
-The relay reads `PORT` (default 8787), `HOST` (default `127.0.0.1`, this machine only), `DATA_DIR` (default `data`) and `STATIC_DIR` (not set by default: the folder of the built page, which the relay then serves too).
+The relay reads `PORT` (default 8787), `HOST` (default `127.0.0.1`, this machine only), `DATA_DIR` (default `data`), `STATIC_DIR` (not set by default: the folder of the built page, which the relay then serves too), `DIPPER_KEY` (not set by default: the key links are signed with) and `DIPPER_ORIGINS` (not set by default: the sites whose pages may connect, separated by commas). Without `DIPPER_KEY` the relay starts only on this machine's own address.
 
 ### Delete a document, and bring one back
 

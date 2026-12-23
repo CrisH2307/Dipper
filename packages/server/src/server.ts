@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
+import { accessWith } from './auth.ts'
 import { Relay } from './relay.ts'
 import type { Connection } from './relay.ts'
 import { forMethod, isRead, notAllowed, plain, serveStatic } from './static.ts'
@@ -43,6 +44,16 @@ export interface ServerOptions {
    * Dipper is one address. Unset under `npm run dev`, where Vite serves the pages.
    */
   readonly staticDir?: string
+  /**
+   * The key that links are signed with (`auth.ts`). When set, a document opens only for a hello with a good token.
+   * Not set: every document opens for everyone, and the relay then starts only on this machine's own address.
+   */
+  readonly key?: string
+  /**
+   * The sites whose pages may open a socket, each as a browser names it: `https://dipper.example.com`. When set,
+   * a socket from a page of any other site is refused. Not set: no page is refused for where it comes from.
+   */
+  readonly origins?: readonly string[]
 }
 
 export interface RunningServer {
@@ -85,8 +96,44 @@ const health = async (dataDir: string): Promise<StaticResponse> => {
   }
 }
 
-const refuseUpgrade = (socket: Duplex): void => {
-  socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+const refuseUpgrade = (socket: Duplex, status: '404 Not Found' | '403 Forbidden'): void => {
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+}
+
+/**
+ * Whether `host` is an address only this machine can reach: `localhost`,
+ * `127.x.x.x` or `::1`. Anything else may be reachable by others, so a relay
+ * with no key must not listen there.
+ */
+export const isLoopback = (host: string): boolean => {
+  const name = host.toLowerCase().replace(/^\[(.*)\]$/, '$1')
+  return name === 'localhost' || name === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name)
+}
+
+/**
+ * Read `DIPPER_ORIGINS`: sites separated by commas. Each comes back as a
+ * browser writes it in the `Origin` header, so the check at the upgrade is
+ * a plain comparison. Undefined for an empty list: no check. Throws on an
+ * entry that is not a site, because a typo here would lock every page out
+ * or, worse, be taken for "no list".
+ */
+export const readOrigins = (text: string | undefined): string[] | undefined => {
+  const entries = (text ?? '').split(',').map((entry) => entry.trim()).filter((entry) => entry !== '')
+  if (entries.length === 0) return undefined
+  return entries.map((entry) => {
+    let url: URL | null = null
+    try {
+      url = new URL(entry)
+    } catch {
+      // Reported below.
+    }
+    // The text must end where the site ends: `https://host/` is fine, `https://host/app` and `https://host/?x` are not.
+    const site = url !== null && (url.protocol === 'https:' || url.protocol === 'http:') && url.pathname === '/' && url.search === '' && url.hash === ''
+    if (url === null || !site) {
+      throw new RangeError(`DIPPER_ORIGINS: "${entry}" is not a site. Write each one like https://dipper.example.com`)
+    }
+    return url.origin
+  })
 }
 
 /**
@@ -99,10 +146,20 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
   new Promise((resolve, reject) => {
     const host = options.host ?? '127.0.0.1'
     const report = options.onError ?? ((error: unknown) => console.error(error))
+    const now = options.now ?? (() => Date.now())
+    // Checked here and not by the caller, so no way of starting a relay can skip it.
+    if (options.key === undefined && !isLoopback(host)) {
+      reject(new Error(`the relay has no key, so it listens only on this machine. To listen on ${host}, set DIPPER_KEY: without it anyone who reaches that address could open and delete every document`))
+      return
+    }
+    // Throws on a key that is too short, before anything listens.
+    const access = options.key === undefined ? undefined : accessWith(options.key, now)
+    const origins = options.origins === undefined ? null : new Set(options.origins)
     const relay = new Relay(new FileStores(options.dataDir), {
       onSnapshotError: (docName, error) => report(new Error(`no snapshot of ${docName} was saved`, { cause: error })),
       onCutError: (docName, error) => report(new Error(`the log of ${docName} was not cut all the way`, { cause: error })),
-      now: options.now ?? (() => Date.now()),
+      now,
+      ...(access === undefined ? {} : { access }),
       ...(options.welcomePartBytes === undefined ? {} : { welcomePartBytes: options.welcomePartBytes }),
     })
     const { staticDir, dataDir } = options
@@ -130,9 +187,13 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD })
     http.on('upgrade', (req, socket, head) => {
       const path = pathOf(req.url)
+      const origin = req.headers.origin
       // A relay that serves no page also takes the bare address, as `npm run dev` and the tests name it.
-      if (path === WS_PATH || (path === '/' && staticDir === undefined)) wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
-      else refuseUpgrade(socket)
+      if (path !== WS_PATH && !(path === '/' && staticDir === undefined)) refuseUpgrade(socket, '404 Not Found')
+      // A browser always says which site the page is from, and a page cannot change that. A socket that names no
+      // site comes from a program, which could name any site, so refusing it would stop nobody.
+      else if (origins !== null && origin !== undefined && !origins.has(origin)) refuseUpgrade(socket, '403 Forbidden')
+      else wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
     })
 
     wss.on('connection', (ws) => {

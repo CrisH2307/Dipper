@@ -180,6 +180,9 @@ must not listen on a public address without it. Build it after B13.
   token, the roles and the relay's check, with nothing switched on yet. The design as built is `docs/DESIGN.md`,
   "Links that carry a key (B6)". As built, the end of a token (`exp`) is in seconds, and a token that ran out is
   reported as such (its signature was right, so that gives nothing away).
+  Part 2, `feat/join-token-relay`: `DIPPER_KEY`, `DIPPER_ORIGINS`, the rule that a relay without a key starts only
+  on this machine's own address, and `scripts/make-link.mjs` (`npm run link`). As built, a socket that names no
+  `Origin` is taken (it is a program, which can name any), and the start rule is inside `startServer`.
 - **Goal:** nobody without a link can read or write a document (NFR9). Needed before the relay listens on anything
   but `127.0.0.1`.
 - **Design:** `docs/SYSTEM-DESIGN.md`, section 6.5. Token is `payload.signature`, both base64url, payload
