@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, decode, encode } from '@dipper/core'
+import { PROTOCOL_VERSION, decode, encode, mayDelete } from '@dipper/core'
 import type { ClientMessage, ServerMessage } from '@dipper/core'
 import { platformSocket } from './sync.ts'
 import type { SocketFactory, SocketLike } from './sync.ts'
@@ -11,6 +11,8 @@ export interface DeleteRequest {
   readonly algorithm: string
   /** A fresh replica ID for this one connection. */
   readonly agent: string
+  /** The key of the link this document was opened from, when it had one. Only a link of the owner may delete. */
+  readonly token?: string
   readonly createSocket?: SocketFactory
   /** How long to wait for the relay before giving up, in milliseconds. Default 8000. */
   readonly timeoutMs?: number
@@ -27,6 +29,9 @@ export type DeleteOutcome = { readonly ok: true } | { readonly ok: false; readon
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 type Body = DistributiveOmit<ClientMessage, 'v' | 'algorithm'>
+
+/** Why a delete was not asked for: the welcome named a role that may not delete. The relay's own words for it. */
+const NOT_OWNER = 'only a link of the owner may delete the document'
 
 /**
  * Delete a document that is not open in this page, for the start page. One
@@ -59,7 +64,7 @@ export const deleteOnRelay = (request: DeleteRequest): Promise<DeleteOutcome> =>
 
     socket = (request.createSocket ?? platformSocket)(request.url, {
       open: () => {
-        if (!done) send({ t: 'hello', doc: request.docName, agent: request.agent, version: {} })
+        if (!done) send({ t: 'hello', doc: request.docName, agent: request.agent, version: {}, ...(request.token === undefined ? {} : { token: request.token }) })
       },
       message: (data) => {
         if (done) return
@@ -70,8 +75,11 @@ export const deleteOnRelay = (request: DeleteRequest): Promise<DeleteOutcome> =>
           finish({ ok: false, why: 'refused', detail: 'the relay sent an answer this page cannot read' })
           return
         }
-        if (message.t === 'welcome') send({ t: 'delete' })
-        else if (message.t === 'error') finish(message.code === 'gone' ? { ok: true } : { ok: false, why: 'refused', detail: `${message.code}: ${message.message}` })
+        if (message.t === 'welcome') {
+          // Asking anyway would get the same words back as an error. Not asking keeps the answer out of the relay's refusals.
+          if (mayDelete(message.role)) send({ t: 'delete' })
+          else finish({ ok: false, why: 'refused', detail: NOT_OWNER })
+        } else if (message.t === 'error') finish(message.code === 'gone' ? { ok: true } : { ok: false, why: 'refused', detail: `${message.code}: ${message.message}` })
         // Anything else is the document going on for the others: ops, carets, a rename. Not this connection's business.
       },
       close: () => finish({ ok: false, why: 'unreachable', detail: 'the connection closed before the relay answered' }),

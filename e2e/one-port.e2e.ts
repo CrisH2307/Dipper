@@ -1,9 +1,12 @@
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, test } from '@playwright/test'
+import type { Role } from '../packages/core/src/index.ts'
+import { linkFor } from '../packages/server/src/link.ts'
 import { startServer } from '../packages/server/src/server.ts'
 import type { RunningServer } from '../packages/server/src/server.ts'
 import { content, editorText, expectLive, newDocName, newTab, pageErrors, sameText } from './helpers.ts'
@@ -74,4 +77,79 @@ test('two tabs of the built page, served by the relay, edit one document through
   await a.reload()
   await expectLive(a)
   await expect.poll(() => editorText(a)).toBe('for all, one port ')
+})
+
+test('on a relay with a key, a link decides what its page may do: own, write, read, or nothing', async ({ context }) => {
+  // A key made for this run alone. It is in no file.
+  const key = randomBytes(32).toString('base64')
+  const keyed = await startServer({ port: 0, dataDir: join(dir, 'data-keyed'), staticDir: join(dir, 'page'), key })
+  try {
+    const base = `http://127.0.0.1:${keyed.port}`
+    const docName = newDocName()
+    const link = (role: Role, doc = docName): string => linkFor({ key, base, doc, role, days: 1, now: Date.now() }).link
+    const open = async (address: string): Promise<Awaited<ReturnType<typeof newTab>>> => {
+      const page = await newTab(context)
+      await page.goto(address)
+      return page
+    }
+
+    // The owner's link: the page as it always was, Delete included.
+    const owner = await open(link('owner'))
+    await expectLive(owner)
+    await expect(owner.locator('#delete-doc')).toBeVisible()
+    await expect(owner.locator('#notice')).toBeHidden()
+    await content(owner).pressSequentially('from the owner ')
+
+    // A writer's link: edits and the title, no Delete.
+    const writer = await open(link('write'))
+    await expectLive(writer)
+    await expect.poll(() => editorText(writer)).toBe('from the owner ')
+    await expect(writer.locator('#delete-doc')).toBeHidden()
+    await expect(writer.locator('#title')).toBeEnabled()
+    // The caret of a tab that just opened is at the start, so its text goes in front.
+    await content(writer).pressSequentially('and a writer ')
+    await expect.poll(() => editorText(owner)).toBe('and a writer from the owner ')
+
+    // A reader's link: the text, a line that says so, and nothing to change it with.
+    const reader = await open(link('read'))
+    await expectLive(reader)
+    await expect.poll(() => editorText(reader)).toBe('and a writer from the owner ')
+    await expect(reader.locator('#notice')).toContainText('Your link can read this document. It cannot change it.')
+    await expect(reader.locator('#title')).toBeDisabled()
+    await expect(reader.locator('#delete-doc')).toBeHidden()
+    await content(reader).click()
+    await reader.keyboard.type('xyz')
+    await reader.keyboard.press('Enter')
+    await reader.keyboard.press('Backspace')
+    await reader.keyboard.press('ControlOrMeta+z')
+    // What the owner types next still arrives, and the reader's keys changed nothing anywhere.
+    await content(owner).pressSequentially('!')
+    await expect.poll(() => editorText(reader)).toBe('and a writer from the owner !')
+    expect(await sameText(owner, writer, reader)).toBe('and a writer from the owner !')
+    // A reader that had sent an edit would have been cut off by the relay.
+    await expectLive(reader)
+
+    // No key: the relay sends nothing of the document, and the page says what is needed.
+    const stranger = await open(`${base}/?doc=${docName}`)
+    await expect(stranger.locator('#status')).toHaveAttribute('data-status', 'refused')
+    await expect(stranger.locator('#notice')).toContainText('This document opens only from a link that carries a key.')
+    expect(await editorText(stranger)).toBe('')
+
+    // The key of a link to another document does not open this one.
+    const wrong = await open(`${base}/?doc=${docName}${new URL(link('owner', newDocName())).hash}`)
+    await expect(wrong.locator('#status')).toHaveAttribute('data-status', 'refused')
+    await expect(wrong.locator('#notice')).toContainText('The key in this link is not valid for this document.')
+    expect(await editorText(wrong)).toBe('')
+
+    // The same document with a better link, in the same tab: only the part after "#" changes, and the page
+    // loads again by itself to use the new key.
+    await reader.goto(link('write'))
+    await expect(reader.locator('#title')).toBeEnabled()
+    await expectLive(reader)
+    await expect(reader.locator('#notice')).toBeHidden()
+    await content(reader).pressSequentially('now a writer: ')
+    await expect.poll(() => editorText(owner)).toBe('now a writer: and a writer from the owner !')
+  } finally {
+    await keyed.close()
+  }
 })

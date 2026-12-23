@@ -1,6 +1,6 @@
 import { Doc } from '@dipper/core'
-import type { PresenceState } from '@dipper/core'
-import { OWN_ORIGIN, RELAY_PORT, isStartPage, newReplicaId, readConfig, startAddress } from './config.ts'
+import type { PresenceState, Role } from '@dipper/core'
+import { OWN_ORIGIN, RELAY_PORT, isStartPage, newReplicaId, readConfig, startAddress, tokenOf } from './config.ts'
 import { Cursors, colorOf, shortName } from './cursors.ts'
 import { byId, el, findId } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
@@ -11,8 +11,9 @@ import { DocList, rowAddress } from './doc-list.ts'
 import { indexedDbDocList, indexedDbStorage } from './indexeddb-storage.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
+import { pageRights } from './rights.ts'
 import { showStartPage } from './start-page.ts'
-import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
+import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText, roleText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
 import type { SyncStatus } from './sync.ts'
@@ -41,18 +42,21 @@ const listFailed = (e: unknown): void => console.warn('Dipper: the list of docum
 
 if (isStartPage(location.search)) {
   // No document named: show the list, start no editor and no connection. A delete from a row opens one short
-  // connection of its own, to the relay and under the ordering that the row's address names.
+  // connection of its own, to the relay and under the ordering that the row's address names, and with the key
+  // of the link the row was opened by. The start page's own address has no key.
   showStartPage(docList, location, (row) => {
-    const found = readConfig(new URL(rowAddress(row, location.href)).search, location, defaultRelay, allowed)
+    const address = new URL(rowAddress(row, location.href))
+    const found = readConfig(address.search, { protocol: location.protocol, hostname: location.hostname, host: location.host, hash: address.hash }, defaultRelay, allowed)
     if (!found.ok) return Promise.resolve({ ok: false, why: 'refused', detail: found.problems.join(' ') })
-    return deleteOnRelay({ url: found.config.relayUrl, docName: row.id, algorithm: found.config.ordering.id, agent: newReplicaId() })
+    const { relayUrl, ordering, token } = found.config
+    return deleteOnRelay({ url: relayUrl, docName: row.id, algorithm: ordering.id, agent: newReplicaId(), ...(token === null ? {} : { token }) })
   })
 } else if (!result.ok) {
   const box = byId('problems')
   box.append('This page cannot start:', el('ul', {}, ...result.problems.map((p) => el('li', {}, p))))
   box.hidden = false
 } else {
-  const { docName, ordering, relayUrl, editor: editorKind } = result.config
+  const { docName, ordering, relayUrl, editor: editorKind, token } = result.config
   // A new ID on every load: see `newReplicaId`.
   const doc = new Doc(newReplicaId(), { integrate: ordering.integrate })
 
@@ -76,11 +80,16 @@ if (isStartPage(location.search)) {
   // The relay said the document was deleted. The notice then follows the count of edits that never got there.
   let gone = false
   let unsent = 0
+  // What the relay's last welcome said this page's link may do, and whether there was a welcome yet.
+  let role: Role | undefined
+  let welcomed = false
+  let live = false
   const showStatus = (status: SyncStatus, detail?: string): void => {
     clearTimeout(slowTimer)
     statusPill.dataset.status = status
     statusPill.textContent = STATUS_TEXT[status]
     gone = status === 'gone'
+    live = status === 'live'
     if (status === 'refused') {
       showNotice(refusalText(detail))
     } else if (status === 'gone') {
@@ -90,8 +99,10 @@ if (isStartPage(location.search)) {
       if (detail !== undefined) showNotice(`${detail}.`, true)
       else slowTimer = setTimeout(() => showNotice(slowConnectText(relayUrl), true), 2500)
     } else {
-      showNotice(status === 'live' ? restored : null, true)
-      if (status === 'live') restored = null
+      // A reader is told so for as long as the page is live. What an earlier visit left here is not sent for a
+      // reader, so the line about sending it is not shown.
+      showNotice(live ? (roleText(role, unsent) ?? restored) : null, true)
+      if (live) restored = null
     }
   }
 
@@ -99,6 +110,7 @@ if (isStartPage(location.search)) {
     unsent = count
     pendingLabel.textContent = pendingText(count)
     if (gone) showNotice(goneText(count))
+    else if (live && role === 'read') showNotice(roleText(role, count), true)
   }
 
   // Edits the relay has not confirmed are kept in the browser, so they outlive a reload or a closed tab. One
@@ -154,15 +166,28 @@ if (isStartPage(location.search)) {
   // True from this tab's own delete until the relay's answer. The tab that deleted goes back to the start page.
   let deleting = false
 
+  // The page offers only what its link may do: see `pageRights`. The relay is what enforces it.
+  const applyRights = (): void => {
+    const rights = pageRights({ hasToken: token !== null, welcomed, role })
+    editor?.setReadOnly(!rights.edit)
+    // A rename needs the relay, so the field is open only while live. So does a delete.
+    titleField.disabled = !live || !rights.edit
+    deleteButton.hidden = !rights.showDelete
+    deleteButton.disabled = !live
+  }
+
   const sync: SyncClient = new SyncClient({
     url: relayUrl,
     docName,
     doc,
+    ...(token === null ? {} : { token }),
+    onRole: (granted) => {
+      role = granted
+      welcomed = true
+    },
     onStatus: (status, detail) => {
       showStatus(status, detail)
-      // A rename needs the relay, so the field is open only while live. So does a delete.
-      titleField.disabled = status !== 'live'
-      deleteButton.disabled = status !== 'live'
+      applyRights()
       if (status === 'gone') {
         // A deleted document is a dead link: off this device's list, whoever deleted it.
         const forgotten = docList === null ? Promise.resolve() : docList.remove(docName).catch(listFailed)
@@ -225,7 +250,13 @@ if (isStartPage(location.search)) {
     },
   })
   editor = made
+  applyRights()
   showCarets()
+  // A link to the same document with another key changes only the part after "#", and a browser does not load
+  // the page again for that. The key is read once at load, so load again.
+  window.addEventListener('hashchange', () => {
+    if (tokenOf(location.hash) !== token) location.reload()
+  })
 
   titleField.addEventListener('blur', () => {
     titleField.value = titleBox.commit(titleField.value)

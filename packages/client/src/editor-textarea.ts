@@ -115,6 +115,11 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
       reportSelection()
     },
     showCarets: () => {},
+    setReadOnly: (on) => {
+      history.lock(on)
+      // The browser then takes no typing, paste or cut, and still lets the text be selected and copied.
+      area.readOnly = on
+    },
     destroy: () => {
       binding.destroy()
       area.removeEventListener('keydown', onKeyDown)

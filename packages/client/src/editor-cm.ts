@@ -1,6 +1,6 @@
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
-import { bindDoc, bindingExtension, countCodePoints, fromDoc, offsetOfCodePoint, toText } from './binding.ts'
+import { bindDoc, bindingExtension, countCodePoints, fromDoc, offsetOfCodePoint, setReadOnly, toText } from './binding.ts'
 import type { Binding } from './binding.ts'
 import { caretExtension, placeCarets, setCarets } from './carets-cm.ts'
 import { EDITOR_LABEL, PLACEHOLDER } from './editor.ts'
@@ -20,6 +20,8 @@ const theme = EditorView.theme({
 // Only the state and view packages are installed, so there is no default keymap. Enter is bound here so a new
 // line does not depend on how each browser edits the DOM.
 const insertNewline = (view: EditorView): boolean => {
+  // The key is still taken in a read only editor, so the browser does not put a line break into the page itself.
+  if (view.state.readOnly) return true
   view.dispatch(view.state.replaceSelection('\n'), { scrollIntoView: true, userEvent: 'input' })
   return true
 }
@@ -110,6 +112,10 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
       view.dispatch({ selection: { anchor: at(anchor), head: at(head) } })
     },
     showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc, bound.pairs)) }),
+    setReadOnly: (on) => {
+      history.lock(on)
+      view.dispatch({ effects: setReadOnly(on) })
+    },
     destroy: () => {
       bound.destroy()
       view.destroy()

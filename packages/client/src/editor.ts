@@ -15,6 +15,12 @@ export interface Editor {
   select(head: number, anchor: number): void
   /** Draw the carets of the other clients, replacing those drawn before. The textarea cannot draw any. */
   showCarets(carets: readonly Caret[]): void
+  /**
+   * Stop or allow edits by the person at this page: typing, paste, cut, undo
+   * and redo. What the others write is still shown, and the text can still
+   * be selected and copied. An editor starts out taking edits.
+   */
+  setReadOnly(on: boolean): void
   /** Stop following the document and remove the editor from the page. */
   destroy(): void
 }

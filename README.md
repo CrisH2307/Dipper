@@ -102,7 +102,7 @@ npm run link -- --new --role owner
 
 A link is for one document and one role, until the day it runs out. `read` sees the document, `write` also edits and renames, `owner` also deletes. `--new` makes a link for a document that does not exist yet. `--base https://your-host` sets the address the link points at. Whoever has a link has its role, so send it only to the people it is for. One link cannot be taken back: a new key ends all links at once.
 
-The page does not read the key from a link yet. That is the next step.
+Open a printed link in a browser. With a `read` link the page shows the text and a line that says the link cannot change it, and takes no typing. With a `write` link there is no Delete button. An address with no key, or with a key for another document, shows why it does not open. On a relay with a key, "New document" on the start page cannot open anything: make the document with `npm run link -- --new`.
 
 Things to try in the editor: give the document a title in the field above the text and watch it change in the other tab, type in both tabs at once, press "Go offline" in one tab and edit in both and go back online, reload a tab while it is offline, stop and restart `npm run dev`, move the caret in one tab and watch it in the other.
 

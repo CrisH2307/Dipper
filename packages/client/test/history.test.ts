@@ -233,3 +233,23 @@ describe('which key or input means undo or redo', () => {
     expect(historyInput({})).toBeNull()
   })
 })
+
+describe('a history that is locked, for a page that may only read', () => {
+  it('takes nothing back and brings nothing back while locked, and works again after', () => {
+    const { doc, history, type } = setup()
+    type('abc')
+    history.settle()
+    history.lock(true)
+    expect(history.undo()).toBeNull()
+    expect(doc.text()).toBe('abc')
+    history.lock(false)
+    expect(history.undo()).toBe(0)
+    expect(doc.text()).toBe('')
+    history.lock(true)
+    expect(history.redo()).toBeNull()
+    expect(doc.text()).toBe('')
+    history.lock(false)
+    expect(history.redo()).toBe(3)
+    expect(doc.text()).toBe('abc')
+  })
+})

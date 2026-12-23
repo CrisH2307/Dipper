@@ -10,7 +10,7 @@ const envelope = { v: PROTOCOL_VERSION }
 const handshake = { v: PROTOCOL_VERSION, algorithm: 'fuguemax' }
 
 /** One delete against a relay the test plays by hand. */
-const start = () => {
+const start = (token?: string) => {
   const sent: ClientMessage[] = []
   let handlers: SocketHandlers | null = null
   let closed = 0
@@ -22,6 +22,7 @@ const start = () => {
     docName: 'notes',
     algorithm: 'fuguemax',
     agent: 'aaaaaaaaaaaa',
+    ...(token === undefined ? {} : { token }),
     createSocket: (to, h) => {
       url = to
       handlers = h
@@ -78,6 +79,40 @@ describe('deleting a document that is not open in this page', () => {
     expect(await d.promise).toEqual({ ok: true })
     expect(d.closedTimes()).toBe(1)
     expect(d.timers.every((t) => t.cancelled)).toBe(true)
+  })
+
+  it('sends the key of the row it deletes in its hello, and none when the row has none', async () => {
+    const d = start('abc.def')
+    d.open()
+    expect(d.sent).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'aaaaaaaaaaaa', version: {}, token: 'abc.def' }])
+    const plain = start()
+    plain.open()
+    expect(plain.sent[0]).not.toHaveProperty('token')
+  })
+
+  it('sends no delete when the welcome says the link is not the owner\'s, and says why', async () => {
+    for (const role of ['read', 'write']) {
+      const d = start('abc.def')
+      d.open()
+      d.relay({ ...welcome, role })
+      const outcome = await d.promise
+      expect(outcome).toEqual({ ok: false, why: 'refused', detail: 'only a link of the owner may delete the document' })
+      expect(d.sent.map((m) => m.t)).toEqual(['hello'])
+    }
+    const owner = start('abc.def')
+    owner.open()
+    owner.relay({ ...welcome, role: 'owner' })
+    expect(owner.sent.map((m) => m.t)).toEqual(['hello', 'delete'])
+  })
+
+  it('reports a relay that asks for a key the row does not have', async () => {
+    const d = start()
+    d.open()
+    d.relay({ t: 'error', code: 'forbidden', message: 'this document opens only with a link that carries a key' })
+    const outcome = await d.promise
+    expect(outcome).toEqual({ ok: false, why: 'refused', detail: 'forbidden: this document opens only with a link that carries a key' })
+    if (outcome.ok) throw new Error('unreachable')
+    expect(deleteFailedText(outcome)).toContain('Nothing was deleted')
   })
 
   it('takes gone as the answer to the hello: the document was deleted already', async () => {
