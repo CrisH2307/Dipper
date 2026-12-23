@@ -797,6 +797,180 @@ A cut that fails halfway inside a running relay ends in the same states. The sto
 
 **Not checked.** A real crash or power loss: the tests stage what one leaves, they do not kill a process in the middle of a write, and they cannot show what a disk does with a sync. Windows. A start over in a real browser. Cris's Mac. How long a relay stands still during one cut of a very large log: only the total over a run was measured.
 
+## Ops as runs (B8, design only, not built)
+
+Brief B8, first PR. This section is a plan. No code follows it until Cris says yes. For a person using Dipper nothing would look different. A typed character would cost between a third and two fifths of the bytes on the wire, the log on disk would be at least 3 times smaller and at best about 49 times, and a tab would hold about 10 MB for a long document where it holds 75 MB today. Every number here is an estimate from `docs/BENCHMARKS.md`, "What the B8 design is estimated to reach".
+
+**The problem.** Dipper makes one op per character and keeps, sends and stores each as its own JSON object: about 230 bytes in the log and on the wire with the replica IDs the pages use, and about 300 bytes in the memory of a tab. Next to Yjs on the same machine that is 11.4 times the bytes per edit and about 19 times the heap (`docs/SYSTEM-DESIGN.md`, 6.10, rows 1 and 2). The snapshot already stores typed text as runs. The ops do not.
+
+**The idea.** A person types a word, and the ops of that word differ only by counting up. So write them once: where the word begins, and its text. That is a **run**: one JSON object that stands for `n` ops of one replica, `n` at least 1. A single op is a run of 1, so there is one form and not two.
+
+### Where runs are used, and where not
+
+The merge keeps working on one op per character. Runs are made and taken apart at the edges:
+
+| Place | Today | With this design |
+| --- | --- | --- |
+| The merge (`integrate`, the stores, the fuzzer's oracle) | One op per character | Unchanged |
+| What `Doc.insert` and `Doc.delete` return, what a change listener gets, what undo records | One op per character | Unchanged |
+| The history a `Doc` keeps (`log`) | One object per op | Runs |
+| A frame on the wire (`ops`, and the ops of a `welcome`) | One object per op | Runs |
+| A line of the relay's log and archive | One op | One run |
+| What the file store keeps in memory | One object per op | Runs |
+| The relay's check of what it is sent | Per op | Per run, without taking it apart |
+| Unsent edits in the browser (IndexedDB) | One record per op | Unchanged |
+| The snapshot | Runs of items | Unchanged |
+
+Why not runs all the way into the merge: that would change the ordering code, the tree store and the change events at once, and those are the parts the convergence proof and the fuzzer stand on. Packing at the edges leaves all of them as they are, and every byte that is counted (wire, disk, heap) is at an edge. A paste still makes one short lived object per character while it is applied. If that ever shows in a profile, applying a whole run in one step is a later change that needs no new format.
+
+### The run rule
+
+Ops `o[0]` to `o[n-1]` of one replica are one run when, for every `k` from 1 on:
+
+1. `o[k].id.seq` is `o[k-1].id.seq + 1`, and `o[k].lamport` is `o[k-1].lamport + 1`.
+2. `o[k].parents` is exactly `[o[k-1].id]`: nothing from anyone else arrived in between.
+3. For inserts: `o[k].originLeft` is `o[k-1].id`, every op has the same `originRight`, and `o[k].pos` is `o[k-1].pos + 1`.
+4. For deletes: all targets are of one replica, and either each target's seq is one more than the one before and `pos` stays (the Delete key, a deleted selection), or each is one less and `pos` goes down by one (Backspace).
+
+Points 1 and 3 without `pos` are the rule the tree store joins items by (`canJoin` in `packages/core/src/store/tree.ts`) and the rule the snapshot packs by (`encodeRuns`). Today those two write the same five comparisons out separately. The code PR moves them into one function that the tree store, the snapshot and the op packer all call, so there is one run rule in the code and a test that fails if they drift. What the tree store adds on top stays its own: both runs deleted or both not, a longest run, and its handling of characters that take two string units. Those are about how a store keeps items, not about what was typed.
+
+Point 2 is what makes a run safe to take apart and put back: inside a run, each op depends on the op before it and on nothing else.
+
+### The form
+
+Short names, because a name is paid for with every key press. An ID is written `[replica, seq]`, or as the bare `seq` when it names the run's own replica.
+
+| Field | Meaning | When left out |
+| --- | --- | --- |
+| `a` | Replica of every op in the run | Never |
+| `s` | Seq of the first op | Never |
+| `l` | Lamport time of the first op | Never |
+| `i` | `pos` of the first op | Never |
+| `p` | Parents of the first op, a list of IDs | The one op before it of the same replica, `[a, s-1]` |
+| `t` | Insert: the text, one op per code point | It is a delete |
+| `ol` | Insert: left origin of the first op, or `null` | The op before it, `[a, s-1]` |
+| `or` | Insert: right origin of every op | `null`, the end of the document |
+| `d` | Delete: target of the first op | It is an insert |
+| `n` | Delete: how many | 1 |
+| `back` | Delete: `true` when targets and `pos` count down | They count up and `pos` stays |
+
+A run has `t` or `d`, never both. A run with `s` of 0 has no op before it, so it must write `p` and, for an insert, `ol`. Nothing is implied by an earlier run or frame: a run can be read by itself, which is what lets the relay store and pass on what it was sent without rewriting it.
+
+"hello" typed at the end of a document, and three presses of Backspace after it:
+
+```json
+{"a":"ann","s":40,"l":57,"i":12,"t":"hello"}
+{"a":"ann","s":45,"l":62,"i":16,"d":44,"n":3,"back":true}
+```
+
+Today these are eight ops of about 200 bytes each.
+
+Three functions in the core, pure and without state: `packOps` (ops in order to runs), `opsOfRun` (a run to its ops, one at a time) and `splitRun` (a run to its first `k` ops and the rest). A check of the shape of a run that came from outside sits next to `assertOpShape` and rejects: a text that is empty or holds half of a character pair, a count below 1 or above 1,048,576 (what the frame limit of 1 MiB allows an insert run), a delete that counts down past seq 0 or position 0, and a first op that leaves out what it has no default for.
+
+`pos` stays, though nothing reads it today. It is what would let Dipper later keep no CRDT structure between merges (`docs/SYSTEM-DESIGN.md`, 6.13), and that door costs 10 bytes per edit. Dropping it is in the estimates for scale and is not proposed.
+
+### On the wire: protocol version 7
+
+- `ops` frames and the `ops` of a `welcome` carry runs.
+- `algorithm` is sent in `hello` and `welcome` only. Today all ten message types carry it, 23 bytes each time. The relay ties a connection to one document and one ordering at the handshake and nothing after that can change either, so the other frames repeat what both sides already checked. `v` stays in every frame: it is 6 bytes, and "a peer on another version is refused, not half understood" stays true frame by frame.
+- A page on version 6 is refused with `unsupported-version` and says to reload, as today (B2).
+
+JSON stays (the brief). A binary form is a later question for the numbers. After this design a key press is about 94 to 111 bytes, of which 26 are the frame around the run, where a Yjs update is 24 in all.
+
+### The relay's check
+
+The relay keeps one flag per logged op and replica: true for an insert (`packages/server/src/logged.ts`). `judge` moves from an op to a run and gives the same four answers:
+
+- **new**: `s` is the next seq of its replica, every parent is logged, and every ID the run names is a logged insert. For an insert run that is `ol` and `or`, two lookups however long the text is. For a delete run it is each of its `n` targets, after one comparison shows the whole range is inside what is logged.
+- **duplicate**: the whole run is below the next seq.
+- **A run that begins below the next seq and ends above it** is cut with `splitRun`. The first part is a duplicate, the rest is judged. Today a batch that repeats some ops is handled op by op in the same way.
+- **gap** and **invalid** as today: something named is not logged yet, or can never be an insert.
+
+Then it records `n` flags. The code PR has a property test that says the two agree: for random histories, judging a run gives what judging its ops one by one gives.
+
+### The log, the archive and old files
+
+- **A line is a run. A sequence number still counts ops.** A run of `n` ops takes `n` sequence numbers. So a snapshot's `seq`, the base and the check that a base covers as many ops as the flags say all mean what they mean today. `readFrom(seq)` gives runs, and cuts the first one if `seq` falls inside it.
+- **Log header version 3.** Version 2 code refuses it by the header, with a clear message, as version 1 code refuses a cut log today. The first time the new relay appends to a log with an older header, it first writes the log again under the new header, by the same temp file, sync and rename the cut uses. The lines are copied as bytes.
+- **Old lines are read for good.** A line with a `kind` field is an op in today's form, and is read as a run of 1. A line without it is a run. That holds for the log and for the archive, which is only ever added to and so will hold old lines followed by new ones. The archive's header stays at version 1: no code reads an archive line for its meaning (the cut compares bytes), so no old reader can misread a new line. The first reader that does, a script to rebuild a base, has to know both forms.
+- **Runs are joined across key presses when the log is written again, not when it is appended to.** An append stays what it is: the lines as they came, synced before the ack (NFR5). The cut already writes the log again from the base (`docs/DESIGN.md`, "The cut", step 3), and the store has those entries in memory as runs. It packs them and writes the packed lines. This is where 69 bytes per op as sent go toward the floor of 5. The archive then gets lines that an earlier cut packed, still as a copy of bytes.
+- **A run on disk never crosses the base or the newest snapshot.** Both are named by sequence number, and the cut copies whole lines. Packing joins on each side of those two points and not across them.
+- The snapshot and the base file keep format 1.
+
+A relay that goes back to older code cannot open a log with header 3, the same one way step B5 was. The PR that brings it says so first.
+
+### The document's own history
+
+`Doc.log` becomes a list of runs. When an op is applied, it extends the last run if the run rule holds, else it starts a new one. The order of the list stays the order ops were applied here, which is a causal order.
+
+- `opsSince` and `allOps` stay for tests and for `mergeFrom`, and take runs apart as they go. New next to them: `runsSince(version)`, which the sync client sends from, and which cuts a run that the other side holds part of. A count of applied ops replaces `allOps().length`.
+- `applyAll` accepts runs and applies their ops one at a time.
+- The buffer of ops that wait for something they depend on holds runs, not ops. A run that is not ready costs one entry however long it is.
+- With many people typing at the same moment, point 2 of the rule fails for almost every op, and the history is one run per op again, in the smaller form. Runs pay where one person types a stretch alone, which is most of a document's life. The estimates are for one writer.
+
+### Undo, start over, and unsent edits
+
+- **Undo** (B11) records what `insert` and `delete` return, which stays one op per character, so nothing in it changes. It keeps one ID per character for at most 500 actions. A very large paste is one action. That is outside the heap number measured here and is left as it is.
+- **Start over** (B4): the `welcome` carries runs, and `Doc.startOver` takes them. Inside, it applies them to a fresh document and adds `runsSince` of this one, where it uses `opsSince` today. What it promises does not change.
+- **Unsent edits in the browser** stay one record per op in IndexedDB, keyed by replica and seq, in today's form. So a page that updates finds what an older page left and can read it. Storing runs there is not needed for either target.
+
+### Room for more than one text (design note, not built)
+
+`docs/SYSTEM-DESIGN.md`, 6.15, asks that this change leave room for a document that holds several objects. It does, this way:
+
+- A run may later carry `o`, the ID of the object it belongs to. No `o` means the one text, so every run written before that day stays valid. A run never spans two objects.
+- What kind an object is (text, map, list) is said once, by the op that makes the object, not in every run.
+- A snapshot would move to format 2 with a list of objects, each with its ID, its kind and its own runs. Format 1 is read as the one text.
+- Version 7 rejects a run with a field it does not know, `o` included. Adding objects is therefore a protocol and format step on purpose: a peer that does not know objects must refuse, not drop half a document.
+
+### What this does not fix
+
+- **An op with many parents.** 100 people typing at one place means about 100 parents per op. The new form writes each in 21 bytes where today's takes 35. The count stays. A real fix changes what a parent is, and is not part of this.
+- **The version vector** in `hello` still has one entry per page load that edited (6.10, row 6).
+- **The snapshot** keeps its long names and full IDs. On automerge-paper it is now larger (2.15 MB) than the whole history would be as packed runs (1.23 MB). B29 changes the snapshot format anyway and can take the short ID form with it.
+- **A frame per key press** has a floor in JSON: 26 bytes of frame and 68 to 85 of run.
+
+### Targets
+
+B28 proposed two numbers, both on automerge-paper in `npm run bench:yardstick` (`docs/BENCHMARKS.md`, "Proposed targets for B8"):
+
+| | Today | Target | Estimate for this design |
+| --- | --- | --- | --- |
+| Sent to a peer per edit | 278.6 bytes, 11.4 times Yjs | At most 4 times Yjs, 97.2 bytes | 93.9 bytes, 3.9 times |
+| Heap after all edits | 75.0 MB, about 19 times Yjs | At most 3 times Yjs, 11 to 12 MB | About 10 MB, 2.5 to 2.7 times |
+
+The wire estimate passes by 3 bytes, and only with the bare seq for an ID of the run's own replica, which helps every op of a trace with one writer and fewer ops in real use. If the measured number lands above 97.2, the honest choices are to move the target to 5 times Yjs or to drop `pos`, and that goes back to Cris with the number. It is not to be met by tuning the benchmark.
+
+The log has no target from B28, and none is set here, because where it lands between the two estimates depends on how often the relay cuts, which was not estimated. The code PRs report it instead: bytes per op of the log and the archive for automerge-paper sent one edit per frame, before and after a cut, next to today's 230.
+
+### The test plan for the code
+
+1. **Round trip, as a property test.** For random causal histories from the fuzzer's generator: `opsOfRun` over `packOps(ops)` gives back `ops`, field by field. The same after `splitRun` at every point of every run. Text with characters outside the basic plane included.
+2. **One run rule.** The tree store, `encodeRuns` and `packOps` call one function. A test plants a difference and must fail.
+3. **The fuzzer with runs on.** `npm run fuzz` sends every delivery through `packOps` and back, in both orderings, 10,000 seeds each, and compares with the oracle as today. The sync fuzz does the same through the relay, with cuts and start overs.
+4. **The relay's check.** The property test above: per run and per op agree. Plus runs that overlap the log, runs with a count out of range, and a delete run that names something that is no insert.
+5. **Old files.** A log and an archive written by today's code, checked in as test files, load to the same document text and version as before the change. A log with old lines followed by new lines does too. A log with header 3 is refused by a stub of the old reader with its message.
+6. **A crash at each step** of the write under the new header and of a cut that packs, staged the way the tests of the cut stage it.
+7. **The numbers.** `npm run bench:yardstick` prints the two targets as met or not. `npm run bench:relay` gets a case that sends one edit per frame and prints bytes per op of the log and the archive, before and after a cut.
+8. **Faults planted** one at a time in the packer, the splitter, the check and the store, as for B5, and counted in the PR.
+
+### The code, as four PRs after Cris's yes
+
+One code brief is written from this section and takes the number B34. It is built as four PRs so that each can be read and merged by itself, and each leaves the app working:
+
+| PR | What | Version change | Number it moves |
+| --- | --- | --- | --- |
+| 1 | The run in the core: the form, `packOps`, `opsOfRun`, `splitRun`, the shape check, the one run rule. Nothing uses it yet | None | None |
+| 2 | The wire and the log as sent: protocol 7, the relay's check per run, log header 3, old lines read | Protocol 7, log header 3 | Bytes per edit. Log about 3 times smaller |
+| 3 | `Doc` keeps its history as runs. The file store keeps runs in memory | None | Heap of a tab, memory of the relay |
+| 4 | The cut packs the log | None | Log, from about 69 bytes per op toward 5 |
+
+After PR 4 the snapshot rule by bytes (B9, built and switched off) is measured again, since smaller ops change when it would fire, and the result goes to Cris. He said to keep it off until B8 (2026-12-22).
+
+### Open, for Cris
+
+One thing: whether to build it as written. The design has made the small choices (names, defaults, where runs are joined) and says why for each.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

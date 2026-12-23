@@ -364,7 +364,29 @@ Reading it:
 
 The first table of `npm run bench:relay` now runs with the cut, because that is the relay's default. `qa` before this change and this branch, run in turns for the 320,000 op paste: 2,579 and 2,511 ms on `qa`, 3,104 and 2,589 ms on the branch. The same machine gave 1,991 ms for `qa` earlier the same day ("The relay under one long run of ops"), so it was slower in the evening, and only runs made in turns compare.
 
-What this does not show: one machine, one sender, and a disk that is virtual. The longest single stop of the relay during one cut was not measured, only the total. A document that many people open and leave is cut on other points than a single long run. Cris's Mac.
+What this does not show: one machine, one sender, and a disk that is virtual. The longest single stop of the relay during one cut was not measured, only the total. A document that many people open and leave is cut on other points than a single long run.
+
+### On Cris's Mac
+
+Cris ran `npm run bench:relay` on his Mac on 2026-12-22, on the branch of B5 before it merged. His paste has no machine line. His load test of the same day printed `Apple M5`, 10 cores, Node v24.20.0 ("Load" below), and that this run used the same Node was not checked. One run, each row the median of 3. All eight sizes are the same as in the table above, to the KB.
+
+| Workload | Run ms, whole | Run ms, cut | Open ms, whole | Open ms, cut |
+| --- | --- | --- | --- | --- |
+| Paste, 20,000 ops | 266 | 482 | 19 | 15 |
+| Paste, 80,000 ops | 1,194 | 1,503 | 82 | 37 |
+| Paste, 320,000 ops | 4,433 | 4,896 | 345 | 133 |
+| automerge-paper, 259,778 ops | 3,386 | 4,002 | 322 | 152 |
+
+The first table of the same run, with the cut on: 455, 1,268 and 4,649 ms for 20,000, 80,000 and 320,000 ops, "no snapshots" 268, 978 and 3,876 ms, join 242, 78 and 157 ms.
+
+Reading it:
+
+- **Opening is 2.1 to 2.6 times faster with the cut on the three large rows**, as on the cloud machine. The times themselves are 3 to 4 times lower than there (133 ms against 424 to 566 ms for the large paste): opening is reading and checking, with no wait for the disk.
+- **A cut costs more on the Mac, and the cost is per cut, not per op.** The four workloads make 6, 9, 13 and 12 cuts. That was counted on the cloud machine with a memory store and the same ops, since when the relay cuts depends only on the ops. The extra time of the run, divided by the cuts: 36, 34 and 36 ms for the three pastes and 51 ms for automerge-paper. On the cloud machine the large paste gives 10 to 14 ms per cut. So the run is 10 to 18 percent slower on the two long workloads, and 81 percent on the smallest, where six cuts fall into a run of a quarter of a second.
+- **Why it is higher was not measured.** A cut waits for the disk about five times (archive, base, folder, log, folder). The load test below read his numbers the same way: on macOS a sync that waits for the drive takes a few ms ("Load", "On Cris's machine"). That was a reading there and is a guess here.
+- **In use.** The relay cuts when it has saved a snapshot, which is at most once per 1,000 ops and when the last person leaves a document. One stop of about 35 ms at those moments, on this Mac.
+
+What this does not show: one run, so no spread. The join time of 242 ms on the smallest row is far from the 18 and 19 ms of his two runs on `qa` the same day and was not looked into.
 
 ## Start over
 
@@ -713,6 +735,40 @@ Brief B8 (compact ops) asks this brief for two numbers to reach, each as a multi
 | Heap after all edits, automerge-paper | 75.0 MB, 18.8 to 20.5 times Yjs | Yjs, 3.66 to 4.00 MB | At most 3 times Yjs: about 11 to 12 MB |
 
 Why these and not "equal to Yjs": B8 keeps JSON, and the envelope of a Dipper frame alone is 49 bytes, twice a whole Yjs update. Four times Yjs needs the op itself to shrink from about 230 bytes to about 50. For the heap, the text structure alone is about 4.3 to 5.6 MB (sections "What the text of deleted characters costs" and "automerge-paper" above), so 12 MB leaves about 6 MB for the history kept as runs. That the history fits in 6 MB is a guess until B8 is designed. `npm run bench:yardstick` is the check: B8 is done when it prints numbers under both.
+
+### What the B8 design is estimated to reach
+
+Added with the design of B8 (2026-12-23, `docs/DESIGN.md`, "Ops as runs"). Nothing is built, so these are estimates and not measurements. A script that is not in the repo replayed a trace with today's code, wrote each op in the form the design proposes, and counted the bytes of the JSON. No code reads that form yet. Replica ID of 12 characters, as in the rest of this section. Same machine as above.
+
+Sent to a peer, bytes per edit. An edit is one transaction of the trace: one typed or deleted character in automerge-paper, often several in sveltecomponent.
+
+| Form | automerge-paper | Times Yjs (24.3) | sveltecomponent |
+| --- | --- | --- | --- |
+| Today | 278.6 | 11.4 | 2,062.9 |
+| Runs, short names, defaults left out | 134.3 | 5.5 | 172.4 |
+| And `algorithm` only in the handshake | 111.3 | 4.6 | 149.4 |
+| And an ID of the run's own replica written as a number | 93.9 | 3.9 | 123.0 |
+| For scale: also without `pos`. Not proposed | 84.2 | 3.5 | 111.3 |
+
+The log on disk, every op of the trace:
+
+| Form | automerge-paper | Per op | sveltecomponent | Per op |
+| --- | --- | --- | --- | --- |
+| Today, one line per op | 59.91 MB | 230.6 bytes | 36.94 MB | 217.9 bytes |
+| One line per run as it was sent | 17.89 MB | 68.9 bytes | 1.80 MB | 10.6 bytes |
+| Runs joined over the whole history, the floor | 1.23 MB | 4.7 bytes | 0.82 MB | 4.8 bytes |
+
+Joined over the whole history, automerge-paper is 13,654 runs for 259,778 ops, 19 ops to a run. sveltecomponent is 10,317 runs for 169,517 ops.
+
+Memory of a tab, automerge-paper: the history as those 13,654 runs took 4.3 MB of heap when parsed from JSON with the replica IDs shared, and 5.4 MB with every ID its own string. The text structure is 5.6 MB ("automerge-paper" above). Together about 10 MB, against 75.0 MB today and 3.66 to 4.00 MB for Yjs: about 2.5 to 2.7 times Yjs.
+
+Reading it:
+
+- **The wire target of 4 times Yjs is met only with all three steps, and only just** (93.9 against 97.2 bytes). Runs alone do not reach it: an edit of one character is one run of one, so on the wire a run saves nothing there. What saves is shorter names and leaving out what the op itself implies.
+- **The third step is at its best on this trace.** automerge-paper has one writer, so every ID in an op names the writer's own replica. An op that points at text of another replica, which is every edit next to text from an earlier page load, stays near 111 bytes. Not measured on a trace with several writers.
+- **The log is where runs pay.** 3.3 times smaller as sent, and up to 49 times when runs are joined across key presses. The floor joins over the whole history at once. A relay that joins at each cut gets close to it and not all the way, because a run does not cross the point of a snapshot. How close was not estimated.
+- **The heap target of 3 times Yjs looks reachable with room to spare, but the 4.3 MB is parsed JSON, not the structure the code will hold.**
+- **An op with many parents stays large.** With 100 people typing at one place each op lists about 100 parents (`docs/SYSTEM-DESIGN.md`, 6.10, row 5). The new form writes a parent in 21 bytes where today's takes 35, by arithmetic and not by a run. The count stays.
 
 ## What these numbers do not show
 
