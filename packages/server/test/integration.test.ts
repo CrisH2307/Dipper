@@ -11,7 +11,7 @@ import type { SocketFactory, SyncStatus } from '../../client/src/sync.ts'
 import { MAX_PAYLOAD, startServer } from '../src/server.ts'
 import type { RunningServer } from '../src/server.ts'
 import { restoreDoc } from '../src/store/file.ts'
-import { frame } from './helpers.ts'
+import { entriesOf, frame, linesIn } from './helpers.ts'
 
 const WAIT_MS = 4000
 
@@ -290,7 +290,7 @@ describe('relay over real WebSockets', () => {
     // Nothing was removed. The log is as it was, and the record says when the delete happened.
     const logPath = join(dataDir, 'notes.jsonl')
     const logBytes = readFileSync(logPath)
-    expect(logBytes.toString('utf8').trim().split('\n')).toHaveLength(1 + ops.length)
+    expect(entriesOf(linesIn(logPath))).toHaveLength(ops.length)
     const file = JSON.parse(readFileSync(join(dataDir, 'notes.meta.json'), 'utf8')) as Record<string, unknown>
     expect(file).toMatchObject({ id: 'notes', title: 'Plan' })
     expect(file.deletedAt).toBeGreaterThanOrEqual(before)
@@ -370,11 +370,11 @@ describe('relay over real WebSockets', () => {
     const concurrent = ann.doc.allOps().some((op) => op.id.agent === 'ann' && op.id.seq > 0 && bob.doc.allOps().some((other) => other.id.agent === 'bob' && other.lamport === op.lamport))
     expect(concurrent).toBe(true)
 
-    // The log on disk is the header plus one line per op, and replays to the same document.
-    const lines = readFileSync(join(dataDir, 'notes.jsonl'), 'utf8').trimEnd().split('\n')
-    expect(lines).toHaveLength(total + 1)
+    // The log on disk is the header, then lines that hold every op once, and replays to the same document.
+    const logged = entriesOf(linesIn(join(dataDir, 'notes.jsonl')))
+    expect(logged).toHaveLength(total)
     const replica = new Doc('replica')
-    for (const line of lines.slice(1)) expect(replica.apply((JSON.parse(line) as { op: Op }).op)).toBe(1)
+    for (const { op } of logged) expect(replica.apply(op)).toBe(1)
     expect(replica.text()).toBe(ann.doc.text())
     expect(replica.itemIds()).toEqual(ann.doc.itemIds())
   })

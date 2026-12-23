@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { Doc } from '@dipper/core'
+import { Doc, packOps, runLength } from '@dipper/core'
+import type { Op } from '@dipper/core'
 import type { DocRecord, LogEntry, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
+
+/**
+ * How many bytes a batch of `ops` takes in a log when its first op gets the
+ * sequence number `seq`: one line per run, each a line of JSON with the
+ * sequence number of its first op. Worked out here by hand, apart from the
+ * code under test.
+ */
+export const batchBytes = (seq: number, ops: readonly Op[]): number => {
+  let at = seq
+  let bytes = 0
+  for (const run of packOps(ops)) {
+    bytes += Buffer.byteLength(`${JSON.stringify({ seq: at, run })}\n`)
+    at += runLength(run)
+  }
+  return bytes
+}
 
 /** Reads the archive of a document past the store, which has no call for it: the relay never reads an archive. */
 export type ReadArchive = (docName: string) => LogEntry[]
@@ -36,10 +53,17 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
         const from = (): number[] => [0, 1, 2, 3, 4, 5].map((seq) => log.bytesFrom(seq))
         const before = from()
         expect(before[5]).toBe(0)
-        // Each entry is a line of JSON that holds its op, and counts for at least the bytes of that op.
-        for (let seq = 0; seq < 5; seq++) expect(before[seq]! - before[seq + 1]!).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify(ops[seq])))
-        // Entries 0, 1, 3 and 4 differ only in digits and one ASCII letter. Entry 2 holds the character of 2 bytes.
-        expect(before[2]! - before[3]!).toBe(before[3]! - before[4]! + 1)
+        // Two batches, each a run, so two lines. From where a line begins, the bytes are those of the lines from there on.
+        expect(before[2]).toBe(batchBytes(2, ops.slice(2)))
+        expect(before[0]).toBe(batchBytes(0, ops.slice(0, 2)) + before[2]!)
+        // The line with the character of 2 bytes is one byte longer than its text as JSON has characters.
+        expect(before[2]).toBe(JSON.stringify({ seq: 2, run: packOps(ops.slice(2))[0] }).length + 1 + 1)
+        // From inside a line, the ops of that line from there on count as the line they would be by themselves.
+        expect(before[1]).toBe(batchBytes(1, ops.slice(1, 2)) + before[2]!)
+        expect(before[3]).toBe(batchBytes(3, ops.slice(3)))
+        expect(before[4]).toBe(batchBytes(4, ops.slice(4)))
+        // A typed batch costs far less than one line per op would.
+        expect(before[0]).toBeLessThan(Buffer.byteLength(JSON.stringify(ops)) / 2)
         for (const bad of [-1, 6, 1.5]) expect(() => log.bytesFrom(bad)).toThrow(RangeError)
         log.close()
         expect(() => log.bytesFrom(0)).toThrow(/closed/)
@@ -198,7 +222,7 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
         expect(log.readFrom(5)).toEqual(all.slice(5))
         expect(() => log.readFrom(4)).toThrow(RangeError)
         expect(log.loadBase()).toEqual(base)
-        expect(log.bytesFrom(5)).toBe(bytesFrom5 + Buffer.byteLength(`${JSON.stringify(all[10])}\n${JSON.stringify(all[11])}\n`))
+        expect(log.bytesFrom(5)).toBe(bytesFrom5 + batchBytes(10, ops.slice(10)))
 
         // A second cut, further on. The archive followed by the log is the whole log, entry for entry.
         const later = baseAt(9)

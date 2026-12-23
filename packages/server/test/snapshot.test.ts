@@ -397,12 +397,13 @@ describe('relay snapshots', () => {
       })
       run.send(run.relay, run.join('ann').conn, 0, run.ops.length)
       expect(checked).toBeGreaterThan(2400)
-      // Far fewer snapshots than one for every 10 ops, which would be 5,000.
-      expect(run.saves.length).toBeGreaterThan(20)
+      // Far fewer snapshots than one for every 10 ops, which would be 5,000. A typed batch is one short line of
+      // the log, so the log outweighs a snapshot only after about as many ops as the document holds.
+      expect(run.saves.length).toBeGreaterThan(5)
       expect(run.saves.length).toBeLessThan(1000)
       // The wait for the next snapshot grows with the document: late ones are further apart than early ones.
       const gaps = run.saves.slice(1).map((save, i) => save.seq - run.saves[i]!.seq)
-      expect(Math.min(...gaps.slice(-5))).toBeGreaterThan(Math.max(...gaps.slice(0, 5)))
+      expect(Math.min(...gaps.slice(-3))).toBeGreaterThan(Math.max(...gaps.slice(0, 3)))
       expect(run.join('fresh').doc.text()).toBe(run.source.text())
     })
 

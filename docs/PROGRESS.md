@@ -730,3 +730,27 @@ Measured (`npm run bench:yardstick`): one typed character of the long test docum
 Checked: `npm run build`, `npm run typecheck`, `npm test` (56 files, 914 tests), `npm run fuzz` (10,000 seeds for each ordering). 19 faults planted, 18 caught at once, 1 after a test was added.
 
 Not checked: a real browser against the new relay, which only the browser tests on GitHub do. Memory of a tab, which part 3 changes. Cris's Mac.
+
+## Smaller edits, part 2, second step: the log on disk holds runs, B34 (2026-12-22)
+
+What changes for a person using Dipper: nothing to see. The relay's files are smaller, and it opens a long document faster.
+
+What it is for: the first step put the new form on the wire. This step puts it in the log, the file where the relay keeps every edit. It is the step that changes files in the data folder.
+
+What was built:
+
+- A line of the log holds a run: a typed or pasted stretch is one line, where each character was a line of its own.
+- Files from before still open. The relay reads old lines for good. The first time it adds to an old log, it writes that log again once under a new header (version 3), with the old lines copied as they are. Opening alone changes no file.
+- A relay that goes back to older code cannot open a log the new code has added to. It refuses it by the header, with a clear message. So: copy the data folder before the update.
+- A cut of the log may fall inside a line. The line is then written as two, one for the archive and one for the log. Nothing is deleted, as before.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: the log on disk"):
+
+- Typing, one edit per frame, the long test document: 89.4 bytes per edit on disk, was 250.2. That is 2.8 times smaller. The plan said about 3 times.
+- A paste of 320,000 characters: the log is 361 KB, was 66,540 KB. A new relay opens it in 239 ms, was 1,173.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 43 faults planted in the store: 33 caught at once, 7 after tests were added, 3 change nothing that can be seen. Three sets of files written by the code before this change are kept as test files, and the tests open them.
+
+Not checked: Cris's own `./data` folder. A real crash while an old log is written again: the tests stage what a crash leaves. The memory of the relay, which part 3 changes. Windows.
+
+Changed from the plan: the relay still checks one edit at a time. The check per run moves to part 3. And a cut inside a line is handled by the store, where the plan said it would never happen.

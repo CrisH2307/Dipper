@@ -1,4 +1,5 @@
 import type { Op } from '@dipper/core'
+import { LineIndex, bytesFrom, bytesOf, linesOf } from './lines.ts'
 import type { DocRecord, LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
 import { assertCut, assertFits, assertRecord } from './types.ts'
 
@@ -6,8 +7,8 @@ interface SavedLog {
   readonly algorithm: string
   /** The entries from `first` on. `entries[i]` has the sequence number `first + i`. */
   entries: LogEntry[]
-  /** `ends[i]`: the bytes `entries[0]` to `entries[i]` would take as lines of a file, counted the way the file store counts them. */
-  ends: number[]
+  /** The lines the entries would be in a file, counted the way the file store counts them: one line per run of a batch. */
+  lines: LineIndex
   /** Where the log begins, and with it the sequence number of `entries[0]`. */
   first: number
   /** Kept as JSON text, so a caller never shares objects with the store, as with a file. */
@@ -42,14 +43,13 @@ export class MemoryStores implements OpLogStores {
     if (this.opened.has(docName)) throw new Error(`log ${docName} is already open`)
     this.opened.add(docName)
     const saved = this.logs.get(docName)
-    const log: SavedLog = saved ?? { algorithm, entries: [], ends: [], first: 0, snapshot: null, base: null, archive: [] }
+    const log: SavedLog = saved ?? { algorithm, entries: [], lines: new LineIndex(), first: 0, snapshot: null, base: null, archive: [] }
     let closed = false
     const check = (): void => {
       if (closed) throw new Error(`log ${docName} is closed`)
     }
     const size = (): number => log.first + log.entries.length
-    /** Bytes of the entries below `seq` that the log still holds. */
-    const endOf = (seq: number): number => (seq === log.first ? 0 : log.ends[seq - log.first - 1]!)
+    const opsIn = (from: number, to: number): Op[] => log.entries.slice(from - log.first, to - log.first).map((entry) => entry.op)
     return {
       docName,
       algorithm: log.algorithm,
@@ -62,12 +62,11 @@ export class MemoryStores implements OpLogStores {
       append: (ops: readonly Op[]): number[] => {
         check()
         if (ops.length === 0) return []
-        const seqs = ops.map((_, i) => size() + i)
-        ops.forEach((op, i) => {
-          const entry = { seq: seqs[i]!, op }
-          log.entries.push(entry)
-          log.ends.push((log.ends.at(-1) ?? 0) + Buffer.byteLength(`${JSON.stringify(entry)}\n`))
-        })
+        const first = size()
+        const seqs = ops.map((_, i) => first + i)
+        const lines = linesOf(first, ops)
+        ops.forEach((op, i) => log.entries.push({ seq: seqs[i]!, op }))
+        for (const line of lines) log.lines.push(line.seq, Buffer.byteLength(line.text))
         this.logs.set(docName, log)
         return seqs
       },
@@ -79,7 +78,7 @@ export class MemoryStores implements OpLogStores {
       bytesFrom: (seq: number): number => {
         check()
         if (!Number.isInteger(seq) || seq < log.first || seq > size()) throw new RangeError(`invalid sequence number ${seq}: the log holds ${log.first} to ${size()}`)
-        return (log.ends.at(-1) ?? 0) - endOf(seq)
+        return bytesFrom(log.lines, seq, size(), opsIn)
       },
       saveSnapshot: (saved: SavedSnapshot): void => {
         check()
@@ -97,11 +96,19 @@ export class MemoryStores implements OpLogStores {
         check()
         assertCut(base, log.algorithm, size(), log.first)
         const cut = base.seq - log.first
-        const gone = endOf(base.seq)
+        const end = size()
+        // A cut inside a line leaves the rest of that line as a line of its own, as in a file.
+        const lines = new LineIndex()
+        for (let at = base.seq; at < end; ) {
+          const i = log.lines.at(at)
+          const next = log.lines.nextOf(i, end)
+          lines.push(at, log.lines.seqOf(i) === at ? log.lines.startOf(i + 1) - log.lines.startOf(i) : bytesOf(linesOf(at, opsIn(at, next))))
+          at = next
+        }
         log.archive.push(...log.entries.slice(0, cut))
         log.base = JSON.stringify(base)
         log.entries = log.entries.slice(cut)
-        log.ends = log.ends.slice(cut).map((end) => end - gone)
+        log.lines = lines
         log.first = base.seq
       },
       loadBase: (): SavedSnapshot | null => {

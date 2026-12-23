@@ -967,6 +967,8 @@ Written from the design of B8 after Cris's yes (2026-12-22, his word: "Yes"). Th
      version changes.
   2. **The wire and the log as sent.** Built as two PRs, the wire first (`feat/compact-ops-wire`), then the log
      (`feat/compact-ops-log`), so that the format on the wire and the format on disk change one at a time.
+     The relay's `judge` per run moved to part 3, with the store's memory: until the store hands out runs, a check
+     per run has nothing to check.
      Protocol 7: `ops` and the `ops` of a `welcome` carry runs, `algorithm` only
      in `hello` and `welcome`. The relay's `judge` per run. Log header 3, a line is a run, old lines are read. The
      sync client sends runs.

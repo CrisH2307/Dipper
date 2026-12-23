@@ -1,13 +1,13 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Doc } from '@dipper/core'
+import { Doc, mulberry32, packOps, randInt } from '@dipper/core'
 import type { Op } from '@dipper/core'
 import { FileStores, restoreDoc } from '../src/store/file.ts'
-import type { OpLogStore, SavedSnapshot } from '../src/store/types.ts'
-import { readArchive } from './helpers.ts'
-import { storeContract } from './store-contract.ts'
+import type { LogEntry, OpLogStore, SavedSnapshot } from '../src/store/types.ts'
+import { entriesOf, history, linesIn, readArchive } from './helpers.ts'
+import { batchBytes, storeContract } from './store-contract.ts'
 
 const freshDir = (): string => mkdtempSync(join(tmpdir(), 'dipper-store-'))
 
@@ -23,17 +23,21 @@ storeContract('file', (run) => {
 describe('file store', () => {
   let dir: string
   let path: string
-  const header = { format: 'dipper-oplog', version: 2, doc: 'notes', algorithm: 'fuguemax', base: 0 }
+  const header = { format: 'dipper-oplog', version: 3, doc: 'notes', algorithm: 'fuguemax', base: 0 }
   const ops: Op[] = new Doc('ann').insert(0, 'héy\u{1F600}')
 
-  /** Write a log of `ops` straight to disk and return its bytes. */
+  /** Write a log of `ops` to disk, one op per batch as four key presses come, and return its bytes. It has four lines after the header. */
   const seed = (): Buffer => {
     const log = new FileStores(dir).open('notes', 'fuguemax')
-    log.append(ops)
+    for (const op of ops) log.append([op])
     log.close()
     return readFileSync(path)
   }
   const reopen = () => new FileStores(dir).open('notes', 'fuguemax')
+  /** The line a run of one op is logged as, without its newline. */
+  const lineOf = (seq: number, op: Op): string => JSON.stringify({ seq, run: packOps([op])[0] })
+  /** The lines `ops` took in a log before runs: one op per line. */
+  const oldLines = (logged: readonly Op[], from = 0): string[] => logged.map((op, i) => JSON.stringify({ seq: from + i, op }))
 
   beforeEach(() => {
     dir = freshDir()
@@ -41,10 +45,35 @@ describe('file store', () => {
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  it('writes a header line, then one line per op with its sequence number', () => {
+  it('writes a header line, then one line per run with the sequence number of its first op', () => {
     const lines = seed().toString('utf8').split('\n')
     expect(lines.pop()).toBe('')
-    expect(lines.map((line) => JSON.parse(line))).toEqual([header, ...ops.map((op, seq) => ({ seq, op }))])
+    // Four batches of one op each: four lines.
+    expect(lines.map((line) => JSON.parse(line))).toEqual([header, ...ops.map((op, seq) => ({ seq, run: packOps([op])[0] }))])
+    rmSync(path)
+    // The same four ops in one batch are one run, so one line, and the next batch goes on at sequence number 4.
+    const log = reopen()
+    log.append(ops)
+    const more = new Doc('bob').insert(0, 'xy')
+    expect(log.append(more)).toEqual([4, 5])
+    log.close()
+    expect(linesIn(path).map((line) => JSON.parse(line))).toEqual([
+      { seq: 0, run: { a: 'ann', s: 0, l: 1, i: 0, p: [], t: 'héy\u{1F600}', ol: null } },
+      { seq: 4, run: { a: 'bob', s: 0, l: 1, i: 0, p: [], t: 'xy', ol: null } },
+    ])
+    const again = reopen()
+    expect(again.readFrom(0)).toEqual([...ops, ...more].map((op, seq) => ({ seq, op })))
+    again.close()
+  })
+
+  it('never joins the ops of two batches into one line', () => {
+    const typist = new Doc('ann')
+    const log = reopen()
+    // One word typed as two batches: it would be one run, and stays two lines.
+    log.append(typist.insert(0, 'hel'))
+    log.append(typist.insert(3, 'lo'))
+    log.close()
+    expect(linesIn(path).map((line) => (JSON.parse(line) as { seq: number }).seq)).toEqual([0, 3])
   })
 
   it('creates the data directory, and no file for a log with no ops', () => {
@@ -68,7 +97,7 @@ describe('file store', () => {
 
   it('drops a torn last line and cuts it from the file', () => {
     const good = seed()
-    const next = `${JSON.stringify({ seq: ops.length, op: new Doc('bob').insert(0, 'x')[0] })}\n`
+    const next = `${lineOf(ops.length, new Doc('bob').insert(0, 'x')[0]!)}\n`
     // Every way a crash can cut the next line, including inside a multi byte character.
     for (const cut of [1, 10, next.length - 2, next.length - 1]) {
       writeFileSync(path, Buffer.concat([good, Buffer.from(next).subarray(0, cut)]))
@@ -77,14 +106,14 @@ describe('file store', () => {
       log.close()
       expect(readFileSync(path).equals(good), `cut at ${cut}`).toBe(true)
     }
-    writeFileSync(path, Buffer.concat([good, Buffer.from('{"seq":4,"op":{"content":"\u{1F600}').subarray(0, -2)]))
+    writeFileSync(path, Buffer.concat([good, Buffer.from('{"seq":4,"run":{"t":"\u{1F600}').subarray(0, -2)]))
     reopen().close()
     expect(readFileSync(path).equals(good)).toBe(true)
   })
 
   it('appends cleanly after dropping a torn line', () => {
     const good = seed()
-    appendFileSync(path, '{"seq":4,"op":{"kind":"in')
+    appendFileSync(path, '{"seq":4,"run":{"a":"bo')
     const more = new Doc('bob').insert(0, 'x')
     const log = reopen()
     expect(log.append(more)).toEqual([ops.length])
@@ -97,8 +126,11 @@ describe('file store', () => {
 
   it('keeps the whole lines of a batch that was cut short', () => {
     const good = seed()
-    const batch = new Doc('bob').insert(0, 'xyz')
-    const text = batch.map((op, i) => `${JSON.stringify({ seq: ops.length + i, op })}\n`)
+    // Three inserts at the start of the text: no two of them make a run, so the batch is three lines.
+    const bob = new Doc('bob')
+    const batch = [...bob.insert(0, 'x'), ...bob.insert(0, 'y'), ...bob.insert(0, 'z')]
+    expect(packOps(batch)).toHaveLength(3)
+    const text = batch.map((op, i) => `${lineOf(ops.length + i, op)}\n`)
     writeFileSync(path, Buffer.concat([good, Buffer.from(text[0]! + text[1]! + text[2]!.slice(0, 20))]))
     const log = reopen()
     expect(log.readFrom(ops.length).map((e) => e.op)).toEqual(batch.slice(0, 2))
@@ -132,7 +164,7 @@ describe('file store', () => {
 
   it('fails loudly on a last line that is complete but not valid', () => {
     seed()
-    appendFileSync(path, '{"seq":4,"op":\n')
+    appendFileSync(path, '{"seq":4,"run":\n')
     expect(() => reopen()).toThrow(/line 6: not a JSON object/)
   })
 
@@ -144,6 +176,19 @@ describe('file store', () => {
     expect(() => reopen()).toThrow(/line 3: expected sequence number 1/)
     writeFileSync(path, [lines[0], JSON.stringify({ seq: 0, op: { kind: 'ins' } }), ''].join('\n'))
     expect(() => reopen()).toThrow(/line 2: malformed op/)
+    writeFileSync(path, [lines[0], JSON.stringify({ seq: 0, run: { a: 'ann', s: 0 } }), ''].join('\n'))
+    expect(() => reopen()).toThrow(/line 2: malformed run/)
+    // A run written in another way than the one form is malformed too: here a count of 1, which is left out.
+    writeFileSync(path, [lines[0], JSON.stringify({ seq: 0, run: { a: 'ann', s: 1, l: 2, i: 0, d: 0, n: 1 } }), ''].join('\n'))
+    expect(() => reopen()).toThrow(/line 2: malformed run/)
+    for (const neither of [{ seq: 0 }, { seq: 0, op: ops[0], run: packOps([ops[0]!])[0] }]) {
+      writeFileSync(path, [lines[0], JSON.stringify(neither), ''].join('\n'))
+      expect(() => reopen()).toThrow(/line 2: a line holds an op or a run, and not both/)
+    }
+    // A run of four ops takes four sequence numbers, so the next line is number 4.
+    const word = JSON.stringify({ seq: 0, run: packOps(ops)[0] })
+    writeFileSync(path, [lines[0], word, lineOf(1, new Doc('bob').insert(0, 'x')[0]!), ''].join('\n'))
+    expect(() => reopen()).toThrow(/line 3: expected sequence number 4/)
     writeFileSync(path, Buffer.concat([Buffer.from(`${lines[0]}\n`), Buffer.from([0xff, 0xfe, 0x0a])]))
     expect(() => reopen()).toThrow(/not UTF-8/)
   })
@@ -153,8 +198,8 @@ describe('file store', () => {
     const withHeader = (h: unknown): void => writeFileSync(path, `${typeof h === 'string' ? h : JSON.stringify(h)}\n${body}`)
     withHeader({ ...header, doc: 'Notes' })
     expect(() => reopen()).toThrow(/line 1: this is the log of "Notes", not of "notes"/)
-    withHeader({ ...header, version: 3 })
-    expect(() => reopen()).toThrow(/line 1: expected format dipper-oplog version 1 or 2/)
+    withHeader({ ...header, version: 4 })
+    expect(() => reopen()).toThrow(/line 1: expected format dipper-oplog version 1, 2 or 3/)
     for (const base of [-1, 1.5, '0', null]) {
       withHeader({ ...header, base })
       expect(() => reopen(), `base ${JSON.stringify(base)}`).toThrow(/line 1: the header names a base that is not a sequence number/)
@@ -165,7 +210,7 @@ describe('file store', () => {
     expect(() => reopen()).toThrow(/line 1: the header names no algorithm/)
     withHeader('not json')
     expect(() => reopen()).toThrow(/line 1: the header is not a JSON object/)
-    withHeader(JSON.stringify({ seq: 0, op: ops[0] }))
+    withHeader(lineOf(0, ops[0]!))
     expect(() => reopen()).toThrow(/line 1: expected format/)
   })
 
@@ -389,7 +434,16 @@ describe('file store', () => {
       return log
     }
     const headerOf = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8').split('\n')[0]!)
-    const logLines = (): unknown[] => readFileSync(path, 'utf8').split('\n').slice(1, -1).map((line) => JSON.parse(line) as unknown)
+    /** The entries the log file holds, from the base its header names. */
+    const logEntries = (): LogEntry[] => entriesOf(linesIn(path), (headerOf(path) as { base: number }).base)
+    /** The lines of a file after its header, parsed. */
+    const parsed = (file: string): unknown[] => linesIn(file).map((line) => JSON.parse(line) as unknown)
+    /** The one run that the ops `from` up to, not including, `to` of `many` pack into, as the line that holds it. */
+    const runLine = (from: number, to: number): unknown => {
+      const runs = packOps(many.slice(from, to))
+      expect(runs).toHaveLength(1)
+      return { seq: from, run: runs[0] }
+    }
 
     /** Every file of the folder, to put some of them back later: that is what a crash leaves. */
     const filesNow = (): Map<string, Buffer> => new Map(readdirSync(dir).map((name) => [name, readFileSync(join(dir, name))]))
@@ -409,17 +463,80 @@ describe('file store', () => {
       expect(headerOf(archivePath())).toEqual({ format: 'dipper-archive', version: 1, doc: 'notes', algorithm: 'fuguemax' })
       expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 5))
       expect(headerOf(path)).toEqual({ ...header, base: 5 })
-      expect(logLines()).toEqual(all.slice(5))
+      expect(logEntries()).toEqual(all.slice(5))
+      // The log was three lines: the word, the two deletes, the two letters. The cut at 5 fell inside the word,
+      // so that line was written as two: its first five ops end the archive, its last three begin the log.
+      expect(parsed(archivePath())).toEqual([runLine(0, 5)])
+      expect(parsed(path)).toEqual([runLine(5, 8), runLine(8, 10), runLine(10, 12)])
       // Appends land in the new file, after the entries that stayed.
       const more = new Doc('bob').insert(0, 'z')
       expect(log.append(more)).toEqual([12])
-      expect(logLines()).toEqual([...all.slice(5), { seq: 12, op: more[0] }])
+      expect(logEntries()).toEqual([...all.slice(5), { seq: 12, op: more[0] }])
       log.close()
     })
 
-    it('opens a version 1 log, which has no base, and cuts it into a version 2 log', () => {
-      const body = seed().toString('utf8').split('\n').slice(1).join('\n')
-      writeFileSync(path, `${JSON.stringify({ format: 'dipper-oplog', version: 1, doc: 'notes', algorithm: 'fuguemax' })}\n${body}`)
+    it('moves whole lines as bytes, and writes anew only the line a cut falls inside', () => {
+      const log = filled()
+      const before = linesIn(path)
+      expect(before).toHaveLength(3)
+      // Between two lines: nothing is written anew.
+      log.cutBelow(baseAt(8))
+      expect(linesIn(archivePath())).toEqual([before[0]])
+      expect(linesIn(path)).toEqual(before.slice(1))
+      // Inside the line of the two deletes, then inside the line of the two letters.
+      log.cutBelow(baseAt(9))
+      log.cutBelow(baseAt(11))
+      expect(parsed(archivePath())).toEqual([JSON.parse(before[0]!), runLine(8, 9), runLine(9, 10), runLine(10, 11)])
+      expect(parsed(path)).toEqual([runLine(11, 12)])
+      expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 11))
+      // The line written anew holds a character of 2 bytes, and the store knows its length in bytes:
+      // it counts what the file has, and the next cut finds the file as long as it expects.
+      expect(log.bytesFrom(11)).toBe(Buffer.byteLength(`${linesIn(path).join('\n')}\n`))
+      const more = new Doc('bob').insert(0, 'z')
+      log.append(more)
+      const upTo = new Doc('relay')
+      upTo.applyAll([...many, ...more])
+      log.cutBelow({ seq: 13, snapshot: upTo.snapshot() })
+      expect(readArchive(dir, 'notes')).toEqual([...all, { seq: 12, op: more[0] }])
+      log.close()
+      const again = reopen()
+      expect([again.base, again.size]).toEqual([13, 13])
+      again.close()
+    })
+
+    it('goes on from an archive that is ahead of the log, and adds only what the archive lacks', () => {
+      // A cut at 7 that stopped after the archive: the base and the log are the old ones.
+      const first = filled()
+      first.close()
+      const before = filesNow()
+      const cutting = reopen()
+      cutting.cutBelow(baseAt(7))
+      cutting.close()
+      putBack(before, 'notes.base.json', 'notes.jsonl')
+      // The next cut is further on. The archive ends at 7, inside the first line of the log, and gets 7 to 10.
+      const log = reopen()
+      log.cutBelow(baseAt(10))
+      expect(parsed(archivePath())).toEqual([runLine(0, 7), runLine(7, 8), runLine(8, 10)])
+      expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 10))
+      expect(parsed(path)).toEqual([runLine(10, 12)])
+      log.close()
+    })
+
+    it('refuses to cut a log file that grew under it, and changes nothing', () => {
+      const log = filled()
+      const found = readFileSync(path, 'utf8')
+      // Another program adds a line that is a good line of this log. The store did not write it and does not know it.
+      const grown = `${found}${lineOf(12, new Doc('bob').insert(0, 'z')[0]!)}\n`
+      writeFileSync(path, grown)
+      expect(() => log.cutBelow(baseAt(8))).toThrow(/is \d+ bytes long, and this store wrote \d+: it is not the file this store wrote/)
+      expect([log.base, log.size]).toEqual([0, 12])
+      expect(readdirSync(dir)).toEqual(['notes.jsonl'])
+      expect(readFileSync(path, 'utf8')).toBe(grown)
+      log.close()
+    })
+
+    it('opens a version 1 log, which has no base, and cuts it into a version 3 log', () => {
+      writeFileSync(path, `${[JSON.stringify({ format: 'dipper-oplog', version: 1, doc: 'notes', algorithm: 'fuguemax' }), ...oldLines(ops)].join('\n')}\n`)
       const old = reopen()
       expect([old.base, old.size]).toEqual([0, ops.length])
       expect(old.loadBase()).toBeNull()
@@ -430,6 +547,9 @@ describe('file store', () => {
       upTo.applyAll(ops.slice(0, 2))
       old.cutBelow({ seq: 2, snapshot: upTo.snapshot() })
       expect(headerOf(path)).toEqual({ ...header, base: 2 })
+      // The lines from before runs moved as they were: two to the archive, two stayed, and the new line follows them.
+      expect(linesIn(archivePath())).toEqual(oldLines(ops).slice(0, 2))
+      expect(linesIn(path)).toEqual([...oldLines(ops).slice(2), lineOf(ops.length, more[0]!)])
       old.close()
       const again = reopen()
       expect([again.base, again.size]).toEqual([2, ops.length + 1])
@@ -438,7 +558,7 @@ describe('file store', () => {
     })
 
     it('reads a version 2 header that names no base as base 0', () => {
-      const body = seed().toString('utf8').split('\n').slice(1).join('\n')
+      const body = `${oldLines(ops).join('\n')}\n`
       writeFileSync(path, `${JSON.stringify({ format: 'dipper-oplog', version: 2, doc: 'notes', algorithm: 'fuguemax' })}\n${body}`)
       const log = reopen()
       expect([log.base, log.size]).toEqual([0, ops.length])
@@ -486,7 +606,8 @@ describe('file store', () => {
           expect([log.base, log.size]).toEqual([7, 12])
           expect(log.readFrom(7)).toEqual(all.slice(7))
           expect(() => log.readFrom(6)).toThrow(RangeError)
-          expect(log.bytesFrom(7)).toBe(Buffer.byteLength(all.slice(7).map((entry) => `${JSON.stringify(entry)}\n`).join('')))
+          // The file still holds the whole word. From 7 on it counts as the line a cut at 7 writes.
+          expect(log.bytesFrom(7)).toBe(batchBytes(7, many.slice(7)))
           expect(log.loadBase()).toEqual(baseAt(7))
           // It takes appends as it is, with the right sequence numbers, and opens the same way again.
           const more = new Doc('bob').insert(0, 'z')
@@ -499,7 +620,7 @@ describe('file store', () => {
           expect(headerOf(path)).toEqual({ ...header, base: earlier })
           log.cutBelow(baseAt(10))
           expect(headerOf(path)).toEqual({ ...header, base: 10 })
-          expect(logLines()).toEqual([...all.slice(10), { seq: 12, op: more[0] }])
+          expect(logEntries()).toEqual([...all.slice(10), { seq: 12, op: more[0] }])
           expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 10))
           log.close()
           log = reopen()
@@ -582,14 +703,14 @@ describe('file store', () => {
       expect(headerOf(path)).toEqual(header)
       const more = new Doc('bob').insert(0, 'z')
       expect(log.append(more)).toEqual([12])
-      expect(logLines()).toEqual([...all, { seq: 12, op: more[0] }])
+      expect(logEntries()).toEqual([...all, { seq: 12, op: more[0] }])
       // The next cut cannot write the log either. Then it can.
       expect(() => log.cutBelow(baseAt(9))).toThrow()
       expect([log.base, log.size]).toEqual([9, 13])
       rmSync(`${path}.tmp`, { recursive: true })
       log.cutBelow(baseAt(11))
       expect(headerOf(path)).toEqual({ ...header, base: 11 })
-      expect(logLines()).toEqual([all[11], { seq: 12, op: more[0] }])
+      expect(logEntries()).toEqual([all[11], { seq: 12, op: more[0] }])
       expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 11))
       log.close()
       const again = reopen()
@@ -615,8 +736,11 @@ describe('file store', () => {
     })
 
     it('goes on from an archive of many entries without reading it all', () => {
+      // Each insert goes to the start of the text, so no two of them make a run: one line per op, as a log from before runs has.
       const writer = new Doc('ann')
-      const lots = writer.insert(0, 'x'.repeat(3000))
+      const lots: Op[] = []
+      for (let i = 0; i < 3000; i++) lots.push(...writer.insert(0, 'x'))
+      expect(packOps(lots)).toHaveLength(3000)
       const log = reopen()
       log.append(lots)
       const baseOf = (seq: number): SavedSnapshot => {
@@ -672,6 +796,67 @@ describe('file store', () => {
       expect(again.readFrom(5)).toEqual(all.slice(5))
       expect(readArchive(dir, 'notes')).toEqual(all.slice(0, 5))
       again.close()
+    })
+
+    it('keeps every op through random batches, cuts and reopenings, and counts the bytes the file has (30 seeds)', () => {
+      let cuts = 0
+      let inside = 0
+      for (let seed = 0; seed < 30; seed++) {
+        const { ops: logged } = history(seed)
+        const rand = mulberry32(seed + 1000)
+        const entries = logged.map((op, seq) => ({ seq, op }))
+        const snapshotAt = (seq: number): SavedSnapshot => {
+          const upTo = new Doc('relay')
+          upTo.applyAll(logged.slice(0, seq))
+          return { seq, snapshot: upTo.snapshot() }
+        }
+        /** The bytes of the log file after its header line. */
+        const bodyBytes = (): number => statSync(path).size - Buffer.byteLength(readFileSync(path, 'utf8').split('\n')[0]!) - 1
+        let log = reopen()
+        let size = 0
+        while (size < logged.length) {
+          const batch = logged.slice(size, size + 1 + randInt(rand, 12))
+          expect(log.append(batch)).toEqual(batch.map((_, i) => size + i))
+          size += batch.length
+          const roll = randInt(rand, 5)
+          if (roll === 0 && size > log.base) {
+            const at = log.base + 1 + randInt(rand, size - log.base)
+            // What the ops from `at` on count for is what they take once the log is cut there.
+            const counted = log.bytesFrom(at)
+            const lineStarts = linesIn(path).map((line) => (JSON.parse(line) as { seq: number }).seq)
+            if (at < size && !lineStarts.includes(at)) inside++
+            log.cutBelow(snapshotAt(at))
+            cuts++
+            expect(log.bytesFrom(at), `seed ${seed}, cut at ${at}`).toBe(counted)
+            expect(readArchive(dir, 'notes'), `seed ${seed}, cut at ${at}`).toEqual(entries.slice(0, at))
+          }
+          if (roll === 1) {
+            log.close()
+            log = reopen()
+          }
+          expect([log.size, log.readFrom(log.base)], `seed ${seed}`).toEqual([size, entries.slice(log.base, size)])
+          expect(logEntries(), `seed ${seed}`).toEqual(entries.slice(log.base, size))
+          expect(log.bytesFrom(log.base), `seed ${seed}`).toBe(bodyBytes())
+        }
+        log.close()
+        rmSync(dir, { recursive: true, force: true })
+        mkdirSync(dir)
+      }
+      // The run is not empty of what it is for: cuts happened, and many fell inside a line.
+      expect(cuts).toBeGreaterThan(100)
+      expect(inside).toBeGreaterThan(20)
+    })
+
+    it('refuses an archive whose last line holds other ops than the log does under the same numbers', () => {
+      const log = filled()
+      // The first five ops of another document by a writer of the same name: the same sequence numbers, other text.
+      const theirs = new Doc('ann').insert(0, 'abcXe')
+      writeFileSync(archivePath(), `${JSON.stringify({ format: 'dipper-archive', version: 1, doc: 'notes', algorithm: 'fuguemax' })}\n${JSON.stringify({ seq: 0, run: packOps(theirs)[0] })}\n`)
+      const found = readFileSync(archivePath())
+      for (const seq of [3, 5, 9]) expect(() => log.cutBelow(baseAt(seq)), `cut at ${seq}`).toThrow(/it is not the archive of this log/)
+      expect([log.base, log.size]).toEqual([0, 12])
+      expect(readFileSync(archivePath())).toEqual(found)
+      log.close()
     })
 
     it('refuses an archive that is ahead of the log and is not of this log, and changes nothing', () => {
@@ -761,7 +946,7 @@ describe('file store', () => {
         const whole = readFileSync(archivePath(), 'utf8').split('\n')
         const withArchive: Array<[string | null, RegExp]> = [
           [null, /archive .*notes\.archive\.jsonl ends at sequence number 0, but the log begins at 5: entries are missing/],
-          [`${whole.slice(0, 4).join('\n')}\n`, /ends at sequence number 3, but the log begins at 5/],
+          [`${whole[0]}\n${JSON.stringify(runLine(0, 3))}\n`, /ends at sequence number 3, but the log begins at 5/],
           [`${whole[0]}\n`, /ends at sequence number 0, but the log begins at 5/],
           [`${JSON.stringify({ format: 'dipper-archive', version: 1, doc: 'Notes', algorithm: 'fuguemax' })}\n${whole.slice(1).join('\n')}`, /this is the archive of "Notes", not of "notes"/],
           [`${JSON.stringify({ format: 'dipper-oplog', version: 1, doc: 'notes', algorithm: 'fuguemax' })}\n${whole.slice(1).join('\n')}`, /expected format dipper-archive version 1/],

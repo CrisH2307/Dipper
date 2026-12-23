@@ -4,6 +4,7 @@ import { expect } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, fugueMaxIntegrate, mulberry32, packOps, randInt } from '@dipper/core'
 import type { Integrate, Op, ServerMessage } from '@dipper/core'
 import type { Connection } from '../src/relay.ts'
+import { opsOfLine } from '../src/store/lines.ts'
 import type { LogEntry, OpLogStore } from '../src/store/types.ts'
 
 /** A connection that records what the relay sends. */
@@ -89,13 +90,33 @@ export const passOn = (log: OpLogStore, replace: Partial<OpLogStore> = {}): OpLo
   return Object.assign(passed, replace)
 }
 
-/** The entries of an archive file, checked line by line: a header, then one entry per line, each ending in a newline. */
+/**
+ * The entries that the lines of a log or an archive hold, checked line by
+ * line: each line names the sequence number that follows the line before it,
+ * the first one `from`, and holds a run, or one op in the form from before runs.
+ */
+export const entriesOf = (lines: readonly string[], from = 0): LogEntry[] => {
+  const entries: LogEntry[] = []
+  for (const text of lines) {
+    const line = JSON.parse(text) as Record<string, unknown>
+    const first = from + entries.length
+    expect(line.seq, 'a line goes on where the line before it ended').toBe(first)
+    opsOfLine(line).forEach((op, i) => entries.push({ seq: first + i, op }))
+  }
+  return entries
+}
+
+/** The lines of a log or archive file after its header, each without its newline. */
+export const linesIn = (file: string): string[] => {
+  const text = readFileSync(file, 'utf8')
+  expect(text.endsWith('\n'), `${file} ends in a newline`).toBe(true)
+  return text.slice(0, -1).split('\n').slice(1)
+}
+
+/** The entries of an archive file: a header, then lines that go on from sequence number 0. */
 export const readArchive = (dir: string, docName: string): LogEntry[] => {
   const file = join(dir, `${docName}.archive.jsonl`)
   if (!existsSync(file)) return []
-  const text = readFileSync(file, 'utf8')
-  expect(text.endsWith('\n'), 'the archive ends in a newline').toBe(true)
-  const [header, ...lines] = text.slice(0, -1).split('\n')
-  expect(JSON.parse(header!)).toMatchObject({ format: 'dipper-archive', doc: docName })
-  return lines.map((line) => JSON.parse(line) as LogEntry)
+  expect(JSON.parse(readFileSync(file, 'utf8').split('\n')[0]!)).toMatchObject({ format: 'dipper-archive', doc: docName })
+  return entriesOf(linesIn(file))
 }

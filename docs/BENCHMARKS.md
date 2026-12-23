@@ -793,6 +793,38 @@ A frame of 500 typed characters was 102,936 bytes of JSON and is now 588, so the
 
 Not measured: the heap, which part 3 changes (still 75 MB). The log on disk, which the next step changes. A phone or a slow link. Cris's Mac.
 
+### Measured: the log on disk
+
+Added with part 2 of B34, second step (2026-12-22). A line of the log holds a run now. "Before" is the code of the first step, with runs on the wire and one op per line on disk. Both were run one after the other on one machine within one hour (`Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, Node v22.24.0).
+
+**One edit per frame** (`npm run bench:relay -- --edits`): the automerge-paper trace as its writer made it, 259,778 edits of one op each, each frame synced to disk by itself. The replica name has 12 characters, as a page makes them.
+
+| | Log, never cut | Log, cut | Archive | Bytes per op, log and archive | Run |
+| --- | --- | --- | --- | --- | --- |
+| Before | 63,473 KB | 20,721 KB | 42,752 KB | 250.2 | 43.7 s and 43.4 s |
+| Now | 22,689 KB | 7,649 KB | 15,040 KB | 89.4 | 40.1 s and 41.0 s |
+
+2.8 times smaller. "What the B8 design is estimated to reach" above said 230.6 bytes per op today and 68.9 as sent. Both numbers were for the op or the run alone, and left out the `{"seq":n,` and `}` that every line has around it, about 20 bytes. With them the estimate holds: 250.2 and 89.4. Until the cut joins runs (part 4), an edit sent by itself stays one line, so this is what typing costs on disk for now.
+
+**500 ops per frame** (`npm run bench:relay`, "The cut", median of 3, sizes in KB, 1 KB = 1,024 bytes):
+
+| Workload | Log | Run ms before | Run ms now | Log KB before | Log KB now | Open ms before | Open ms now |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Paste, 20,000 ops | whole | 130 | 85 | 4,017 | 22 | 53 | 15 |
+| Paste, 20,000 ops | cut | 150 | 111 | 1,939 | 11 | 31 | 8 |
+| Paste, 80,000 ops | whole | 433 | 303 | 16,264 | 90 | 287 | 51 |
+| Paste, 80,000 ops | cut | 535 | 276 | 8,981 | 50 | 133 | 37 |
+| Paste, 320,000 ops | whole | 2,007 | 1,233 | 66,540 | 361 | 1,173 | 239 |
+| Paste, 320,000 ops | cut | 1,894 | 1,462 | 28,871 | 156 | 447 | 104 |
+| automerge-paper, 259,778 ops | whole | 1,547 | 1,260 | 55,022 | 1,398 | 1,049 | 248 |
+| automerge-paper, 259,778 ops | cut | 1,970 | 1,220 | 28,943 | 759 | 576 | 142 |
+
+A frame of 500 pasted characters is one run, so one line of about 600 bytes where it was 500 lines. The snapshot and the base are as before (271 KB and 181 KB for the largest paste), so they are now most of what a relay reads on open: 608 KB for the largest paste, cut, where it was 29,323 KB. Opening is faster because there is less JSON to read. The ops in memory are the same.
+
+The first table of that script, 320,000 pasted ops in frames of 500: 1,512 ms, was 2,342. With no snapshots: 739 ms, was 1,121.
+
+Not measured: Cris's Mac. The memory of the relay, which holds one object per op until part 3. How long it takes to write an old log again under the new header at its first append: it is one read and one synced write of the file. Many writers at once.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.

@@ -159,7 +159,7 @@ flowchart LR
 | Offline queue | Writes local ops to IndexedDB, drops them when the relay acks | Yes: unacked ops |
 | Sync client | Handshake, sending, acks, retry with backoff, presence heartbeat | Version vectors only |
 | Relay | Checks each op, appends it, fans it out to the room, takes snapshots | Per open document: one flag per op and the sessions |
-| Op log | Append only, one line per op, synced before ack | The truth |
+| Op log | Append only, one line per run of a batch, synced before ack | The truth |
 | Snapshot | The document as runs, to shorten a join | A cache today, rebuilt from the log |
 
 The relay never orders text. Convergence is a property of the core, proven by the fuzzer, and a relay bug cannot
@@ -191,7 +191,7 @@ sequenceDiagram
 
 | Store | Key | Value | Written | Read |
 | --- | --- | --- | --- | --- |
-| Op log | `<data>/<doc>.jsonl` | Header line, then `{seq, op}` per line | Every batch, synced before ack | On open, and for each welcome |
+| Op log | `<data>/<doc>.jsonl` | Header line, then `{seq, run}` per line: a run is a stretch of ops (B34). Logs from before have `{seq, op}` lines, read for good | Every batch, synced before ack | On open, and for each welcome |
 | Snapshot | `<data>/<doc>.snapshot.json` | `{format, version, doc, seq, snapshot}` | Growth rule, join with nothing, last leave | On open, for a join with nothing |
 | Base and archive | `<data>/<doc>.base.json`, `<data>/<doc>.archive.jsonl` | Base snapshot, and every log entry below it | At each cut (B5) | Base on open. The archive only by future version history |
 | Browser queue | IndexedDB, per document | Local ops not yet acked | Each local op, batched per microtask | On page load |
