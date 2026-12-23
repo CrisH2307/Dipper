@@ -1,3 +1,4 @@
+import type { Role } from '@dipper/core'
 import type { SyncStatus } from './sync.ts'
 
 /** The words shown for each connection state. */
@@ -25,9 +26,30 @@ export const refusalText = (detail: string | undefined): string => {
     return `${why} The document on the relay uses another ordering, and replicas that order differently would not converge. Open it with the same "algorithm" as the other tabs, or choose another "doc" name.`
   }
   if (detail?.startsWith('agent-in-use')) return `${why} Reload the page to get a new replica ID.`
+  // The relay runs with a key, and this page's link has none, an old one or a wrong one. The relay's three
+  // wordings are told apart by their words, so a reworded answer falls back to the relay's own text below.
+  if (detail?.startsWith('forbidden: ')) {
+    const said = detail.slice('forbidden: '.length)
+    if (said.includes('only with a link')) return 'This document opens only from a link that carries a key. Ask the person who shared it for a link.'
+    if (said.includes('ran out')) return 'This link ran out. Ask the person who shared it for a new one.'
+    if (said.includes('not valid')) return 'The key in this link is not valid for this document. Check that the whole link was copied, or ask for a new one.'
+    return `The relay refused: ${said}.`
+  }
   // A page left open across an update of Dipper. It must not retry forever: the answer would not change.
   if (detail?.startsWith('unsupported-version')) return `${why} This page and the relay are from different versions of Dipper. Reload the page to get the current one.`
   return why
+}
+
+/**
+ * What to tell a person about the role their link gives. Only a reader is
+ * told: someone who can do what the page offers needs no notice. `kept` is
+ * the number of edits made here earlier that a reader's link may not send.
+ */
+export const roleText = (role: Role | undefined, kept = 0): string | null => {
+  if (role !== 'read') return null
+  const what = 'Your link can read this document. It cannot change it.'
+  if (kept === 0) return what
+  return `${what} ${kept} ${kept === 1 ? 'edit' : 'edits'} made here earlier ${kept === 1 ? 'was' : 'were'} not sent and ${kept === 1 ? 'stays' : 'stay'} in this browser.`
 }
 
 /**

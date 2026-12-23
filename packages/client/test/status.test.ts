@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { STATUS_TEXT, deleteConfirmText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText } from '../src/status.ts'
+import { STATUS_TEXT, deleteConfirmText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText, roleText } from '../src/status.ts'
 
 describe('status text', () => {
   it('counts unacknowledged ops in plain words', () => {
@@ -22,6 +22,28 @@ describe('status text', () => {
   it('shows the reason the relay gave', () => {
     expect(refusalText('bad-message: malformed ops')).toBe('The relay refused this replica: bad-message: malformed ops.')
     expect(refusalText(undefined)).toContain('no reason given')
+  })
+
+  it('says in plain words that a document needs a link, that a link ran out, or that it is not valid', () => {
+    const needs = refusalText('forbidden: this document opens only with a link that carries a key')
+    expect(needs).toBe('This document opens only from a link that carries a key. Ask the person who shared it for a link.')
+    const ranOut = refusalText('forbidden: this link ran out. Ask for a new one')
+    expect(ranOut).toBe('This link ran out. Ask the person who shared it for a new one.')
+    const invalid = refusalText('forbidden: the key in this link is not valid for this document')
+    expect(invalid).toBe('The key in this link is not valid for this document. Check that the whole link was copied, or ask for a new one.')
+    // Any other forbidden answer is shown as the relay worded it.
+    expect(refusalText('forbidden: this link may read the document, not change it')).toBe('The relay refused: this link may read the document, not change it.')
+  })
+
+  it('says what a link may do, and nothing when the relay names no role', () => {
+    expect(roleText('read')).toBe('Your link can read this document. It cannot change it.')
+    expect(roleText('write')).toBeNull()
+    expect(roleText('owner')).toBeNull()
+    expect(roleText(undefined)).toBeNull()
+    // Edits made here earlier, perhaps with another link, stay in this browser and are not sent.
+    expect(roleText('read', 1)).toBe('Your link can read this document. It cannot change it. 1 edit made here earlier was not sent and stays in this browser.')
+    expect(roleText('read', 5)).toContain('5 edits made here earlier were not sent and stay in this browser.')
+    expect(roleText('write', 5)).toBeNull()
   })
 
   it('says what to do about an ordering mismatch, however it was detected', () => {
