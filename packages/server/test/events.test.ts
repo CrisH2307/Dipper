@@ -127,6 +127,24 @@ describe('what the relay tells whoever keeps its log', () => {
     expect(take()).toEqual([])
   })
 
+  it('tells of a leave for everyone who is still in a document when the relay closes', () => {
+    const { relay, hello, take } = setup()
+    const ann = hello('ann')
+    hello('bob')
+    hello('cat', 'plans')
+    relay.receive(new Conn(), frame({ t: 'ping' }))
+    take()
+    relay.close()
+    expect(take()).toEqual([
+      { kind: 'leave', doc: 'notes', room: 1 },
+      { kind: 'leave', doc: 'notes', room: 0 },
+      { kind: 'leave', doc: 'plans', room: 0 },
+    ])
+    // Their sockets finish closing after that: they left already.
+    relay.disconnect(ann)
+    expect(take()).toEqual([])
+  })
+
   it('tells of a delete, with how many it closed, and of no leave for those', () => {
     const { relay, hello, take } = setup()
     const ann = hello('ann')

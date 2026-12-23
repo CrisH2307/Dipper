@@ -284,6 +284,13 @@ export class Relay {
     for (const session of this.sessions.values()) {
       if (session.ended) continue
       session.ended = true
+      const room = session.room
+      // Told here, because the socket's own end comes after this and then finds nothing to leave. Nobody else is
+      // told and no snapshot is taken: every other session ends in this same loop.
+      if (room !== null && room.sessions.get(session.agent) === session) {
+        room.sessions.delete(session.agent)
+        this.tell({ kind: 'leave', doc: room.name, room: room.sessions.size })
+      }
       session.conn.close()
     }
     this.sessions.clear()
