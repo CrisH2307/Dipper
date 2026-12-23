@@ -173,6 +173,11 @@ export class Doc {
     }
   }
 
+  /** A new, empty document for the same agent, with the same ordering rule and store: what `startOverFrom` takes once it is loaded. */
+  blank(): Doc {
+    return new Doc(this.agent, this.options)
+  }
+
   private notLoading(what: string): void {
     if (this.loading) throw new Error(`a document cannot ${what} while a snapshot is being loaded into it`)
   }
@@ -292,7 +297,7 @@ export class Doc {
   startOver(snapshot: Snapshot, ops: Iterable<Op>): boolean {
     if (this.depth > 0) throw new Error('a document cannot start over while it is changing')
     this.notLoading('start over')
-    const fresh = new Doc(this.agent, this.options)
+    const fresh = this.blank()
     fresh.loadSnapshot(snapshot)
     fresh.applyAll(ops)
     return this.startOverFrom(fresh)

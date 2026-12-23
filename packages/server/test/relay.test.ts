@@ -125,6 +125,7 @@ describe('handshake', () => {
     const { relay, join } = setup()
     const bodies = [
       { t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } },
+      { t: 'welcome-part', index: 0, runs: [{}] },
       { t: 'ack', version: {} },
       { t: 'error', code: 'gap', message: 'x' },
     ]

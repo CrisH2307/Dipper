@@ -1,5 +1,5 @@
-import { MAX_OPS_PER_FRAME, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq, runsNotIn, unpackRun } from '@dipper/core'
-import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
+import { MAX_OPS_PER_FRAME, PROTOCOL_VERSION, ProtocolError, WELCOME_PART_BYTES, cleanTitle, decode, encode, nextSeq, runsNotIn, unpackRun, welcomeParts } from '@dipper/core'
+import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, SnapshotRun, Version } from '@dipper/core'
 import { judge, loggedFromSnapshot, record, sameVersion, sizeOf, versionOf } from './logged.ts'
 import type { Logged } from './logged.ts'
 import { SNAPSHOT_EVERY, buildSnapshot, snapshotBytes, snapshotDue, snapshotDueByBytes, snapshotRetryWait } from './snapshot.ts'
@@ -26,6 +26,12 @@ interface Session {
   ended: boolean
   /** Where this client last said its caret is. Kept only to tell clients that join later. */
   presence: PresenceState | null
+  /**
+   * Set while the parts of a large snapshot are on their way to this client:
+   * the parts still to send, and every other frame for it, held back in order
+   * until the last part is out. Null at any other time.
+   */
+  joining: { readonly parts: SnapshotRun[][]; next: number; readonly held: string[] } | null
 }
 
 export interface RelayOptions {
@@ -60,6 +66,19 @@ export interface RelayOptions {
   readonly cutLog?: boolean
   /** Told when a cut did not get all the way. Nothing is lost by it, and the next snapshot tries again. */
   readonly onCutError?: (docName: string, error: unknown) => void
+  /**
+   * A snapshot whose runs take more than about this many bytes goes to a
+   * joining client in parts of about this size. Default `WELCOME_PART_BYTES`.
+   * `Infinity` sends every snapshot whole. See docs/DESIGN.md, "A snapshot in parts".
+   */
+  readonly welcomePartBytes?: number
+  /**
+   * Run `step` soon, after other work that is waiting. The relay sends the
+   * parts of a large snapshot one per step, so that frames from other
+   * clients are handled in between. Default `setImmediate`. Tests hand in
+   * their own to take the steps one by one.
+   */
+  readonly defer?: (step: () => void) => void
 }
 
 /** What the relay holds for one open document. All of it can be rebuilt from the log. */
@@ -125,6 +144,8 @@ export class Relay {
   private readonly flagsFromSnapshot: boolean
   private readonly cutLog: boolean
   private readonly onCutError: (docName: string, error: unknown) => void
+  private readonly welcomePartBytes: number
+  private readonly defer: (step: () => void) => void
 
   constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
@@ -137,13 +158,16 @@ export class Relay {
     this.flagsFromSnapshot = options.flagsFromSnapshot ?? false
     this.cutLog = options.cutLog ?? true
     this.onCutError = options.onCutError ?? (() => {})
+    this.welcomePartBytes = options.welcomePartBytes ?? WELCOME_PART_BYTES
+    if (!(this.welcomePartBytes > 0)) throw new RangeError(`welcomePartBytes must be above 0, got ${this.welcomePartBytes}`)
+    this.defer = options.defer ?? ((step) => void setImmediate(step))
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
   receive(conn: Connection, raw: string): void {
     let session = this.sessions.get(conn)
     if (session === undefined) {
-      session = { conn, room: null, agent: '', ended: false, presence: null }
+      session = { conn, room: null, agent: '', ended: false, presence: null, joining: null }
       this.sessions.set(conn, session)
     }
     if (session.ended) return
@@ -160,7 +184,8 @@ export class Relay {
     if (message.t === 'ping') {
       // Answered at any time, also before the handshake, and to the sender alone. The relay only answers:
       // it keeps no time and decides nothing about the link. A pong names no algorithm, only the handshake does.
-      this.send(session, { t: 'pong' }, room?.log.algorithm ?? NO_ALGORITHM)
+      // Not held back during a join in parts either: a pong carries nothing that has an order.
+      this.sendNow(session, envelope({ t: 'pong' }, room?.log.algorithm ?? NO_ALGORITHM))
       return
     }
     if (message.t === 'hello') {
@@ -251,7 +276,19 @@ export class Relay {
     const ops: Op[] = []
     for (const run of saved !== null ? after : runsNotIn(after, hello.version)) unpackRun(run, ops)
     const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops, meta: { title: room.record?.title ?? null } }
-    this.send(session, saved === null ? welcome : behind ? { ...welcome, snapshot: saved.snapshot, startOver: true } : { ...welcome, snapshot: saved.snapshot }, algorithm)
+    const parts = saved === null ? null : welcomeParts(saved.snapshot.runs, this.welcomePartBytes)
+    if (saved === null) {
+      this.send(session, welcome, algorithm)
+    } else if (parts === null) {
+      this.send(session, behind ? { ...welcome, snapshot: saved.snapshot, startOver: true } : { ...welcome, snapshot: saved.snapshot }, algorithm)
+    } else {
+      // The welcome says how many parts follow and carries everything but the runs. From here until the last
+      // part is out, every other frame for this client waits, so the client gets: welcome, parts, then the rest.
+      const head = { ...saved.snapshot, runs: [] }
+      this.send(session, behind ? { ...welcome, snapshot: head, startOver: true, parts: parts.length } : { ...welcome, snapshot: head, parts: parts.length }, algorithm)
+      session.joining = { parts, next: 0, held: [] }
+      this.sendPart(session, algorithm)
+    }
     for (const other of [...room.sessions.values()]) {
       if (other !== session && other.presence !== null) this.send(session, { t: 'presence', agent: other.agent, state: other.presence }, algorithm)
     }
@@ -483,6 +520,8 @@ export class Relay {
 
   /** Report an error, then close: after any error the only way on is a new handshake. */
   private fail(session: Session, code: ErrorCode, message: string, algorithm: string): void {
+    // An error ends the session, so what was held back for a join in parts is of no use any more.
+    session.joining = null
     this.send(session, { t: 'error', code, message }, algorithm)
     this.end(session)
   }
@@ -498,7 +537,34 @@ export class Relay {
     this.sendFrame(session, envelope(body, algorithm))
   }
 
+  /**
+   * Send the next part of a large snapshot, and the one after it in a later
+   * step. After the last part, everything that was held back goes out in the
+   * order it came, and the client is like any other from then on.
+   */
+  private sendPart(session: Session, algorithm: string): void {
+    const joining = session.joining
+    if (session.ended || joining === null) return
+    const index = joining.next++
+    this.sendNow(session, envelope({ t: 'welcome-part', index, runs: joining.parts[index]! }, algorithm))
+    if (session.ended || session.joining !== joining) return
+    if (joining.next < joining.parts.length) {
+      this.defer(() => this.sendPart(session, algorithm))
+      return
+    }
+    session.joining = null
+    for (const frame of joining.held) this.sendNow(session, frame)
+  }
+
   private sendFrame(session: Session, frame: string): void {
+    if (session.joining !== null) {
+      session.joining.held.push(frame)
+      return
+    }
+    this.sendNow(session, frame)
+  }
+
+  private sendNow(session: Session, frame: string): void {
     if (session.ended) return
     try {
       session.conn.send(frame)

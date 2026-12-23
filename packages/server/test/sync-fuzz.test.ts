@@ -143,12 +143,20 @@ interface SimOptions extends RelayOptions {
    * docs/DESIGN.md, "Start over".
    */
   readonly losesLogs: boolean
+  /**
+   * Whether a snapshot of two runs or more goes to a client in parts, one run a part. Each next
+   * part is one more thing that may happen at any time, so edits, drops and restarts land between parts.
+   */
+  readonly inParts?: boolean
 }
 
-const simulate = async (seed: number, steps: number, { losesLogs, ...relayOptions }: SimOptions) => {
+const simulate = async (seed: number, steps: number, { losesLogs, inParts = false, ...given }: SimOptions) => {
   const rand = mulberry32(seed)
   let stores = new MemoryStores()
-  const counts = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, cuts: 0, startOvers: 0 }
+  /** The next parts the relay has yet to send. */
+  const deferred: Array<() => void> = []
+  const relayOptions: RelayOptions = inParts ? { ...given, welcomePartBytes: 1, defer: (step) => deferred.push(step) } : given
+  const counts = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, cuts: 0, startOvers: 0, loads: 0, loadsBegun: 0, partsSent: 0 }
   let relay = new Relay(watched(stores, counts), relayOptions)
   const links: Link[] = []
   const timers: Timer[] = []
@@ -166,6 +174,10 @@ const simulate = async (seed: number, steps: number, { losesLogs, ...relayOption
         return link.socket
       },
       onStartOver: () => counts.startOvers++,
+      onLoading: (done, of) => {
+        if (done === 0) counts.loadsBegun++
+        if (done === of) counts.loads++
+      },
       onStatus: (status, detail) => {
         said[agent] = detail === undefined ? status : `${status} (${detail})`
       },
@@ -191,6 +203,13 @@ const simulate = async (seed: number, steps: number, { losesLogs, ...relayOption
     for (const link of links) {
       if (link.toRelay.length > 0) out.push(() => link.deliverToRelay())
       if (link.toClient.length > 0) out.push(() => link.deliverToClient())
+    }
+    for (let i = 0; i < deferred.length; i++) {
+      out.push(() => {
+        const [step] = deferred.splice(i, 1)
+        counts.partsSent++
+        step!()
+      })
     }
     for (const timer of timers) {
       if (timer.cancelled) continue
@@ -268,7 +287,7 @@ const simulate = async (seed: number, steps: number, { losesLogs, ...relayOption
 describe('sync client and relay, simulated network', () => {
   /** Run `seeds` simulations and check each one. Returns how often each kind of event happened. */
   const converge = async (seeds: number, options: SimOptions) => {
-    const totals = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, cuts: 0, startOvers: 0 }
+    const totals = { edits: 0, deliveries: 0, drops: 0, toggles: 0, restarts: 0, wipes: 0, retries: 0, resumed: 0, cuts: 0, startOvers: 0, loads: 0, loadsBegun: 0, partsSent: 0 }
     for (let seed = 0; seed < seeds; seed++) {
       const { peers, log, counts } = await simulate(seed, 250, options)
       for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += counts[key]
@@ -293,7 +312,7 @@ describe('sync client and relay, simulated network', () => {
     }
     // The generator must keep exercising every kind of event.
     for (const [key, total] of Object.entries(totals)) {
-      if (key === 'resumed' || key === 'cuts' || key === 'startOvers') continue
+      if (key === 'resumed' || key === 'cuts' || key === 'startOvers' || key === 'loads' || key === 'loadsBegun' || key === 'partsSent') continue
       if (key === 'wipes') expect(total, key).toBeGreaterThan(options.losesLogs ? 100 : -1)
       else expect(total, key).toBeGreaterThan(500)
     }
@@ -337,5 +356,24 @@ describe('sync client and relay, simulated network', () => {
     const totals = await converge(300, { losesLogs: false })
     expect(totals.cuts).toBeGreaterThan(400)
     expect(totals.startOvers).toBeGreaterThan(200)
+    // No relay here sends a snapshot in parts: the default part is far larger than these documents.
+    expect([totals.loads, totals.loadsBegun, totals.partsSent]).toEqual([0, 0, 0])
+  })
+
+  it('converges when every snapshot of two runs or more arrives in parts, with anything else happening between two parts', async () => {
+    const totals = await converge(300, { losesLogs: false, snapshotEvery: 8, inParts: true })
+    // When written: 1,442 loads begun, 591 finished, 21,453 parts sent.
+    expect(totals.cuts).toBeGreaterThan(1000)
+    // Loads that reached their last part, and loads that a drop, a restart or an offline spell ended before it.
+    expect(totals.loads).toBeGreaterThan(400)
+    expect(totals.loadsBegun - totals.loads).toBeGreaterThan(100)
+    expect(totals.partsSent).toBeGreaterThan(10_000)
+  })
+
+  it('converges with parts under the default rule too', async () => {
+    const totals = await converge(300, { losesLogs: false, inParts: true })
+    // When written: 814 loads begun, 414 finished.
+    expect(totals.loads).toBeGreaterThan(300)
+    expect(totals.loadsBegun - totals.loads).toBeGreaterThan(50)
   })
 })

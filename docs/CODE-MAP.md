@@ -18,11 +18,11 @@ import each other. `imports.test.ts` in each package's `test` folder fails when 
 
 | Name | File | Between |
 | --- | --- | --- |
-| `Doc` | `packages/core/src/doc.ts` | Everything and the document: `insert`, `delete`, `apply`, `applyAll`, `onChange`, `onSettled`, `snapshot`, `loadSnapshot`, `beginLoad`, `startOver`, `startOverFrom`, `opsSince`, `runsSince`, `anchorAt`, `posOfAnchor` |
+| `Doc` | `packages/core/src/doc.ts` | Everything and the document: `insert`, `delete`, `apply`, `applyAll`, `onChange`, `onSettled`, `snapshot`, `loadSnapshot`, `beginLoad`, `blank`, `startOver`, `startOverFrom`, `opsSince`, `runsSince`, `anchorAt`, `posOfAnchor` |
 | `Integrate` | `packages/core/src/integrate/types.ts` | `Doc` and an ordering (`fuguemax.ts`, `rga.ts`) |
 | `ItemStore` | `packages/core/src/store/types.ts` | `Doc`, an ordering, and a store (`tree.ts`, `linear.ts`) |
 | `OpLogStore`, `OpLogStores` | `packages/server/src/store/types.ts` | The relay and where it saves (`file.ts`, `memory.ts` for tests) |
-| Wire messages | `packages/core/src/protocol.ts` | Client and relay: `hello`, `welcome`, `ops`, `ack`, `presence`, `meta`, `delete`, `ping`, `pong`, `error` |
+| Wire messages | `packages/core/src/protocol.ts` | Client and relay: `hello`, `welcome`, `welcome-part`, `ops`, `ack`, `presence`, `meta`, `delete`, `ping`, `pong`, `error` |
 | `Editor` | `packages/client/src/editor.ts` | The page and an editor (`editor-cm.ts`, `editor-textarea.ts`) |
 
 The core's public names are the exports of `packages/core/src/index.ts`.
@@ -42,6 +42,7 @@ The requirements are in [SYSTEM-DESIGN.md](SYSTEM-DESIGN.md), section 2. Paths a
 | FR7 | Connection state and unsent edits | `client/src/sync.ts` (`status`, `pending`), `client/src/status.ts` |
 | FR8 | Compare page and fault lab, not in the product | `client/src/pages/`, `core/src/sim/`, `core/src/scenarios.ts`, `client/src/product.ts` |
 | FR10 | A client that was away too long starts over | `core/src/doc.ts` (`startOver`), `core/src/protocol.ts` (`startOver` in `welcome`), `server/src/relay.ts` (`onHello`, `Room.base`), `client/src/sync.ts` |
+| NFR24 | A large document reaches a new client in parts | `core/src/protocol.ts` (`welcomeParts`, `parts` in `welcome`, `welcome-part`), `core/src/doc.ts` (`beginLoad`, `blank`, `startOverFrom`), `server/src/relay.ts` (`onHello`, `sendPart`, `Session.joining`), `client/src/sync.ts` (`joining`, `onLoading`), `client/src/status.ts` (`loadingText`) |
 | NFR7, FR12 | The log is cut at a snapshot, and old ops are kept in an archive | `server/src/store/types.ts` (`cutBelow`, `loadBase`), `server/src/store/file.ts`, `server/src/relay.ts` (`cut`, `fromBase`), `server/src/snapshot.ts` (`buildSnapshot`) |
 | FR11 | Undo and redo | `core/src/undo.ts`, `client/src/history.ts`, both editors |
 | FR21 | Titles | `core/src/protocol.ts` (`meta`, `cleanTitle`), `server/src/relay.ts` (`onMeta`), `client/src/title.ts` |
@@ -82,7 +83,7 @@ it. "None" means the note does not say it yet.
 | The cut writes the log again packed | `server/src/store/lines.ts` (`packedLines`), `store/file.ts` (`writePacked`, `newest`), `store/memory.ts` | Ops as runs | "Part 4 of 4": "What it guarantees" | "Cost" | "Tests" |
 | Carets as character IDs | `presence.ts` | M6, Presence | "Why carets are character IDs and not indexes" | None | None |
 | Undo and redo | `undo.ts` | Undo | "What it guarantees" | "Cost" | "Tests" |
-| A snapshot loaded in parts | `doc.ts` (`beginLoad`, `startOverFrom`), `snapshot.ts` (`RunCheck`, `SeqSet`), `store/tree.ts` (`text`, `inOnePiece`) | A snapshot in parts (B29) | "Part 1 of 3": "What it guarantees" | "Cost" | "Tests" |
+| A snapshot loaded in parts | `doc.ts` (`beginLoad`, `blank`, `startOverFrom`), `snapshot.ts` (`RunCheck`, `SeqSet`), `store/tree.ts` (`text`, `inOnePiece`), `protocol.ts` (`welcomeParts`) | A snapshot in parts (B29) | "Part 1 of 3" and "Part 2 of 3": "What it guarantees" | "Cost" | "Tests" |
 | Start over from a snapshot | `doc.ts` (`startOver`) | Start over | "What it guarantees" | "Cost" | "Tests" |
 | Cutting the log (in `server/src`, not the core) | `store/file.ts` (`cutBelow`), `relay.ts` (`cut`, `fromBase`) | The cut | "What it guarantees" | "Cost" | "Tests" |
 | Fuzzer and shrinker | `sim/` | M2 | "What a run checks" | "Measured cost" | "The fuzzer is tested against planted bugs" |

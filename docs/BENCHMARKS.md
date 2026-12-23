@@ -1011,6 +1011,27 @@ Typing the whole automerge-paper trace into a document (a one-off script, 10 mea
 
 Not measured: a browser tab. Cris's Mac. The memory of a document under many writers.
 
+### Measured: a snapshot in parts, step 2 (the relay and the page)
+
+Added with B29, step 2 (2026-12-23). Same machine and Node. A one-off script, not in the repo: a real `Relay` over the memory store holds the generated document of 200,000 characters (1,052,994 ops, 58,290 runs), its writer leaves so a snapshot is saved, and a real `SyncClient` joins with nothing. Frames go from one to the other in memory, one at a time, and every step on each side is timed. Three runs each, in turns. Step 3 turns this into a benchmark in the repo, with 1,000,000 characters.
+
+| A join with nothing | One frame (`welcomePartBytes: Infinity`) | In parts (the default, 256 KiB) |
+| --- | --- | --- |
+| Frames to the client | 1 | 45: the welcome and 44 parts |
+| Bytes to the client | 10,281,691 | 10,283,717 |
+| Largest frame | 10,281,691 bytes | 239,482 bytes |
+| Longest step in the client | 655 to 733 ms | 29 to 44 ms |
+| All steps in the client together | 655 to 733 ms | 627 to 714 ms |
+| Relay, the document open: the `hello` step | 66 to 71 ms | 5 to 6 ms |
+| Relay, the document open: each later step | none | about 1 ms, 43 of them |
+| Relay, the document closed: the `hello` step | 423 to 528 ms | 365 to 475 ms |
+
+- The work in the client is the same in sum. It comes in 45 steps, and the page can draw between them.
+- A step of the client here is: parse the frame, check its runs, put them into the new document. The last step also lets the document on screen take the new one over.
+- The `hello` to a closed document is long with or without parts: the relay reads the whole log to open it. That is not part of this brief.
+
+Not measured in this step: 1,000,000 characters (step 3). A browser tab: the times are from Node, with no editor on the page. A real network. Cris's Mac.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.

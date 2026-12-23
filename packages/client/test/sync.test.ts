@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, PROTOCOL_VERSION, decode, encode, rgaIntegrate } from '@dipper/core'
-import type { ClientMessage, DocMeta, Op, PresenceState, ServerMessage, Version, WelcomeMessage } from '@dipper/core'
+import { Doc, PROTOCOL_VERSION, decode, encode, rgaIntegrate, welcomeParts } from '@dipper/core'
+import type { ClientMessage, DocMeta, Op, PresenceState, ServerMessage, Snapshot, SnapshotRun, TextChange, Version, WelcomeMessage } from '@dipper/core'
 import { SyncClient } from '../src/sync.ts'
 import type { SocketHandlers, SocketLike, SyncStatus } from '../src/sync.ts'
 
@@ -70,6 +70,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
   const seen: [string, PresenceState | null][] = []
   const titles: (string | null)[] = []
   const startedOver = { times: 0 }
+  const loadings: [number, number][] = []
   const client = new SyncClient({
     url: 'ws://relay.test',
     docName: 'notes',
@@ -85,6 +86,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     onPresence: (who, state) => seen.push([who, state]),
     onTitle: (title) => titles.push(title),
     onStartOver: () => startedOver.times++,
+    onLoading: (done, of) => loadings.push([done, of]),
     // The watch for a silent link has timers of its own. It is tested apart, with a clock, in "a link that goes silent".
     watchLink: false,
     setTimer: (fn, ms) => {
@@ -117,7 +119,7 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
     s.take()
     return s
   }
-  return { doc, client, sockets, timers, statuses, pendings, ackeds, seen, titles, startedOver, socket, due, fire, goLive }
+  return { doc, client, sockets, timers, statuses, pendings, ackeds, seen, titles, startedOver, loadings, socket, due, fire, goLive }
 }
 
 /** Local edits are sent in a microtask. */
@@ -1275,3 +1277,175 @@ describe('document title', () => {
     expect(socket().take().filter((m) => m.t === 'meta')).toEqual([])
   })
 })
+
+describe('a large document that arrives in parts', () => {
+  /** What a relay holds: a document of five runs as a snapshot, cut into five parts, and two ops after it. */
+  const relayState = (): { snapshot: Snapshot; parts: SnapshotRun[][]; after: Op[]; source: Doc } => {
+    const source = new Doc('writer')
+    for (const word of ['one ', 'two ', 'three ', 'four ', 'five ']) source.insert(0, word)
+    const snapshot = source.snapshot()
+    const parts = welcomeParts(snapshot.runs, 1)!
+    expect(parts).toHaveLength(5)
+    const after = source.insert(source.length, '!?')
+    return { snapshot, parts, after, source }
+  }
+  const head = (snapshot: Snapshot): Snapshot => ({ ...snapshot, runs: [] })
+  /** Open the newest socket and send it the welcome that names five parts. */
+  const begin = (h: ReturnType<typeof harness>, relay: ReturnType<typeof relayState>, extra: { startOver?: true } = {}): FakeSocket => {
+    if (h.client.status === 'idle') h.client.start()
+    const s = h.socket()
+    s.open()
+    s.receive({ t: 'welcome', doc: 'notes', version: relay.source.version(), ops: relay.after, snapshot: head(relay.snapshot), parts: 5, ...extra })
+    return s
+  }
+  const part = (s: FakeSocket, relay: ReturnType<typeof relayState>, index: number): void => s.receive({ t: 'welcome-part', index, runs: relay.parts[index]! })
+
+  it('loads apart from the document on screen, says how far it is, and goes live after the last part', () => {
+    const h = harness('reader')
+    const relay = relayState()
+    const heard: TextChange[] = []
+    h.doc.onChange((change) => heard.push(change))
+    const s = begin(h, relay)
+    for (let i = 0; i < 4; i++) part(s, relay, i)
+    // Four of five parts in: nothing on screen yet, not live, nothing sent.
+    expect(h.doc.text()).toBe('')
+    expect(heard).toEqual([])
+    expect(h.client.status).toBe('syncing')
+    expect(h.loadings).toEqual([[0, 5], [1, 5], [2, 5], [3, 5], [4, 5]])
+    expect(h.startedOver.times).toBe(0)
+    expect(s.take().map((m) => m.t)).toEqual(['hello'])
+    part(s, relay, 4)
+    expect(h.doc.text()).toBe(relay.source.text())
+    expect(heard).toEqual([{ kind: 'load', text: relay.source.text(), local: false }])
+    expect(h.client.status).toBe('live')
+    expect(h.loadings.at(-1)).toEqual([5, 5])
+    expect(h.startedOver.times).toBe(1)
+    expect(h.doc.snapshot()).toEqual(relay.source.snapshot())
+    // The relay holds everything this client holds, so nothing is sent back.
+    expect(s.take()).toEqual([])
+    expect(h.ackeds.at(-1)).toEqual(relay.source.version())
+    // The load is over: an op that comes now goes straight into the document on screen.
+    s.receive({ t: 'ops', ops: relay.source.insert(0, 'now ') })
+    expect(h.doc.text()).toBe(relay.source.text())
+    expect(heard.length).toBeGreaterThan(1)
+  })
+
+  it('starts over from hello when the socket closes after part 2 of 5, and ends with the full document, no op twice', () => {
+    const h = harness('reader')
+    const relay = relayState()
+    const heard: TextChange[] = []
+    h.doc.onChange((change) => heard.push(change))
+    const first = begin(h, relay)
+    part(first, relay, 0)
+    part(first, relay, 1)
+    first.drop()
+    expect(h.doc.text()).toBe('')
+    expect(h.doc.version()).toEqual({})
+    expect(h.client.status).toBe('connecting')
+    h.fire()
+    const second = begin(h, relay)
+    // The new hello claims nothing: nothing of the first try was kept.
+    expect(second.take()).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'reader', version: {} }])
+    for (let i = 0; i < 5; i++) part(second, relay, i)
+    expect(h.client.status).toBe('live')
+    expect(h.doc.snapshot()).toEqual(relay.source.snapshot())
+    expect(heard).toEqual([{ kind: 'load', text: relay.source.text(), local: false }])
+    // A part of the first try that turns up late does nothing.
+    part(first, relay, 2)
+    expect(h.doc.snapshot()).toEqual(relay.source.snapshot())
+  })
+
+  it('keeps what is typed while the parts arrive, and sends it once live', async () => {
+    const h = harness('reader')
+    const relay = relayState()
+    const s = begin(h, relay)
+    part(s, relay, 0)
+    const typed = h.doc.insert(0, 'mine ')
+    expect(h.doc.text()).toBe('mine ')
+    for (let i = 1; i < 5; i++) part(s, relay, i)
+    expect(h.client.status).toBe('live')
+    expect(h.doc.text()).toContain('mine ')
+    expect(h.doc.length).toBe(relay.source.length + 5)
+    await tick()
+    const sent = s.take().filter((m) => m.t === 'ops')
+    expect(sent.flatMap((m) => (m.t === 'ops' ? m.ops : []))).toEqual(typed)
+    // A document that takes the relay's ops and the typed ops ends the same.
+    const check = new Doc('check')
+    check.loadSnapshot(relay.snapshot)
+    check.applyAll(relay.after)
+    check.applyAll(typed)
+    expect(h.doc.text()).toBe(check.text())
+  })
+
+  it('applies ops that come during the parts after the last part, once', async () => {
+    const h = harness('reader')
+    const relay = relayState()
+    const s = begin(h, relay)
+    part(s, relay, 0)
+    const later = relay.source.insert(0, '>> ')
+    s.receive({ t: 'ops', ops: later })
+    expect(h.doc.text()).toBe('')
+    for (let i = 1; i < 5; i++) part(s, relay, i)
+    expect(h.doc.text()).toBe(relay.source.text())
+    expect(h.doc.snapshot()).toEqual(relay.source.snapshot())
+    // The relay sent those ops, so it holds them: none is pending and none goes back.
+    expect(h.client.pending).toBe(0)
+    expect(h.pendings).toEqual([])
+    expect(h.ackeds.at(-1)).toEqual(relay.source.version())
+    await tick()
+    expect(s.take().map((m) => m.t)).toEqual(['hello'])
+  })
+
+  it('asks again when a part comes out of order, unasked, or malformed, and shows nothing of it', () => {
+    const relay = relayState()
+    const cases: Array<[string, (s: FakeSocket) => void]> = [
+      ['the second part first', (s) => part(s, relay, 1)],
+      ['a part twice', (s) => (part(s, relay, 0), part(s, relay, 0))],
+      ['a run that is no run', (s) => s.receive({ t: 'welcome-part', index: 0, runs: [{ agent: 'x' } as unknown as SnapshotRun] })],
+      ['a run of another snapshot', (s) => (part(s, relay, 0), s.receive({ t: 'welcome-part', index: 1, runs: relay.parts[0]! }))],
+      ['a second welcome', (s) => s.receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })],
+    ]
+    for (const [name, wrong] of cases) {
+      const h = harness('reader')
+      const s = begin(h, relay)
+      wrong(s)
+      expect(s.closed, name).toBe(true)
+      expect(h.client.status, name).toBe('connecting')
+      expect(h.doc.text(), name).toBe('')
+      // The retry works.
+      h.fire()
+      const again = begin(h, relay)
+      for (let i = 0; i < 5; i++) part(again, relay, i)
+      expect(h.doc.text(), name).toBe(relay.source.text())
+    }
+    // A part with no welcome before it.
+    const h = harness('reader')
+    h.client.start()
+    h.socket().open()
+    part(h.socket(), relay, 0)
+    expect(h.socket().closed).toBe(true)
+    // And a part after the last one.
+    const done = harness('reader')
+    const s = begin(done, relay)
+    for (let i = 0; i < 5; i++) part(s, relay, i)
+    part(s, relay, 5)
+    expect(done.client.status).toBe('connecting')
+  })
+
+  it('starts over in parts as it does from one frame', () => {
+    const relay = relayState()
+    // The client holds an op of its own that the relay never saw, and claims a version behind the relay's log.
+    const whole = new Doc('reader')
+    const mine = whole.insert(0, 'kept ')
+    expect(whole.startOver(relay.snapshot, relay.after)).toBe(true)
+
+    const h = harness('reader')
+    h.doc.applyAll(mine)
+    const s = begin(h, relay, { startOver: true })
+    for (let i = 0; i < 5; i++) part(s, relay, i)
+    expect(h.client.status).toBe('live')
+    expect(h.startedOver.times).toBe(1)
+    expect(h.doc.snapshot()).toEqual(whole.snapshot())
+  })
+})
+

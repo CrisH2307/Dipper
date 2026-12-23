@@ -25,6 +25,8 @@ export interface ServerOptions {
   readonly now?: () => number
   /** How long `close` waits for peers to answer the close frame before it cuts them off. Default 1000 ms. */
   readonly closeGraceMs?: number
+  /** A snapshot larger than about this many bytes goes to a joining client in parts. Default: the relay's. */
+  readonly welcomePartBytes?: number
 }
 
 export interface RunningServer {
@@ -46,6 +48,7 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
       onSnapshotError: (docName, error) => report(new Error(`no snapshot of ${docName} was saved`, { cause: error })),
       onCutError: (docName, error) => report(new Error(`the log of ${docName} was not cut all the way`, { cause: error })),
       now: options.now ?? (() => Date.now()),
+      ...(options.welcomePartBytes === undefined ? {} : { welcomePartBytes: options.welcomePartBytes }),
     })
     const wss = new WebSocketServer({ port: options.port, host, maxPayload: MAX_PAYLOAD })
 

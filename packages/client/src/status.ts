@@ -11,6 +11,9 @@ export const STATUS_TEXT: Readonly<Record<SyncStatus, string>> = {
   gone: 'Deleted',
 }
 
+/** The status while a large document arrives in parts. */
+export const loadingText = (done: number, of: number): string => `${STATUS_TEXT.syncing}, loading ${done} of ${of}`
+
 export const pendingText = (count: number): string =>
   count === 0 ? 'Every local op is acknowledged by the relay.' : `${count} local ${count === 1 ? 'op' : 'ops'} not acknowledged yet.`
 

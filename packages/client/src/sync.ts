@@ -1,5 +1,5 @@
 import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, idEquals, nextSeq } from '@dipper/core'
-import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, Version } from '@dipper/core'
+import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, SnapshotLoad, Version, WelcomeMessage } from '@dipper/core'
 
 /**
  * Where the connection stands.
@@ -61,10 +61,17 @@ export interface SyncOptions {
   readonly onTitle?: (title: string | null) => void
   /**
    * Called when the relay told this client to start over and the document
-   * has done so (`Doc.startOver`): its text may have changed all at once.
+   * has done so (`Doc.startOver`), and when a document that came in parts
+   * was taken over: its text may have changed all at once.
    * The document object is the same and nothing made here is lost.
    */
   readonly onStartOver?: () => void
+  /**
+   * Called while a large document arrives in parts: `done` of `of` parts are loaded. First with 0, last with
+   * `done` equal to `of`, just before the document on screen takes the loaded one over (and `onStartOver` is
+   * called, as the text changes all at once). The status stays `syncing` meanwhile.
+   */
+  readonly onLoading?: (done: number, of: number) => void
   /** How often this client repeats its presence while live, in milliseconds. Default `PRESENCE_HEARTBEAT_MS`. */
   readonly heartbeatMs?: number
   /**
@@ -154,6 +161,8 @@ export class SyncClient {
   /** What the relay is known to hold: from its welcome, its acks, and the ops it sent. */
   private acked: Version = {}
   private lastPending = 0
+  /** Set while the parts of a large document are arriving: see `welcome-part` in `onMessage`. */
+  private joining: { readonly welcome: WelcomeMessage; readonly fresh: Doc; readonly load: SnapshotLoad; next: number; readonly held: Op[] } | null = null
   /** Where this replica's caret is, as last set. Null: not shown to others. */
   private presence: PresenceState | null = null
   private presenceQueued = false
@@ -311,6 +320,8 @@ export class SyncClient {
     const socket = this.socket
     this.socket = null
     this.outbox = []
+    // A load in parts that was under way is thrown away with its document. The next handshake begins it anew.
+    this.joining = null
     socket?.close()
   }
 
@@ -346,6 +357,24 @@ export class SyncClient {
     }
     switch (message.t) {
       case 'welcome': {
+        if (this.joining !== null) {
+          // A second welcome before the parts of the first were all in. Start over with a fresh handshake.
+          this.onClose()
+          return
+        }
+        if (message.parts !== undefined && message.snapshot !== undefined) {
+          // A large document: the snapshot's runs follow in parts. They go into a document of their own, and
+          // the one on screen takes it over after the last part. Until then this client is not live.
+          const fresh = this.doc.blank()
+          try {
+            this.joining = { welcome: message, fresh, load: fresh.beginLoad(message.snapshot), next: 0, held: [] }
+          } catch {
+            this.onClose()
+            return
+          }
+          this.options.onLoading?.(0, message.parts)
+          break
+        }
         if (message.startOver === true && message.snapshot !== undefined) {
           if (!this.doc.startOver(message.snapshot, message.ops)) {
             // This document began as a snapshot and holds ops below it that the relay has lost. It cannot
@@ -367,30 +396,50 @@ export class SyncClient {
         } else {
           this.doc.applyAll(message.ops)
         }
-        let missing: Op[]
+        this.welcomed(message)
+        break
+      }
+      case 'welcome-part': {
+        const joining = this.joining
+        if (joining === null || message.index !== joining.next) {
+          // A part that nothing asked for, or out of order. Start over with a fresh handshake.
+          this.onClose()
+          return
+        }
+        const parts = joining.welcome.parts ?? 0
         try {
-          missing = this.doc.opsSince(message.version)
+          joining.load.add(message.runs)
+          joining.next++
+          if (joining.next === parts) {
+            joining.load.finish()
+            joining.fresh.applyAll(joining.welcome.ops)
+            joining.fresh.applyAll(joining.held)
+          }
         } catch {
-          // This document began as a snapshot, so it cannot resend the ops
-          // that came before it. A relay that asks for them has lost its log.
-          // A client that holds the whole history can fill the log in again,
-          // so this is a wait and not a refusal: ask again later.
+          // A part that is malformed. Nothing of it reached the document on screen.
+          this.onClose()
+          return
+        }
+        this.options.onLoading?.(joining.next, parts)
+        if (joining.next < parts) break
+        this.joining = null
+        // The document on screen takes over what was loaded, and keeps what was typed here in the meantime.
+        if (!this.doc.startOverFrom(joining.fresh)) {
           this.onClose(LOST_LOG)
           return
         }
-        this.acked = { ...message.version }
-        this.options.onAcked?.(message.version)
-        this.sendOps(missing)
-        this.retryMs = this.options.retry?.baseMs ?? 250
-        this.options.onTitle?.(message.meta.title)
-        this.setStatus('live')
-        this.reportPending()
-        if (this.presence !== null) this.sendPresence()
+        this.options.onStartOver?.()
+        this.welcomed(joining.welcome, joining.held)
         break
       }
       case 'ops':
         // The relay sends only what it has logged. Noted first, so these ops never count as pending.
         for (const op of message.ops) this.noteHeld(op.id.agent, op.id.seq + 1)
+        if (this.joining !== null) {
+          // Ops that come while a large document is still loading are applied after its last part.
+          for (const op of message.ops) this.joining.held.push(op)
+          break
+        }
         this.doc.applyAll(message.ops)
         break
       case 'ack':
@@ -423,12 +472,40 @@ export class SyncClient {
     }
   }
 
+  /** The end of a handshake: the document holds what the welcome brought. Send what the relay lacks and go live. */
+  private welcomed(message: WelcomeMessage, held: readonly Op[] = []): void {
+    // The relay holds what its welcome names, and every op it sent while the parts came.
+    let version = message.version
+    for (const { id } of held) if (id.seq + 1 > nextSeq(version, id.agent)) version = { ...version, [id.agent]: id.seq + 1 }
+    let missing: Op[]
+    try {
+      missing = this.doc.opsSince(version)
+    } catch {
+      // This document began as a snapshot, so it cannot resend the ops
+      // that came before it. A relay that asks for them has lost its log.
+      // A client that holds the whole history can fill the log in again,
+      // so this is a wait and not a refusal: ask again later.
+      this.onClose(LOST_LOG)
+      return
+    }
+    this.acked = { ...version }
+    this.options.onAcked?.(version)
+    this.sendOps(missing)
+    this.retryMs = this.options.retry?.baseMs ?? 250
+    this.options.onTitle?.(message.meta.title)
+    this.setStatus('live')
+    this.reportPending()
+    if (this.presence !== null) this.sendPresence()
+  }
+
   private onClose(detail?: string): void {
     this.stopHeartbeat()
     this.stopWatch()
     const socket = this.socket
     this.socket = null
     this.outbox = []
+    // A load in parts that was under way is thrown away with its document. The next handshake begins it anew.
+    this.joining = null
     socket?.close()
     if (!this.online || this.stopListening === null || this.state === 'refused' || this.state === 'gone') return
     this.setStatus('connecting', detail)

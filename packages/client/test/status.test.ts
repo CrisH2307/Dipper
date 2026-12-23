@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { STATUS_TEXT, deleteConfirmText, goneText, pendingText, peopleText, refusalText, restoredText } from '../src/status.ts'
+import { STATUS_TEXT, deleteConfirmText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText } from '../src/status.ts'
 
 describe('status text', () => {
   it('counts unacknowledged ops in plain words', () => {
@@ -55,5 +55,11 @@ describe('status text', () => {
 
   it('says what to do when the replica ID is taken', () => {
     expect(refusalText('agent-in-use: abc is connected')).toContain('Reload')
+  })
+
+  it('says how far a large document has loaded', () => {
+    expect(loadingText(0, 12)).toBe('Syncing, loading 0 of 12')
+    expect(loadingText(3, 12)).toBe('Syncing, loading 3 of 12')
+    expect(loadingText(12, 12)).toBe('Syncing, loading 12 of 12')
   })
 })
