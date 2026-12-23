@@ -1167,6 +1167,55 @@ Not changed by this step: how long a join takes on a page. Nothing calls the new
 
 Tests: `packages/core/test/load-in-parts.test.ts` (12 seeds of fuzz made documents in every number of parts, one `load` change, the guards, waiting ops, the head as it was at the start, seven kinds of wrong part, `startOverFrom` against `startOver` on 10 seeds, the set of seqs against a plain set), `store-text.test.ts` (both stores, with emoji and tombstones). The fuzzer reads `text()` through the checked store, which compares the tree store with the plain one. 42 faults planted: 39 caught at once, 2 after tests were added, 1 changes nothing that can be seen.
 
+### Part 2 of 3: the wire, the relay and the page (`protocol.ts`, `server/src/relay.ts`, `client/src/sync.ts`)
+
+Protocol version 8. A version 7 peer is refused with `version-mismatch`, as at every change: restart the relay and reload the open tabs. No file in the data directory changes.
+
+**The messages.**
+
+- A `welcome` may carry `parts: n`. Its `snapshot` then has everything but the runs (`runs` is an empty list): format, algorithm, version, heads, `maxLamport`. Its `ops` are the ops after the snapshot, as before.
+- Then `n` messages `{t: 'welcome-part', index, runs}`, with `index` from 0, in order. Each carries whole runs.
+- `decode` checks only that `parts` is a whole number of 1 or more with a snapshot that has no runs, that `index` is a whole number of 0 or more, and that `runs` is a list that is not empty. The runs themselves are checked by the load (`RunCheck`, part 1), against the head. Why: a part cannot be checked alone. Whether a run is ahead of the version or there twice depends on the head and on the parts before it.
+
+**Why the head rides in the welcome, and the ops too.** The brief had the welcome "without the snapshot". The page needs the head before the first part: `Doc.beginLoad(head)`. And the ops after a snapshot are few: fewer than 1,000 with the defaults, because the relay takes a new snapshot at the `hello` when more are loose (unless saving it fails). So they get no parts of their own. They are applied after the last part.
+
+**How the relay cuts the parts** (`welcomeParts` in `protocol.ts`). It walks the runs in order and closes a part when its weight reaches `WELCOME_PART_BYTES`, 256 KiB. The weight of a run is a rough count of its JSON: 100, plus its text, plus 3 for each number in `deleted`, plus about 30 for each origin. Why rough: the exact size needs `JSON.stringify` of every run twice. The parts of the 200,000 character document come out at 239 KB at most, under the 256 KiB asked for. A run is never cut, so a part can be larger than the limit by one run. A snapshot that fits in one part is sent whole in the `welcome`, as before: small documents see no change. `welcomePartBytes` on the relay and the server sets the limit, and `Infinity` switches parts off.
+
+**How the relay sends them** (`onHello`, `sendPart`). The welcome and the first part go out in the step that handles the `hello`. Each next part goes out in a later step of its own (`setImmediate`, or the `defer` option in tests), so other clients are served between two parts. Until the last part is out, every other frame for that session waits in a list (`Session.joining.held`) and goes out after the last part, in the order it came. That covers ops and acks of the room, presence and titles. Two frames do not wait: a `pong`, which carries nothing that has an order, and an `error`, after which what was held is dropped.
+
+Why hold the frames at the relay, when the page holds ops too: the page has to hold ops in any case (below), but the relay holding them means a client gets `welcome`, the parts, then the rest, on every path. One order is easier to test than two.
+
+**How the page collects them** (`SyncClient`, `joining`).
+
+- A `welcome` with `parts` makes a new, empty document of the same kind (`Doc.blank()`) and begins a load into it. The document on screen is not touched. The status stays `syncing`, and `onLoading(done, of)` is called from 0 to `n`. The status line shows "Syncing, loading 3 of 12" (`loadingText`).
+- Each `welcome-part` must be the next one. Its runs go into the load.
+- After the last part: finish the load, apply the ops of the welcome, apply the ops that came meanwhile, and let the document on screen take it over (`Doc.startOverFrom`, part 1). What was typed during the parts is kept, and is sent to the relay once live. Then the usual end of a handshake.
+- An `ops` frame that comes during the parts is kept and applied after them. The relay holds such frames back, so this is the second guard, not the first. The relay is noted to hold those ops, so they are not sent back to it. A test found that fault: without the note the page counted them as its own unsent edits.
+- A part out of order, a part that the load refuses, a second welcome, or a part with no welcome: close the socket and ask again from `hello`. A socket that closes between parts does the same. Nothing of a load that did not finish reaches the document on screen, so the next `hello` says exactly what that document holds.
+
+Each part is one WebSocket message, and the browser runs each message as a task of its own. So the page can draw and take key presses between two parts. That is the "turn" the brief asks for. There is no timer in the page for it.
+
+**A join in parts always ends in `startOverFrom`,** also when the relay did not say `startOver`. A whole snapshot without `startOver` is loaded only into an empty document, and a client that typed since its `hello` asks again. In parts that would throw away a long load for one key press, so the page keeps what was typed and goes on. `onStartOver` is called either way, because the editor gets its whole text anew.
+
+What it guarantees (tests below):
+
+- The page ends with the same document as from one frame, with every op once.
+- A half loaded document is never on screen, never live and takes no op from the relay.
+- An op that another client sends during the parts reaches the joining client after the last part, once.
+- A join that is cut short at any point starts again and ends well.
+
+What it does not do:
+
+- It does not cut a run. A document that is one paste of 1,000,000 characters is one run, so it still comes as one message and loads in one step.
+- It does not cut the ops after the snapshot into parts. With the defaults that is fewer than 1,000 ops, applied in one step.
+- The relay makes the JSON of each part anew for every join. It keeps no copy of the text of the parts.
+- The relay does not wait for the client to read. Parts go out one per step, however fast the socket takes them. A slow client makes the relay's send buffer grow by the size of the snapshot, as one frame did before. A limit on unread data is B14.
+- It does not make opening a document at the relay faster. The first client to join a closed document waits while the relay reads the log (365 to 475 ms for the 200,000 character document here). Only the `hello` of that client pays it.
+
+Cost, measured on the 200,000 character document with a real relay and a real sync client in one process (`docs/BENCHMARKS.md`, "Measured: a snapshot in parts, step 2"): 44 parts of at most 239 KB. The longest step in the page is 29 to 44 ms, where one frame took 655 to 733 ms. The bytes sent are the same but for 2 KB of frame headers. On the relay, a join to an open document is one step of 5 to 6 ms and 43 steps of about 1 ms, where it was one step of 66 to 71 ms.
+
+Tests: `packages/core/test/welcome-parts.test.ts` and `protocol.test.ts` (the cut, the two messages), `packages/server/test/welcome-parts.test.ts` (the relay: the count, the order, held frames, `pong`, a client that leaves, an error, start over, a small snapshot), `packages/client/test/sync.test.ts`, "a large document that arrives in parts" (the page: nothing on screen before the end, a socket closed after part 2 of 5, typing during the parts, ops during the parts, five kinds of wrong frame, start over), `packages/server/test/integration.test.ts` (a real socket), and two runs of 300 seeds in `sync-fuzz.test.ts` where every snapshot of two runs or more comes one run a part, with edits, drops, offline spells and restarts between two parts: 1,442 loads begun and 591 finished in the first.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
