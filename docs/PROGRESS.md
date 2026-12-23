@@ -754,3 +754,31 @@ Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 43 fa
 Not checked: Cris's own `./data` folder. A real crash while an old log is written again: the tests stage what a crash leaves. The memory of the relay, which part 3 changes. Windows.
 
 Changed from the plan: the relay still checks one edit at a time. The check per run moves to part 3. And a cut inside a line is handled by the store, where the plan said it would never happen.
+
+## Smaller edits, part 3, first step: a document keeps its history as runs, B34 (2026-12-23)
+
+What changes for a person using Dipper: nothing to see. A tab with a long document uses far less memory.
+
+What it is for: the two steps before made edits small on the wire and on disk. This one makes them small in memory. A document kept one object for every character ever typed or deleted. Now a stretch typed in one go is one entry.
+
+What was built:
+
+- `RunList` in the core: runs that grow one op at a time. The history of a document is one.
+- `runsSince`, which gives what the other side lacks as runs, and `opCount`.
+- `opsSince` and `allOps` still give ops. They make them from the runs each time they are called.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: the history as runs"):
+
+- The long test document after all its edits: 5.92 MB of heap, was 75.02. Yjs takes 3.69 to 4.00, so Dipper is at 1.5 to 1.6 times Yjs. The target was at most 3. The plan estimated about 10 MB.
+- Taking in the edits of others is 3 to 7 percent slower on the fastest runs with one writer, 5 to 14 percent with two. On the medians this is inside the machine's own spread.
+
+Two faults were found by measuring and fixed:
+
+- The first build kept the text of a run as a chain of small pieces. It took 10.1 MB. The text is now joined once.
+- One line from part 1 made the engine store numbers in a slow, larger form, each time a Backspace run was unpacked. No value was wrong, so no test saw it. It made the text structure measure 1 MB larger and the merge slower. A page reaches that line since PR 43. Fixed here, with a test that asks the engine.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 30 faults planted in the new code: 26 caught at once, 2 after tests were added, 2 change nothing that can be seen.
+
+Not checked: a browser tab (the numbers are from Node). Cris's Mac. Many writers typing at the same moment, where runs stay short.
+
+Changed from the plan: part 3 is two PRs, this one and the relay's store. Four small points of the plan were not built because nothing needs them since the wire step hands ops, not runs, to the code behind it: the waiting buffer as runs, `startOver` and `applyAll` taking runs, the sync client sending from `runsSince`, and the relay's check per run. The reasons are in `docs/DESIGN.md`, "Built so far".
