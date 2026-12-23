@@ -1,5 +1,5 @@
-import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, idEquals, nextSeq } from '@dipper/core'
-import type { ClientMessage, Doc, Id, Op, PresenceState, ServerMessage, SnapshotLoad, Version, WelcomeMessage } from '@dipper/core'
+import { PRESENCE_HEARTBEAT_MS, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, idEquals, mayDelete, mayEdit, nextSeq } from '@dipper/core'
+import type { ClientMessage, Doc, Id, Op, PresenceState, Role, ServerMessage, SnapshotLoad, Version, WelcomeMessage } from '@dipper/core'
 
 /**
  * Where the connection stands.
@@ -44,6 +44,14 @@ export interface SyncOptions {
   /** Document name on the relay. */
   readonly docName: string
   readonly doc: Doc
+  /** The key of the link this page was opened from. Sent in every hello. Leave out when the link carries none. */
+  readonly token?: string
+  /**
+   * Called after every handshake with what the relay lets this connection
+   * do, or `undefined` when the relay names no role (it runs without a key).
+   * Called before the status turns `live`.
+   */
+  readonly onRole?: (role: Role | undefined) => void
   /** Default: the platform `WebSocket` (browsers and Node 22). */
   readonly createSocket?: SocketFactory
   readonly onStatus?: (status: SyncStatus, detail?: string) => void
@@ -161,6 +169,8 @@ export class SyncClient {
   /** What the relay is known to hold: from its welcome, its acks, and the ops it sent. */
   private acked: Version = {}
   private lastPending = 0
+  /** What the relay's last welcome said this connection may do. Kept across a drop, until the next welcome says it again. */
+  private granted: Role | undefined = undefined
   /** Set while the parts of a large document are arriving: see `welcome-part` in `onMessage`. */
   private joining: { readonly welcome: WelcomeMessage; readonly fresh: Doc; readonly load: SnapshotLoad; next: number; readonly held: Op[] } | null = null
   /** Where this replica's caret is, as last set. Null: not shown to others. */
@@ -183,6 +193,11 @@ export class SyncClient {
     return this.state
   }
 
+  /** What the relay lets this connection do, from its last welcome. `undefined`: the relay named no role. */
+  get role(): Role | undefined {
+    return this.granted
+  }
+
   /**
    * Ops in this document that the relay is not known to hold. These are the
    * edits made here and not acknowledged yet, and edits of an earlier page
@@ -200,7 +215,8 @@ export class SyncClient {
     this.stopListening = this.doc.onChange((change) => {
       if (!change.local) return
       this.reportPending()
-      if (this.state !== 'live') return
+      // A reader sends no ops: the relay would end the connection. The op stays in the document and counts as pending.
+      if (this.state !== 'live' || !mayEdit(this.granted)) return
       this.outbox.push(change.op)
       if (this.flushQueued) return
       this.flushQueued = true
@@ -244,7 +260,7 @@ export class SyncClient {
    */
   rename(title: string): boolean {
     const clean = cleanTitle(title)
-    if (clean === null || this.state !== 'live') return false
+    if (clean === null || this.state !== 'live' || !mayEdit(this.granted)) return false
     this.send({ t: 'meta', title: clean })
     return true
   }
@@ -269,7 +285,7 @@ export class SyncClient {
    * down is not made at all.
    */
   deleteDocument(): boolean {
-    if (this.state !== 'live') return false
+    if (this.state !== 'live' || !mayDelete(this.granted)) return false
     this.send({ t: 'delete' })
     return true
   }
@@ -329,7 +345,8 @@ export class SyncClient {
     // From here on the relay answers pings, also during the handshake, so a link that dies before the welcome is noticed too.
     this.startWatch()
     this.setStatus('syncing')
-    this.send({ t: 'hello', doc: this.options.docName, agent: this.doc.agent, version: this.doc.version() })
+    const { token } = this.options
+    this.send({ t: 'hello', doc: this.options.docName, agent: this.doc.agent, version: this.doc.version(), ...(token === undefined ? {} : { token }) })
   }
 
   private onMessage(data: string): void {
@@ -477,9 +494,12 @@ export class SyncClient {
     // The relay holds what its welcome names, and every op it sent while the parts came.
     let version = message.version
     for (const { id } of held) if (id.seq + 1 > nextSeq(version, id.agent)) version = { ...version, [id.agent]: id.seq + 1 }
+    this.granted = message.role
+    this.options.onRole?.(message.role)
     let missing: Op[]
     try {
-      missing = this.doc.opsSince(version)
+      // A reader may send nothing, so what the relay lacks from here stays here. It is counted as pending.
+      missing = mayEdit(message.role) ? this.doc.opsSince(version) : []
     } catch {
       // This document began as a snapshot, so it cannot resend the ops
       // that came before it. A relay that asks for them has lost its log.
