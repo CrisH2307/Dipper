@@ -3,6 +3,8 @@ import { fugueMaxIntegrate } from './integrate/fuguemax.ts'
 import type { Integrate } from './integrate/types.ts'
 import { TreeStore } from './store/tree.ts'
 import type { ItemStore } from './store/types.ts'
+import { RunList, opsOfRun, runLength, splitRun } from './run.ts'
+import type { OpRun } from './run.ts'
 import { SNAPSHOT_FORMAT, assertSnapshotShape, decodeRuns, encodeRuns } from './snapshot.ts'
 import type { Snapshot } from './snapshot.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
@@ -56,7 +58,12 @@ export class Doc {
   // agent has at most one head. Keying this map by an ID string built per op
   // cost about a fifth of remote apply time (docs/BENCHMARKS.md).
   private frontier = new Map<string, Id>()
-  private log: Op[] = []
+  /**
+   * Every op applied here, in the order applied, kept as runs: a stretch one
+   * agent typed is one entry, not one object per character
+   * (docs/DESIGN.md, "Ops as runs").
+   */
+  private log = new RunList()
   private readonly listeners = new Set<ChangeListener>()
   private readonly settledListeners = new Set<SettledListener>()
   /** How many calls that can change the text are running, one inside the other. */
@@ -109,11 +116,28 @@ export class Doc {
     return [...this.frontier.values()]
   }
 
-  /** Ops applied here that a replica at `version` has not seen, in causal order. */
+  /** Ops applied here that a replica at `version` has not seen, in causal order. Made anew from the history on every call. */
   opsSince(version: Version): Op[] {
+    const ops: Op[] = []
+    for (const run of this.runsSince(version)) for (const op of opsOfRun(run)) ops.push(op)
+    return ops
+  }
+
+  /**
+   * What `opsSince` gives, as runs: what a replica at `version` has not seen,
+   * in causal order. A run that replica holds the first part of is cut, and
+   * only the rest is given.
+   */
+  runsSince(version: Version): OpRun[] {
     const lost = this.notKeptFor(version)
     if (lost !== null) throw new Error(`ops of ${lost.agent} below ${lost.seq} are not kept: this document was loaded from a snapshot`)
-    return this.log.filter((op) => op.id.seq >= nextSeq(version, op.id.agent))
+    const runs: OpRun[] = []
+    for (const run of this.log) {
+      const held = nextSeq(version, run.a) - run.s
+      if (held <= 0) runs.push(run)
+      else if (held < runLength(run)) runs.push(splitRun(run, held)[1])
+    }
+    return runs
   }
 
   /**
@@ -230,9 +254,20 @@ export class Doc {
     return true
   }
 
-  /** Every applied op, in the order applied here (a causal order). */
+  /**
+   * Every applied op, in the order applied here (a causal order). The ops are
+   * made anew from the history on every call, so this costs time and memory
+   * in step with the history. For the number of ops alone, use `opCount`.
+   */
   allOps(): readonly Op[] {
-    return this.log
+    const ops: Op[] = []
+    for (const run of this.log) for (const op of opsOfRun(run)) ops.push(op)
+    return ops
+  }
+
+  /** How many ops were applied here since the document was made or loaded from a snapshot. */
+  get opCount(): number {
+    return this.log.ops
   }
 
   get pendingCount(): number {
