@@ -834,6 +834,8 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
   (the measurement). The design is `docs/DESIGN.md`, "A snapshot in parts (B29)".
   As built, the `welcome` keeps the head of the snapshot (everything but the runs) and the ops after it, and each
   part is one WebSocket message, which is the turn the page gives the browser. Why: DESIGN, "Part 2 of 3".
+  Built after it, outside the brief: the store takes a loaded snapshot a run at a time (`feat/load-by-runs`,
+  DESIGN, "A load by runs"), which is what brings a join to 1,000,000 characters under 2 s.
 - **Goal:** NFR24. A very large document must not arrive as one frame that the page parses in one go
   (`docs/SYSTEM-DESIGN.md`, 6.13 and 6.7).
 - **Design:** the relay sends a `welcome` whose snapshot is larger than a limit (start with 256 KiB, set with
