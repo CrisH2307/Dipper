@@ -76,6 +76,7 @@ it. "None" means the note does not say it yet.
 | Linear store | `store/linear.ts` | M4 | None | "Why replace the linear store" | None |
 | Tree store | `store/tree.ts` | M4 | "The linear store stays, as the oracle" | "Complexity" | "What checks the tree" |
 | Snapshot as runs | `snapshot.ts` | M6, Snapshots | None | "What it costs, measured" | None |
+| Ops as runs: pack, unpack, split, the one run rule | `run.ts` | Ops as runs | "What part 1 guarantees" | "Cost" | "Tests of part 1" |
 | Carets as character IDs | `presence.ts` | M6, Presence | "Why carets are character IDs and not indexes" | None | None |
 | Undo and redo | `undo.ts` | Undo | "What it guarantees" | "Cost" | "Tests" |
 | Start over from a snapshot | `doc.ts` (`startOver`) | Start over | "What it guarantees" | "Cost" | "Tests" |
