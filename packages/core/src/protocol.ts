@@ -1,15 +1,22 @@
-import { assertOpShape } from './doc.ts'
 import { isValidAgent } from './id.ts'
 import { isPresenceState } from './presence.ts'
 import type { PresenceState } from './presence.ts'
+import { assertRunShape, opsOfRun, packOps, runLength } from './run.ts'
+import type { OpRun } from './run.ts'
 import { assertSnapshotShape } from './snapshot.ts'
 import type { Snapshot } from './snapshot.ts'
 import type { Op, Version } from './types.ts'
 
 /**
  * Wire protocol between a client and the relay. Messages are JSON text
- * frames. Every message carries the protocol version and the ordering
- * algorithm, because replicas that order differently would diverge silently.
+ * frames. Every message carries the protocol version. `hello` and `welcome`
+ * also carry the ordering algorithm, because replicas that order differently
+ * would diverge silently. A connection is tied to one document and one
+ * ordering by that handshake, so no later frame repeats it.
+ *
+ * Ops travel as runs (`run.ts`): `encode` packs the ops of a message, and
+ * `decode` checks the runs and hands back the ops they stand for. The code
+ * on both sides of the wire keeps working with one op per character.
  *
  * Handshake, the same for first load and reconnect:
  *   1. client -> hello    its version vector
@@ -27,8 +34,16 @@ import type { Op, Version } from './types.ts'
  * 4 since a document can be deleted: `delete` exists, and so does the error code `gone`.
  * 5 since a client can ask for a sign of life: `ping` and `pong` exist.
  * 6 since a client that was away too long is told to start over: a welcome may carry `startOver`.
+ * 7 since ops are sent as runs, and only `hello` and `welcome` name the algorithm.
  */
-export const PROTOCOL_VERSION = 6
+export const PROTOCOL_VERSION = 7
+
+/**
+ * Most ops the relay reads from one frame of a client. A run is short however
+ * many ops it stands for, so a frame of a few bytes could otherwise ask for a
+ * million objects. The sync client sends 500 ops per frame.
+ */
+export const MAX_OPS_PER_FRAME = 16_384
 
 /** Longest title, in characters (code points), counted after trimming. */
 export const MAX_TITLE_LENGTH = 200
@@ -64,8 +79,14 @@ export type ErrorCode =
   | 'gap' // ops whose earlier ops or parents the relay never received
   | 'gone' // the document was deleted: nobody can open it, and asking again cannot help
 
-interface Envelope {
+/** Every frame. `algorithm` is on the wire only in `hello` and `welcome`: `encode` leaves it out of every other frame, and `decode` never returns it there. */
+interface Frame {
   readonly v: number
+  readonly algorithm?: string
+}
+
+/** The two frames of the handshake name the ordering. */
+interface Envelope extends Frame {
   readonly algorithm: string
 }
 
@@ -102,18 +123,18 @@ export interface WelcomeMessage extends Envelope {
   readonly startOver?: true
 }
 
-export interface OpsMessage extends Envelope {
+export interface OpsMessage extends Frame {
   readonly t: 'ops'
   readonly ops: readonly Op[]
 }
 
-export interface AckMessage extends Envelope {
+export interface AckMessage extends Frame {
   readonly t: 'ack'
   /** For each agent in the acknowledged batch: every seq below this is in the log. */
   readonly version: Version
 }
 
-export interface ErrorMessage extends Envelope {
+export interface ErrorMessage extends Frame {
   readonly t: 'error'
   readonly code: ErrorCode
   readonly message: string
@@ -123,7 +144,7 @@ export interface ErrorMessage extends Envelope {
  * Where an agent's caret is, or null when it left. A client sends its own,
  * the relay passes it to the others in the document. Never logged.
  */
-export interface PresenceMessage extends Envelope {
+export interface PresenceMessage extends Frame {
   readonly t: 'presence'
   readonly agent: string
   readonly state: PresenceState | null
@@ -134,7 +155,7 @@ export interface PresenceMessage extends Envelope {
  * keeps it, and sends it to everyone in the document, the sender included.
  * The relay is the one authority: the last rename to reach it wins.
  */
-export interface MetaMessage extends Envelope {
+export interface MetaMessage extends Frame {
   readonly t: 'meta'
   readonly title: string
 }
@@ -145,7 +166,7 @@ export interface MetaMessage extends Envelope {
  * deleted, answers everyone in it with the error `gone`, the sender included,
  * and closes them. It removes nothing from disk.
  */
-export interface DeleteMessage extends Envelope {
+export interface DeleteMessage extends Frame {
   readonly t: 'delete'
 }
 
@@ -154,12 +175,12 @@ export interface DeleteMessage extends Envelope {
  * also before `hello`. A link can go silent without closing, and a client
  * that hears nothing for too long gives it up and connects again.
  */
-export interface PingMessage extends Envelope {
+export interface PingMessage extends Frame {
   readonly t: 'ping'
 }
 
 /** The relay's answer to a `ping`, sent to the client that asked and to nobody else. */
-export interface PongMessage extends Envelope {
+export interface PongMessage extends Frame {
   readonly t: 'pong'
 }
 
@@ -185,14 +206,26 @@ const isVersion = (v: unknown): v is Version =>
   !Array.isArray(v) &&
   Object.entries(v).every(([agent, seq]) => isValidAgent(agent) && Number.isInteger(seq) && (seq as number) >= 0)
 
-const isOps = (v: unknown): v is Op[] => {
+/** A list of runs that together stand for at most `maxOps` ops. */
+const isRuns = (v: unknown, maxOps: number): v is OpRun[] => {
   if (!Array.isArray(v)) return false
+  let ops = 0
   try {
-    for (const op of v) assertOpShape(op)
+    for (const run of v) {
+      assertRunShape(run)
+      ops += runLength(run)
+      if (ops > maxOps) return false
+    }
     return true
   } catch {
     return false
   }
+}
+
+const unpack = (runs: readonly OpRun[]): Op[] => {
+  const ops: Op[] = []
+  for (const run of runs) for (const op of opsOfRun(run)) ops.push(op)
+  return ops
 }
 
 const isSnapshot = (v: unknown): v is Snapshot => {
@@ -211,13 +244,22 @@ const isMeta = (v: unknown): v is DocMeta => {
   return title === null || (typeof title === 'string' && cleanTitle(title) === title)
 }
 
-export const encode = (message: Message): string => JSON.stringify(message)
+/** One frame as text. Ops are packed into runs, and only the handshake names the algorithm. */
+export const encode = (message: Message): string => {
+  if (message.t === 'hello') return JSON.stringify(message)
+  if (message.t === 'welcome') return JSON.stringify({ ...message, ops: packOps(message.ops) })
+  const { algorithm: _algorithm, ...frame } = message
+  return JSON.stringify(frame.t === 'ops' ? { ...frame, ops: packOps(frame.ops) } : frame)
+}
 
 /**
  * Parse and check one frame. Nothing from the network is trusted: a message
- * that passes here is safe to hand to the rest of the code.
+ * that passes here is safe to hand to the rest of the code. The runs of an
+ * `ops` or `welcome` frame come back as the ops they stand for, at most
+ * `maxOps` of them: the relay passes `MAX_OPS_PER_FRAME`, a client trusts its
+ * relay with any number.
  */
-export const decode = (raw: string): Message => {
+export const decode = (raw: string, maxOps = Number.POSITIVE_INFINITY): Message => {
   let m: Record<string, unknown>
   try {
     m = JSON.parse(raw) as Record<string, unknown>
@@ -226,19 +268,23 @@ export const decode = (raw: string): Message => {
   }
   if (typeof m !== 'object' || m === null || Array.isArray(m)) throw new ProtocolError('bad-message', 'not an object')
   if (m.v !== PROTOCOL_VERSION) throw new ProtocolError('unsupported-version', `expected protocol version ${PROTOCOL_VERSION}`)
-  if (typeof m.algorithm !== 'string' || m.algorithm === '') throw new ProtocolError('bad-message', 'missing algorithm')
+  if (m.t === 'hello' || m.t === 'welcome') {
+    if (typeof m.algorithm !== 'string' || m.algorithm === '') throw new ProtocolError('bad-message', 'missing algorithm')
+  } else if (m.algorithm !== undefined) {
+    throw new ProtocolError('bad-message', 'only hello and welcome name the algorithm')
+  }
   const ok =
     m.t === 'hello'
       ? isValidDocName(m.doc) && isValidAgent(m.agent) && isVersion(m.version)
       : m.t === 'welcome'
         ? isValidDocName(m.doc) &&
           isVersion(m.version) &&
-          isOps(m.ops) &&
+          isRuns(m.ops, maxOps) &&
           isMeta(m.meta) &&
           (m.snapshot === undefined || isSnapshot(m.snapshot)) &&
           (m.startOver === undefined || (m.startOver === true && m.snapshot !== undefined))
         : m.t === 'ops'
-          ? isOps(m.ops)
+          ? isRuns(m.ops, maxOps)
           : m.t === 'ack'
             ? isVersion(m.version)
             : m.t === 'error'
@@ -249,5 +295,6 @@ export const decode = (raw: string): Message => {
                   ? cleanTitle(m.title) !== null
                   : m.t === 'delete' || m.t === 'ping' || m.t === 'pong'
   if (!ok) throw new ProtocolError('bad-message', `malformed ${typeof m.t === 'string' ? m.t : 'message'}`)
+  if (m.t === 'welcome' || m.t === 'ops') m.ops = unpack(m.ops as OpRun[])
   return m as unknown as Message
 }
