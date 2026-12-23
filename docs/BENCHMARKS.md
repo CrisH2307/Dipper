@@ -736,6 +736,40 @@ Brief B8 (compact ops) asks this brief for two numbers to reach, each as a multi
 
 Why these and not "equal to Yjs": B8 keeps JSON, and the envelope of a Dipper frame alone is 49 bytes, twice a whole Yjs update. Four times Yjs needs the op itself to shrink from about 230 bytes to about 50. For the heap, the text structure alone is about 4.3 to 5.6 MB (sections "What the text of deleted characters costs" and "automerge-paper" above), so 12 MB leaves about 6 MB for the history kept as runs. That the history fits in 6 MB is a guess until B8 is designed. `npm run bench:yardstick` is the check: B8 is done when it prints numbers under both.
 
+### What the B8 design is estimated to reach
+
+Added with the design of B8 (2026-12-23, `docs/DESIGN.md`, "Ops as runs"). Nothing is built, so these are estimates and not measurements. A script that is not in the repo replayed a trace with today's code, wrote each op in the form the design proposes, and counted the bytes of the JSON. No code reads that form yet. Replica ID of 12 characters, as in the rest of this section. Same machine as above.
+
+Sent to a peer, bytes per edit. An edit is one transaction of the trace: one typed or deleted character in automerge-paper, often several in sveltecomponent.
+
+| Form | automerge-paper | Times Yjs (24.3) | sveltecomponent |
+| --- | --- | --- | --- |
+| Today | 278.6 | 11.4 | 2,062.9 |
+| Runs, short names, defaults left out | 134.3 | 5.5 | 172.4 |
+| And `algorithm` only in the handshake | 111.3 | 4.6 | 149.4 |
+| And an ID of the run's own replica written as a number | 93.9 | 3.9 | 123.0 |
+| For scale: also without `pos`. Not proposed | 84.2 | 3.5 | 111.3 |
+
+The log on disk, every op of the trace:
+
+| Form | automerge-paper | Per op | sveltecomponent | Per op |
+| --- | --- | --- | --- | --- |
+| Today, one line per op | 59.91 MB | 230.6 bytes | 36.94 MB | 217.9 bytes |
+| One line per run as it was sent | 17.89 MB | 68.9 bytes | 1.80 MB | 10.6 bytes |
+| Runs joined over the whole history, the floor | 1.23 MB | 4.7 bytes | 0.82 MB | 4.8 bytes |
+
+Joined over the whole history, automerge-paper is 13,654 runs for 259,778 ops, 19 ops to a run. sveltecomponent is 10,317 runs for 169,517 ops.
+
+Memory of a tab, automerge-paper: the history as those 13,654 runs took 4.3 MB of heap when parsed from JSON with the replica IDs shared, and 5.4 MB with every ID its own string. The text structure is 5.6 MB ("automerge-paper" above). Together about 10 MB, against 75.0 MB today and 3.66 to 4.00 MB for Yjs: about 2.5 to 2.7 times Yjs.
+
+Reading it:
+
+- **The wire target of 4 times Yjs is met only with all three steps, and only just** (93.9 against 97.2 bytes). Runs alone do not reach it: an edit of one character is one run of one, so on the wire a run saves nothing there. What saves is shorter names and leaving out what the op itself implies.
+- **The third step is at its best on this trace.** automerge-paper has one writer, so every ID in an op names the writer's own replica. An op that points at text of another replica, which is every edit next to text from an earlier page load, stays near 111 bytes. Not measured on a trace with several writers.
+- **The log is where runs pay.** 3.3 times smaller as sent, and up to 49 times when runs are joined across key presses. The floor joins over the whole history at once. A relay that joins at each cut gets close to it and not all the way, because a run does not cross the point of a snapshot. How close was not estimated.
+- **The heap target of 3 times Yjs looks reachable with room to spare, but the 4.3 MB is parsed JSON, not the structure the code will hold.**
+- **An op with many parents stays large.** With 100 people typing at one place each op lists about 100 parents (`docs/SYSTEM-DESIGN.md`, 6.10, row 5). The new form writes a parent in 21 bytes where today's takes 35, by arithmetic and not by a run. The count stays.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.
