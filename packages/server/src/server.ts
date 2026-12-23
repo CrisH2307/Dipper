@@ -51,6 +51,11 @@ export interface ServerOptions {
    * tests and benchmarks run with. `main.ts` always sets it.
    */
   readonly log?: Log
+  /**
+   * True when the relay can be reached from the internet although it listens on this machine alone, as behind a
+   * tunnel (`DIPPER_PUBLIC=1`). It then starts only with a key and a list of sites.
+   */
+  readonly public?: boolean
   /** The clock for the records of documents, in milliseconds since 1970. Default `Date.now`. */
   readonly now?: () => number
   /** How long `close` waits for peers to answer the close frame before it cuts them off. Default 1000 ms. */
@@ -132,6 +137,21 @@ const REFUSALS = {
 } as const
 
 /**
+ * What a relay that is reachable from the internet lacks, as a sentence for
+ * the person who starts it, or null when it lacks nothing. A relay behind a
+ * tunnel listens on this machine alone, so the rule that a relay with no key
+ * stays on this machine would let it through. This is the rule for that
+ * case, and it is stricter: a key and a list of sites, both.
+ */
+export const missingForPublic = (settings: { readonly key: string | undefined; readonly origins: readonly string[] | undefined }): string | null => {
+  const missing: string[] = []
+  if (settings.key === undefined || settings.key === '') missing.push('DIPPER_KEY (the key that links are made with: without it anyone on the internet could open and delete every document)')
+  if (settings.origins === undefined || settings.origins.length === 0) missing.push('DIPPER_ORIGINS (the https address people open, so that no page of another site can connect)')
+  if (missing.length === 0) return null
+  return `DIPPER_PUBLIC=1 says the relay can be reached from the internet, so it does not start without ${missing.join(' and ')}`
+}
+
+/**
  * Whether `host` is an address only this machine can reach: `localhost`,
  * `127.x.x.x` or `::1`. Anything else may be reachable by others, so a relay
  * with no key must not listen there.
@@ -188,6 +208,13 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     if (options.key === undefined && !isLoopback(host)) {
       reject(new Error(`the relay has no key, so it listens only on this machine. To listen on ${host}, set DIPPER_KEY: without it anyone who reaches that address could open and delete every document`))
       return
+    }
+    if (options.public === true) {
+      const missing = missingForPublic({ key: options.key, origins: options.origins })
+      if (missing !== null) {
+        reject(new Error(missing))
+        return
+      }
     }
     // Throws on a key that is too short, before anything listens.
     const access = options.key === undefined ? undefined : accessWith(options.key, now)

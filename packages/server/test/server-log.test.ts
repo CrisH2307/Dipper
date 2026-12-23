@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +9,7 @@ import { MIN_KEY_LENGTH, makeToken } from '../src/auth.ts'
 import { NO_LIMITS } from '../src/limits.ts'
 import { lineFor } from '../src/log.ts'
 import type { LogEvent } from '../src/log.ts'
-import { startServer } from '../src/server.ts'
+import { missingForPublic, startServer } from '../src/server.ts'
 import type { RunningServer, ServerOptions } from '../src/server.ts'
 
 const KEY = 'k'.repeat(MIN_KEY_LENGTH)
@@ -235,5 +236,71 @@ describe('who hears of a failure', () => {
     ann.send(helloOf('ann', 'broken'))
     await ann.closed()
     expect(printed).toHaveBeenCalledTimes(1)
+  })
+})
+
+/** A port nothing listens on: taken for a moment, then let go. */
+const freePort = (): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const probe = createServer()
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      probe.close(() => resolve(port))
+    })
+  })
+
+const listens = (port: number): Promise<boolean> =>
+  fetch(`http://127.0.0.1:${port}/healthz`).then(
+    () => true,
+    () => false,
+  )
+
+describe('a relay that is told it is public', () => {
+  const dataDir = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'dipper-public-'))
+    dirs.push(dir)
+    return dir
+  }
+
+  it('does not start without a key, says which setting is missing, and opens no port', async () => {
+    const port = await freePort()
+    await expect(startServer({ port, dataDir: dataDir(), public: true, origins: ['https://dipper.example.com'] })).rejects.toThrow(/DIPPER_KEY/)
+    expect(await listens(port)).toBe(false)
+  })
+
+  it('does not start without the list of sites, and opens no port', async () => {
+    const port = await freePort()
+    await expect(startServer({ port, dataDir: dataDir(), public: true, key: KEY })).rejects.toThrow(/DIPPER_ORIGINS/)
+    await expect(startServer({ port, dataDir: dataDir(), public: true, key: KEY, origins: [] })).rejects.toThrow(/DIPPER_ORIGINS/)
+    expect(await listens(port)).toBe(false)
+  })
+
+  it('names both when both are missing', async () => {
+    await expect(startServer({ port: 0, dataDir: dataDir(), public: true })).rejects.toThrow(/DIPPER_KEY.*DIPPER_ORIGINS/s)
+  })
+
+  it('starts with both, on this machine alone', async () => {
+    const server = await startServer({ port: 0, dataDir: dataDir(), public: true, key: KEY, origins: ['https://dipper.example.com'] })
+    servers.push(server)
+    expect(server.host).toBe('127.0.0.1')
+    expect(await listens(server.port)).toBe(true)
+  })
+
+  it('starts without either when it is not told so, as before', async () => {
+    const server = await startServer({ port: 0, dataDir: dataDir(), public: false })
+    servers.push(server)
+    expect(await listens(server.port)).toBe(true)
+  })
+
+  it('says what is missing in one sentence that a start script can show', () => {
+    expect(missingForPublic({ key: undefined, origins: undefined })).toMatch(/DIPPER_KEY.*DIPPER_ORIGINS/s)
+    expect(missingForPublic({ key: KEY, origins: undefined })).toMatch(/DIPPER_ORIGINS/)
+    expect(missingForPublic({ key: KEY, origins: undefined })).not.toMatch(/DIPPER_KEY/)
+    expect(missingForPublic({ key: undefined, origins: ['https://dipper.example.com'] })).toMatch(/DIPPER_KEY/)
+    expect(missingForPublic({ key: undefined, origins: ['https://dipper.example.com'] })).not.toMatch(/DIPPER_ORIGINS/)
+    expect(missingForPublic({ key: '', origins: ['https://dipper.example.com'] })).toMatch(/DIPPER_KEY/)
+    expect(missingForPublic({ key: KEY, origins: ['https://dipper.example.com'] })).toBeNull()
   })
 })
