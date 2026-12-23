@@ -1373,6 +1373,41 @@ Delete is its own role because it turns everyone away, and a link for writing ge
 
 **Tests.** `packages/server/test/auth.test.ts` (15 tests): a good token for each role, another document, running out to the millisecond, a changed payload, a changed, cut or lengthened signature, another key, the second written form, a token that is too long though all of it is signed, fifteen payloads that are signed and wrong, the key's length. `packages/server/test/access.test.ts` (10 tests): the three refusals and no open of the store, a deleted document, what each role may and may not do, a relay with no check. `packages/core/test/protocol.test.ts` (4 new tests). Written before the code, except the tests added after planted faults showed gaps.
 
+### Part 2 of 3: the key, the pages that may connect, and the command that makes a link (`server/src/server.ts`, `main.ts`, `link.ts`, `scripts/make-link.mjs`)
+
+Part 2 switches the check on, for a relay that is given a key. The page does not send a token yet (part 3), so a relay with a key can be reached by programs and by tests, and not yet from the editor.
+
+**Three settings, all from the environment.**
+
+| Setting | What it does |
+| --- | --- |
+| `DIPPER_KEY` | The key links are signed with. Set: a document opens only for a hello with a good token. Not set: as before, every document opens for everyone |
+| `DIPPER_ORIGINS` | Sites whose pages may open a socket, separated by commas. Not set: no page is refused for where it comes from |
+| `DIPPER_BASE` | Only for the command that prints links: the address the page is served at |
+
+**No key, no address others can reach.** A relay without a key starts only on `localhost`, `127.x.x.x` or `::1`. On any other address it stops with a line that says why. The rule is inside `startServer` and not in `main.ts`, so no way of starting a relay can skip it. Until now this was only a sentence in the docs: `HOST=0.0.0.0 npm run dev:server` would have put every document on the network for anyone to open and delete.
+
+**A key that is too short stops the start** (under 32 characters), before anything listens. The key is never printed. The start line says only "key set" or "no key".
+
+**The pages that may connect.** A browser says in every WebSocket handshake which site the page is from (`Origin`), and a page cannot change that. With `DIPPER_ORIGINS` set, a socket from a page of any other site is refused with 403 before the handshake. A socket that names no site is taken: it comes from a program, and a program can name any site it likes, so refusing it would stop nobody. This check is not what keeps strangers out, the token is. What it stops is a page on some other site using a visitor's browser to talk to the relay. The comparison is exact text: the list is turned into the form a browser sends once, at the start, and an entry that is not a site stops the start, because a typo there must not pass for "no list".
+
+**Worth knowing, and not new:** with no key and no list, a page of any site that is open in a browser on the same machine can open a socket to a relay on `localhost`. That has been so since M3. Setting `DIPPER_ORIGINS` closes it. Whether dev should get a default list is a question for B16.
+
+**The command.**
+
+```bash
+DIPPER_KEY=... npm run link -- <id> --role read --days 7 --base https://dipper.example.com
+DIPPER_KEY=... npm run link -- --new --role owner
+```
+
+It prints `https://<host>/?doc=<id>#t=<token>`. The token is in the fragment: a browser never sends the fragment to a server, so the token reaches the relay only inside the hello. It does stay in the history of the browser that opens the link. Defaults: `write`, 30 days, `DIPPER_BASE` or `http://localhost:8787`. `--new` makes an ID of the form the page makes, for a document that comes into being when the link is first opened.
+
+The key is read from the environment and from nowhere else. `--key` is refused with a line that says why: an argument shows in the list of running programs and stays in the history of the shell. The link goes to standard output alone, and the line that describes it to standard error, so the link can be piped.
+
+**With a key, only the holder of the key makes documents.** The page's "New document" makes an ID, and nothing signs a token for it. That is the plan for step 1 (`docs/DEPLOYMENT.md`, 6.1: "Cris makes links with one command"). Part 3 makes the page say so.
+
+**Tests.** `packages/server/test/server-access.test.ts` (13 tests, real sockets): a relay with a key refuses a hello with no token, a wrong one and one for another document, and welcomes a good one with its role. The end of a token is judged by the clock the server was given. A short key stops the start and is not in the error. No key: no start on `0.0.0.0`, `::`, a LAN address or a name. The list of pages: on it, not on it (six near misses), no `Origin`, no list, and the list together with a token. `packages/server/test/link.test.ts` (7 tests): the link's form, its token checked with `checkToken`, the arguments. The command itself was run by hand.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
