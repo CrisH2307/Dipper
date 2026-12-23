@@ -799,7 +799,7 @@ A cut that fails halfway inside a running relay ends in the same states. The sto
 
 ## Ops as runs (B8, design only, not built)
 
-Brief B8, first PR. This section is a plan. No code follows it until Cris says yes. For a person using Dipper nothing would look different. A typed character would cost about a third of the bytes on the wire, the log on disk would be at least 3 times smaller and at best about 49 times, and a tab would hold about 10 MB for a long document where it holds 75 MB today. Every number here is an estimate from `docs/BENCHMARKS.md`, "What the B8 design is estimated to reach".
+Brief B8, first PR. This section is a plan. No code follows it until Cris says yes. For a person using Dipper nothing would look different. A typed character would cost between a third and two fifths of the bytes on the wire, the log on disk would be at least 3 times smaller and at best about 49 times, and a tab would hold about 10 MB for a long document where it holds 75 MB today. Every number here is an estimate from `docs/BENCHMARKS.md`, "What the B8 design is estimated to reach".
 
 **The problem.** Dipper makes one op per character and keeps, sends and stores each as its own JSON object: about 230 bytes in the log and on the wire with the replica IDs the pages use, and about 300 bytes in the memory of a tab. Next to Yjs on the same machine that is 11.4 times the bytes per edit and about 19 times the heap (`docs/SYSTEM-DESIGN.md`, 6.10, rows 1 and 2). The snapshot already stores typed text as runs. The ops do not.
 
