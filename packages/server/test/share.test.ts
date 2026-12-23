@@ -4,7 +4,7 @@ import { SHARE_PORT, shareSettings } from '../src/share.ts'
 
 const KEY = 'k'.repeat(MIN_KEY_LENGTH)
 const SITE = 'https://mac.example.ts.net'
-const where = { home: '/Users/someone', repo: '/Users/someone/code/dipper' }
+const where: { home: string; repo: string; cwd?: string } = { home: '/Users/someone', repo: '/Users/someone/code/dipper' }
 const good = { DIPPER_KEY: KEY, DIPPER_ORIGINS: SITE }
 
 const settings = (env: Record<string, string | undefined>, places = where) => {
