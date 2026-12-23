@@ -461,6 +461,9 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 ## B15. Drop sockets that went silent
 
 - **Branch:** `fix/drop-dead-sockets`
+- **Built (2026-12-23).** As planned, with one addition: any message from a socket counts as a sign of life, not
+  only the answer to a ping. With the pace of B14 that answer can wait half a minute behind the frames of a large
+  paste. `docs/DESIGN.md`, "Sockets that went silent (B15)".
 - **Goal:** a phone that sleeps or loses signal can leave its socket open on the relay, and its caret stays on
   everyone's screen. The relay finds such sockets and drops them within about a minute (B2 left this out).
 - **Design:** `ws` pings: every 30 s, terminate each socket that did not answer the last ping, then ping the rest.

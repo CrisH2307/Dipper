@@ -1511,6 +1511,22 @@ Up to 100,000 characters at once nothing changes, because that is the burst. Abo
 
 **Tests.** `packages/server/test/limits.test.ts` (29 tests, no sockets): the bucket (a burst, 300 in a second, 40 a second for a minute, the rate for an hour, a clock that goes back), the counts, the address with and without a trusted header, the settings, and the cut of a socket that stopped reading. `packages/server/test/server-limits.test.ts` (11 tests, real sockets): the third socket of an address gets 429 and the first two still work, a closed socket gives its place back, a socket refused for its path is not counted, 503 when full, the header is ignored unless trusted, a burst over the limit is answered in full and the next message waits, a second socket is not slowed, and the relay still closes at once while a socket is held back.
 
+## Sockets that went silent (B15)
+
+A phone that falls asleep or loses its signal leaves its socket open on the relay, and its caret on everyone's screen. Nothing would ever close it: no data flows, so no error shows. B2 gave the page a watch for a relay that went silent. This is the other direction.
+
+**How.** Every 30 seconds (`PING_INTERVAL_MS`, or the server option `pingIntervalMs`) the relay goes round its sockets. One that showed no sign of life since the last round is cut off. Every other one is sent a WebSocket ping. A browser answers that ping by itself, so the page has no code for it and did not change. The cut fires the socket's `close` event, which already ends the session and tells the others that the caret is gone. A socket is always asked once before it is judged, so a vanished client is gone after one to two rounds: 30 to 60 seconds.
+
+**A sign of life is anything that arrives, not only the answer to a ping.** The answer comes in line behind everything the client sent before it. With the pace of B14, the frames of a paste of 1,000,000 characters are let in over about 38 seconds, and the answer waits behind them. Counting only answers would cut a healthy page off in the middle of its paste. This is the same rule the page uses for the relay (B2).
+
+**Cut, not closed.** A goodbye (`close`) to a peer that is gone waits 30 seconds for an answer that never comes, and the caret would stay that long. `terminate` drops the socket at once.
+
+**The timer** starts once the relay listens and is cleared when it closes, so a relay that could not start, or was closed, leaves none behind. An interval of 0 switches the rounds off.
+
+**What this does not catch.** A tab whose own code is stuck still answers pings, because the browser does that. Such a tab keeps its socket. It is B2 on the page that notices a link gone quiet. A socket that floods and is held back by its pace for longer than two rounds is cut off too, which is fine: nothing was read from it in that time.
+
+**Tests.** `packages/server/test/server-dead-sockets.test.ts` (8 tests, real sockets, rounds of 25 to 300 ms): a socket that reads nothing is cut within three rounds and the other client of the document sees its caret go. A socket that has said nothing yet is asked once before it is cut. A socket that answers stays for 20 rounds. A socket that answers no ping but keeps sending stays, and is cut once it stops. Interval 0: no ping. The timer is cleared on close, and none is started by a relay that could not start.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
