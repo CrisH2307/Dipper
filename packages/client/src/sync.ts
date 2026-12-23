@@ -340,7 +340,7 @@ export class SyncClient {
     }
     // An error is read whatever its tag: the relay tags one with the document's
     // algorithm, or with a placeholder when it could not read the frame at all.
-    if (message.t !== 'error' && message.algorithm !== this.doc.algorithm) {
+    if (message.t === 'welcome' && message.algorithm !== this.doc.algorithm) {
       this.refuse(`the relay orders with ${message.algorithm}, this document with ${this.doc.algorithm}`)
       return
     }

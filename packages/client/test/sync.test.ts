@@ -123,7 +123,9 @@ const harness = (agent = 'ann', docOptions: ConstructorParameters<typeof Doc>[1]
 /** Local edits are sent in a microtask. */
 const tick = (): Promise<void> => Promise.resolve()
 
-const envelope = { v: PROTOCOL_VERSION, algorithm: 'fuguemax' }
+/** Every frame carries the version. Only the handshake names the algorithm. */
+const envelope = { v: PROTOCOL_VERSION }
+const handshake = { v: PROTOCOL_VERSION, algorithm: 'fuguemax' }
 
 describe('handshake', () => {
   it('opens a socket, says hello with its version, and goes live on the welcome', () => {
@@ -137,7 +139,7 @@ describe('handshake', () => {
     expect(client.status).toBe('connecting')
 
     socket().open()
-    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 2 } }])
+    expect(socket().take()).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 2 } }])
     expect(client.status).toBe('syncing')
 
     socket().receive({ t: 'welcome', doc: 'notes', version: { ann: 2 }, ops: [] })
@@ -321,7 +323,7 @@ describe('offline', () => {
     client.setOnline(true)
     expect(sockets).toHaveLength(2)
     socket().open()
-    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 5 } }])
+    expect(socket().take()).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 5 } }])
     socket().receive({ t: 'welcome', doc: 'notes', version: { bob: 6 }, ops: theirs })
     expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
     bob.applyAll(mine)
@@ -420,7 +422,7 @@ describe('reconnect', () => {
     fire()
     expect(sockets).toHaveLength(2)
     socket().open()
-    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 2 } }])
+    expect(socket().take()).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 2 } }])
     socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
     expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops }])
     expect(client.status).toBe('live')
@@ -491,7 +493,7 @@ describe('a deleted document', () => {
     expect(sockets).toHaveLength(1)
   })
 
-  it('reads gone even when it is tagged with another algorithm', () => {
+  it('reads gone whatever ordering the relay has for the document: an error names none', () => {
     const { client, socket, due } = harness()
     client.start()
     socket().open()
@@ -793,7 +795,7 @@ describe('refusal', () => {
     })
   }
 
-  it('reports the reason even when the error is tagged with another algorithm', () => {
+  it('reports the reason of an algorithm mismatch from the text of the error, which names no algorithm itself', () => {
     const { client, statuses, socket, due } = harness()
     client.start()
     socket().open()
@@ -901,7 +903,7 @@ describe('snapshot in the welcome', () => {
     socket().drop()
     fire()
     socket().open()
-    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { bob: 7, ann: 1 } }])
+    expect(socket().take()).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'ann', version: { bob: 7, ann: 1 } }])
     socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: [] })
     expect(socket().take()).toEqual([{ ...envelope, t: 'ops', ops: mine }])
     expect(client.status).toBe('live')
@@ -979,7 +981,7 @@ describe('start over in the welcome', () => {
     expect(client.pending).toBe(1)
     fire()
     socket().open()
-    expect(socket().take()).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'ann', version: { bob: 5, ann: 1 } }])
+    expect(socket().take()).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'ann', version: { bob: 5, ann: 1 } }])
     socket().receive({ t: 'welcome', doc: 'notes', version: author.version(), ops: tail, snapshot, startOver: true })
 
     expect(startedOver.times).toBe(1)

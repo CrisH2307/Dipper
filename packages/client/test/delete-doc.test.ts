@@ -5,7 +5,9 @@ import { deleteFailedText, deleteOnRelay } from '../src/delete-doc.ts'
 import type { DeleteOutcome } from '../src/delete-doc.ts'
 import type { SocketHandlers } from '../src/sync.ts'
 
-const envelope = { v: PROTOCOL_VERSION, algorithm: 'fuguemax' }
+/** Every frame carries the version. Only the handshake names the algorithm. */
+const envelope = { v: PROTOCOL_VERSION }
+const handshake = { v: PROTOCOL_VERSION, algorithm: 'fuguemax' }
 
 /** One delete against a relay the test plays by hand. */
 const start = () => {
@@ -66,7 +68,7 @@ describe('deleting a document that is not open in this page', () => {
     expect(d.url()).toBe('ws://relay.test')
     expect(d.sent).toEqual([])
     d.open()
-    expect(d.sent).toEqual([{ ...envelope, t: 'hello', doc: 'notes', agent: 'aaaaaaaaaaaa', version: {} }])
+    expect(d.sent).toEqual([{ ...handshake, t: 'hello', doc: 'notes', agent: 'aaaaaaaaaaaa', version: {} }])
     d.relay(welcome)
     expect(d.sent.at(-1)).toEqual({ ...envelope, t: 'delete' })
     // Not deleted until the relay says so.
