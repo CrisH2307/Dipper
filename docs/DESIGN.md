@@ -1046,6 +1046,34 @@ Not built yet: the store's memory and the relay's check as runs (part 3), and jo
 
 A finding for later: the rule that takes a snapshot by the bytes of the log (B9, switched off) now waits much longer, because a typed batch is one short line. In its test, 50,000 typed characters caused 8 snapshots where they caused more than 20. Cris asked to keep that rule off until B8 is done. It is measured again after part 4.
 
+**Part 3 of 4, first step: the document's history** (`packages/core/src/run.ts`, `doc.ts`). No version changes. Part 3 is built as two PRs, the document first and the relay's store after it, so six PRs in all.
+
+What it does:
+
+- **`RunList`** (`run.ts`): runs that grow one op at a time. `push(op)` joins the op to the last run when the run rule holds, and starts a new run when it does not. `packOps` is now a `RunList` filled in one go, so a history and a frame can never pack the same ops in two ways.
+- **`Doc.log` is a `RunList`.** A stretch one person typed is one entry, where each character was an object of its own.
+- **`runsSince(version)`** gives what `opsSince` gives, as runs, and cuts a run that the other side holds the start of. **`opCount`** is the number of applied ops. `opsSince` and `allOps` stay, and make their ops anew from the runs on every call. So `allOps()` now costs time and memory in step with the history, where it handed out the list it already had. Callers that asked for it once per edit (two benchmarks, the simulator) now use `opCount` or the ops an edit returns.
+
+Three points of the plan are not built, on purpose:
+
+- **`applyAll` and `startOver` do not take runs, and the buffer of waiting ops does not hold runs.** Since part 2, `decode` hands ops to everything behind it, so nothing in the app has runs to pass in. A page that joins gets a snapshot and the ops after it, so the ops that arrive at once are few, and they die as soon as they are applied. The buffer is empty unless ops arrive out of order, which a relay that sends in log order does not do. Neither target needs these, and each would add a second way into the merge.
+- **The sync client still sends from `opsSince`.** It cuts what it sends into frames of 500 ops, and `encode` packs each frame. Sending from `runsSince` would save making those ops once, and would need a second rule for cutting frames.
+
+Two things were found by measuring, and both are fixed here:
+
+- **The text of a run is joined once, when the run closes.** The first build added each character to a string. The engine keeps such a string as a chain of small pieces until someone reads it, 32 bytes a character. The history of automerge-paper took 10.1 MB that way. Joined once it is flat text.
+- **Unpacking a Backspace run made boxed numbers.** `opsOfRun` wrote a delete's target as `seq + k * step`, with a step of -1 for Backspace. For the first op that is `0 * -1`, which is -0, and the engine keeps -0 as a boxed number. A boxed number spreads: once one has been stored in the `seq` of an `{ agent, seq }` object, the engine boxes every number it stores in that field from then on, in every such object, 16 bytes each. It did not change any value, so no test saw it: a boxed 5 equals 5. It showed as a store that measured 1 MB larger for the same content, and as a slower merge. The line is in the code since part 1, and a page reaches it since the wire step (PR 43) whenever it receives a Backspace run. `packages/core/test/whole-numbers.test.ts` now runs a script in a Node of its own that asks the engine whether the numbers of ops are still small whole numbers, through runs, the wire and a history.
+
+What it guarantees (tests below): a document gives back every op it applied, field by field and in the order applied. `opsSince(version)` is exactly the applied ops that `version` does not hold, as before. A run handed out never changes later, the open one included. After a snapshot load, `runsSince` refuses what `opsSince` refuses.
+
+Cost (`docs/BENCHMARKS.md`, "Measured: the history as runs"):
+
+- **Memory:** automerge-paper after all edits takes 5.92 MB of heap in `npm run bench:yardstick`, was 75.02. Yjs takes 3.69 to 4.00, so Dipper is at 1.5 to 1.6 times Yjs, and the target of B28 was at most 3. The plan estimated about 10 MB: the history as built is about 1 MB of it, where the plan counted 4.3.
+- **Time:** taking in the ops of others is 3 to 7 percent slower on the fastest runs for one writer and 5 to 14 percent for two, since each op is now checked against the run rule. On the medians the difference is inside the machine's own spread. Typing locally shows no cost outside that spread.
+- `allOps()` and `opsSince()` make their ops on every call. Nothing in the app calls them per edit: the sync client calls `opsSince` once per `welcome`, and `mergeFrom` is for tests.
+
+Tests: `packages/core/test/history.test.ts` (150 seeds of three replicas, with the ops written down as `insert` and `delete` first returned them, so the record does not come from the history it is compared with), `run.test.ts` (the run limit, a run of deletes after a Backspace run), `whole-numbers.test.ts`. 30 faults were planted in the new code: 26 failed a test at once, 2 after two tests were added, and 2 change nothing a caller can see (a field that is only read for the other kind of run).
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
