@@ -1,0 +1,12 @@
+{
+  "doc": "notes",
+  "algorithm": "fuguemax",
+  "base": 30,
+  "size": 59,
+  "snapshotSeq": 50,
+  "text": "# hopping list\neggs\nbread 🍞 and café\ntea\ndone",
+  "version": {
+    "ann-2f9c11aa07": 37,
+    "bob-771e03b5cd": 22
+  }
+}
