@@ -21,6 +21,13 @@ import { FileStores } from './store/file.ts'
  */
 export const MAX_PAYLOAD = 1024 * 1024
 
+/**
+ * How often the relay asks every socket for a sign of life, in milliseconds.
+ * A socket that showed none between two rounds is dropped, so a client that
+ * vanished is gone within two rounds: about a minute.
+ */
+export const PING_INTERVAL_MS = 30_000
+
 /** The one path a deployed relay takes sockets on. The page's `RELAY_PATH` is the same text. */
 export const WS_PATH = '/ws'
 /** Answers whether the relay is up and can write its documents. For a monitor, not for people. */
@@ -63,6 +70,8 @@ export interface ServerOptions {
   readonly limits?: Limits
   /** Milliseconds from a clock that does not go back, for the pace of messages. Default `performance.now`. */
   readonly monotonic?: () => number
+  /** How often every socket is asked for a sign of life. Default `PING_INTERVAL_MS`. 0: never, and no socket is dropped for silence. */
+  readonly pingIntervalMs?: number
 }
 
 export interface RunningServer {
@@ -223,7 +232,28 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
       }
     })
 
+    // Sockets that showed a sign of life since the last round of pings. A phone that fell asleep or lost its
+    // signal leaves its socket open here, and its caret on everyone's screen. Nothing else would ever close it.
+    const alive = new WeakSet<object>()
+    const pingIntervalMs = options.pingIntervalMs ?? PING_INTERVAL_MS
+    let rounds: ReturnType<typeof setInterval> | null = null
+    const round = (): void => {
+      for (const ws of wss.clients) {
+        if (!alive.has(ws)) {
+          // Not `close`: a goodbye to a peer that is gone waits 30 s for an answer. The `close` event does the cleanup.
+          ws.terminate()
+          continue
+        }
+        alive.delete(ws)
+        // A browser answers a protocol ping by itself, so the page needs no code for this.
+        if (ws.readyState === ws.OPEN) ws.ping()
+      }
+    }
+
     wss.on('connection', (ws) => {
+      // A socket is not judged before it was asked once.
+      alive.add(ws)
+      ws.on('pong', () => alive.add(ws))
       // One bucket per socket. A socket over its pace is not closed: the relay stops reading from it for as long
       // as the debt takes to earn back, and TCP makes the sender wait. Why not close: DESIGN, "Limits (B14)".
       const pace = limits.messagesPerSecond > 0 ? new Pace(limits.messagesPerSecond, limits.messageBurst, monotonic()) : null
@@ -235,6 +265,9 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
         isOpen: () => ws.readyState === ws.OPEN,
       }
       ws.on('message', (data) => {
+        // Anything that arrives is a sign of life, not only the answer to a ping: behind many frames of a
+        // large paste, which the pace lets in slowly, that answer can be half a minute away.
+        alive.add(ws)
         try {
           relay.receive(conn, toText(data))
         } catch (error) {
@@ -271,6 +304,7 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     let closing: Promise<void> | null = null
     const close = (): Promise<void> => {
       closing ??= new Promise<void>((done, failed) => {
+        if (rounds !== null) clearInterval(rounds)
         // 1001 is "going away". A client treats it like any drop and retries.
         for (const ws of wss.clients) {
           // A socket held back for its pace would not read the peer's goodbye either.
@@ -307,6 +341,8 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
       http.off('error', reject)
       http.on('error', report)
       wss.on('error', report)
+      // Started only once the relay listens, so a relay that could not start leaves no timer behind.
+      if (pingIntervalMs > 0) rounds = setInterval(round, pingIntervalMs)
       const address = http.address()
       const port = typeof address === 'object' && address !== null ? address.port : options.port
       resolve({ port, host, close })
