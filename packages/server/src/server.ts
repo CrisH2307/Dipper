@@ -6,6 +6,8 @@ import type { Duplex } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
 import { accessWith } from './auth.ts'
+import { NO_LIMITS, Pace, SocketCounts, clientAddress, sendWithin } from './limits.ts'
+import type { Limits } from './limits.ts'
 import { Relay } from './relay.ts'
 import type { Connection } from './relay.ts'
 import { forMethod, isRead, notAllowed, plain, serveStatic } from './static.ts'
@@ -54,6 +56,13 @@ export interface ServerOptions {
    * a socket from a page of any other site is refused. Not set: no page is refused for where it comes from.
    */
   readonly origins?: readonly string[]
+  /**
+   * Limits on sockets and messages (`limits.ts`). Not set: none, which is what tests and benchmarks run with.
+   * `main.ts` always sets them, from the environment or its defaults.
+   */
+  readonly limits?: Limits
+  /** Milliseconds from a clock that does not go back, for the pace of messages. Default `performance.now`. */
+  readonly monotonic?: () => number
 }
 
 export interface RunningServer {
@@ -96,7 +105,7 @@ const health = async (dataDir: string): Promise<StaticResponse> => {
   }
 }
 
-const refuseUpgrade = (socket: Duplex, status: '404 Not Found' | '403 Forbidden'): void => {
+const refuseUpgrade = (socket: Duplex, status: '404 Not Found' | '403 Forbidden' | '429 Too Many Requests' | '503 Service Unavailable'): void => {
   socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
 }
 
@@ -155,6 +164,9 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     // Throws on a key that is too short, before anything listens.
     const access = options.key === undefined ? undefined : accessWith(options.key, now)
     const origins = options.origins === undefined ? null : new Set(options.origins)
+    const limits = options.limits ?? NO_LIMITS
+    const monotonic = options.monotonic ?? (() => performance.now())
+    const counts = new SocketCounts(limits.maxSockets, limits.maxSocketsPerAddress)
     const relay = new Relay(new FileStores(options.dataDir), {
       onSnapshotError: (docName, error) => report(new Error(`no snapshot of ${docName} was saved`, { cause: error })),
       onCutError: (docName, error) => report(new Error(`the log of ${docName} was not cut all the way`, { cause: error })),
@@ -193,12 +205,31 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
       // A browser always says which site the page is from, and a page cannot change that. A socket that names no
       // site comes from a program, which could name any site, so refusing it would stop nobody.
       else if (origins !== null && origin !== undefined && !origins.has(origin)) refuseUpgrade(socket, '403 Forbidden')
-      else wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
+      else {
+        // Asked last, so a request that is refused for another reason tells nobody how full the relay is.
+        const address = clientAddress(req.socket.remoteAddress, req.headers, limits.trustProxyHeader)
+        const room = counts.verdict(address)
+        // 503: the relay is full, for everyone. 429: this address has its share. A page tries again by itself, slowly.
+        if (room === 'full') refuseUpgrade(socket, '503 Service Unavailable')
+        else if (room === 'address-full') refuseUpgrade(socket, '429 Too Many Requests')
+        else {
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            // Counted once the socket exists and until it closes. A handshake that fails on the way counts nothing.
+            counts.add(address)
+            ws.once('close', () => counts.remove(address))
+            wss.emit('connection', ws, req)
+          })
+        }
+      }
     })
 
     wss.on('connection', (ws) => {
+      // One bucket per socket. A socket over its pace is not closed: the relay stops reading from it for as long
+      // as the debt takes to earn back, and TCP makes the sender wait. Why not close: DESIGN, "Limits (B14)".
+      const pace = limits.messagesPerSecond > 0 ? new Pace(limits.messagesPerSecond, limits.messageBurst, monotonic()) : null
+      let held: ReturnType<typeof setTimeout> | null = null
       const conn: Connection = {
-        send: (data) => ws.send(data),
+        send: (data) => sendWithin(ws, data, limits.maxWaitingBytes),
         close: () => ws.close(),
         // CLOSING already when the peer's close frame has arrived, before the socket is gone.
         isOpen: () => ws.readyState === ws.OPEN,
@@ -211,8 +242,27 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
           report(error)
           ws.close(1011, 'internal error')
         }
+        if (pace === null) return
+        const wait = pace.take(monotonic())
+        if (wait === 0 || held !== null || ws.readyState !== ws.OPEN) return
+        ws.pause()
+        // Frames that were already read still arrive while paused. Each is counted, so when the wait is over
+        // the debt is looked at again, and the socket is read only once nothing is owed.
+        const release = (): void => {
+          const more = pace.owed(monotonic())
+          if (more > 0) {
+            held = setTimeout(release, more)
+          } else {
+            held = null
+            ws.resume()
+          }
+        }
+        held = setTimeout(release, wait)
       })
-      ws.on('close', () => relay.disconnect(conn))
+      ws.on('close', () => {
+        if (held !== null) clearTimeout(held)
+        relay.disconnect(conn)
+      })
       // Without a listener an oversized or broken frame would crash the process.
       // `ws` closes the socket itself, and the close event does the cleanup.
       ws.on('error', () => {})
@@ -222,7 +272,11 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     const close = (): Promise<void> => {
       closing ??= new Promise<void>((done, failed) => {
         // 1001 is "going away". A client treats it like any drop and retries.
-        for (const ws of wss.clients) ws.close(1001, 'relay shutting down')
+        for (const ws of wss.clients) {
+          // A socket held back for its pace would not read the peer's goodbye either.
+          ws.resume()
+          ws.close(1001, 'relay shutting down')
+        }
         // A peer that never answers would otherwise hold the port for the 30 s `ws` allows.
         const cut = setTimeout(() => {
           for (const ws of wss.clients) ws.terminate()
