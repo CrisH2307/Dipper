@@ -1,6 +1,6 @@
 import { idEquals } from '../src/id.ts'
 import { LinearStore } from '../src/store/linear.ts'
-import type { ItemStore } from '../src/store/types.ts'
+import type { ItemStore, ItemStretch } from '../src/store/types.ts'
 import type { Id, Item } from '../src/types.ts'
 
 /** Thrown when the store under test and the oracle disagree. */
@@ -85,6 +85,11 @@ export class CheckedStore implements ItemStore {
     // Each store gets its own copy: the linear store keeps the object it is
     // given and flips its deleted flag, which the other store must not see.
     this.same(`insertAt(${rawIndex}, ${show(item)})`, (s) => s.insertAt(rawIndex, { ...item }))
+    this.counts()
+  }
+
+  append(stretch: ItemStretch): void {
+    this.same(`append(${show(stretch)})`, (s) => s.append(stretch))
     this.counts()
   }
 

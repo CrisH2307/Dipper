@@ -10,7 +10,8 @@ import { parseArgs } from 'node:util'
 import { Doc } from '../src/doc.ts'
 import { LinearStore } from '../src/store/linear.ts'
 import { TreeStore } from '../src/store/tree.ts'
-import type { ItemStore } from '../src/store/types.ts'
+import { itemsOf } from '../src/store/types.ts'
+import type { ItemStore, ItemStretch } from '../src/store/types.ts'
 import type { Id, Item, Op } from '../src/types.ts'
 import { loadConcurrentTrace, loadSequentialTrace, replayConcurrent, replayLocal } from './trace.ts'
 
@@ -165,6 +166,11 @@ class Recorder implements ItemStore {
   insertAt(rawIndex: number, item: Item): void {
     this.calls.push([rawIndex, { ...item }])
     this.inner.insertAt(rawIndex, item)
+  }
+
+  append(stretch: ItemStretch): void {
+    // Recorded item by item, so a replay of the calls needs only the two calls it already knows.
+    for (const item of itemsOf(stretch)) this.insertAt(this.inner.size, item)
   }
 
   markDeleted(id: Id): boolean {
