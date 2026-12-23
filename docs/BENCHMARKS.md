@@ -713,7 +713,7 @@ What the second machine adds:
 ### Reading the numbers
 
 - **Applying edits, Dipper is the fastest of the three here.** With one writer it was a little faster than Loro in each of the four runs (445 to 556 ms against 568 to 671 ms), and about 3.5 to 4 times as fast as Yjs used this way (one transaction per character). With two writers it was the fastest of the three in every run. On the Mac it is ahead by more. This is two machines and two traces, not a general result.
-- **Sent to a peer: Dipper sends 11.4 times the bytes of Yjs** (278.6 against 24.3 per edit on automerge-paper, 11.7 times on friendsforever) and 3 times those of Loro. A frame for one typed character near the start of a document is 245 bytes of JSON: 49 for the envelope, the rest for the op, in which the replica ID of 12 characters appears at least three times.
+- **Sent to a peer: Dipper sends 11.4 times the bytes of Yjs** (278.6 against 24.3 per edit on automerge-paper, 11.7 times on friendsforever) and 3 times those of Loro. A frame for one typed character near the start of a document is 245 bytes of JSON: 49 for the envelope, the rest for the op, in which the replica ID of 12 characters appears at least three times. Since protocol 7 this is 93.9 bytes per edit, 3.9 times Yjs: see "Measured: the wire" below.
 - **Memory after typing a whole document: Dipper's heap is 18.8 to 20.5 times that of Yjs** (75.0 MB against 3.66 to 4.00 MB). Dipper keeps one object for every op ever made. A tab that loads from a snapshot starts at 4.89 MB, which is 1.6 times Yjs, and then grows with every edit.
 - **Saved size: Dipper's snapshot is 6.9 times the size of Yjs's saved document** and 9.3 times Loro's, and Dipper's snapshot holds no history. Loro's snapshot holds the whole history in 230 KB. Dipper's whole history is the op log: 59.9 MB. After gzip the snapshot gap shrinks to 2.4 times Yjs.
 - **Load: Dipper is the slowest, on both machines.** About 9 to 16 times Yjs and over 100 times Loro, which reads its snapshot lazily. 160 ms on the virtual machine and 61 ms on the Mac for a document of 104,852 characters is still short for a person, but it is a real gap and it grows with the document.
@@ -769,6 +769,29 @@ Reading it:
 - **The log is where runs pay.** 3.3 times smaller as sent, and up to 49 times when runs are joined across key presses. The floor joins over the whole history at once. A relay that joins at each cut gets close to it and not all the way, because a run does not cross the point of a snapshot. How close was not estimated.
 - **The heap target of 3 times Yjs looks reachable with room to spare, but the 4.3 MB is parsed JSON, not the structure the code will hold.**
 - **An op with many parents stays large.** With 100 people typing at one place each op lists about 100 parents (`docs/SYSTEM-DESIGN.md`, 6.10, row 5). The new form writes a parent in 21 bytes where today's takes 35, by arithmetic and not by a run. The count stays.
+
+### Measured: the wire
+
+Added with part 2 of B34, first step (2026-12-22). `npm run bench:yardstick`, same machine, one run. Since protocol version 7 a frame carries runs and only the handshake names the algorithm.
+
+| Sent to a peer, per edit | Before | Now | Estimate above | Yjs | Times Yjs |
+| --- | --- | --- | --- | --- | --- |
+| automerge-paper, one writer | 278.6 bytes | 93.9 bytes | 93.9 | 24.3 bytes | 3.9 |
+| friendsforever, two writers | 289.0 bytes | 96.1 bytes | not estimated | 24.7 bytes | 3.9 |
+
+The wire target of B28, at most 4 times Yjs on automerge-paper, is met. The estimate was exact because the script that made it wrote the same form. The trace with two writers lands 2 bytes higher, not the 111 that "The third step is at its best on this trace" above feared: its writers mostly type next to their own text.
+
+The relay under one long run of ops (`npm run bench:relay`, first table, 500 ops per frame, median of 3, in ms, run in turns on one machine):
+
+| Ops | Before | Now, run 1 | Now, run 2 |
+| --- | --- | --- | --- |
+| 20,000 | 289 | 162 | 179 |
+| 80,000 | 756 | 461 | 522 |
+| 320,000 | 3,185 | 2,238 | 2,372 |
+
+A frame of 500 typed characters was 102,936 bytes of JSON and is now 588, so the relay parses far less. It also unpacks and packs now, which costs less than what the smaller frames save here. One sender, one paste.
+
+Not measured: the heap, which part 3 changes (still 75 MB). The log on disk, which the next step changes. A phone or a slow link. Cris's Mac.
 
 ## What these numbers do not show
 

@@ -11,6 +11,7 @@ import type { SocketFactory, SyncStatus } from '../../client/src/sync.ts'
 import { MAX_PAYLOAD, startServer } from '../src/server.ts'
 import type { RunningServer } from '../src/server.ts'
 import { restoreDoc } from '../src/store/file.ts'
+import { frame } from './helpers.ts'
 
 const WAIT_MS = 4000
 
@@ -52,7 +53,7 @@ class RawClient {
   }
 
   send(body: object, algorithm = 'fuguemax'): void {
-    this.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, algorithm, ...body }))
+    this.ws.send(frame(body, algorithm))
   }
 
   sendRaw(data: string | Uint8Array): void {
@@ -180,7 +181,7 @@ describe('relay over real WebSockets', () => {
     const { url } = await start()
     const a = await raw(url)
     const b = await raw(url)
-    const pong = { v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'pong' }
+    const pong = { v: PROTOCOL_VERSION, t: 'pong' }
     a.send({ t: 'ping' })
     expect(await a.message(0)).toEqual(pong)
     a.hello('ann')
@@ -229,7 +230,7 @@ describe('relay over real WebSockets', () => {
 
     const before = Date.now()
     a.send({ t: 'meta', title: '  Kế hoạch tuần này ' })
-    const renamed = { v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'meta', title: 'Kế hoạch tuần này' }
+    const renamed = { v: PROTOCOL_VERSION, t: 'meta', title: 'Kế hoạch tuần này' }
     expect(await a.message(1)).toEqual(renamed)
     expect(await b.message(1)).toEqual(renamed)
 
@@ -280,7 +281,7 @@ describe('relay over real WebSockets', () => {
 
     const before = Date.now()
     b.send({ t: 'delete' })
-    const gone = { v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'error', code: 'gone', message: 'document notes was deleted' }
+    const gone = { v: PROTOCOL_VERSION, t: 'error', code: 'gone', message: 'document notes was deleted' }
     expect(await a.message(3)).toEqual(gone)
     expect(await b.message(3)).toEqual(gone)
     await a.untilClosed()
@@ -434,7 +435,7 @@ describe('relay over real WebSockets', () => {
 
     const wrong = await raw(url)
     wrong.hello('bob', { algorithm: 'rga' })
-    expect(await wrong.message(0)).toMatchObject({ t: 'error', code: 'algorithm-mismatch', algorithm: 'fuguemax' })
+    expect(await wrong.message(0)).toMatchObject({ t: 'error', code: 'algorithm-mismatch', message: 'document notes uses fuguemax, not rga' })
     await wrong.untilClosed()
     expect(wrong.messages).toHaveLength(1)
 
@@ -470,7 +471,7 @@ describe('relay over real WebSockets', () => {
     // The first connection still works.
     const ops = new Doc('ann').insert(0, 'ok')
     first.send({ t: 'ops', ops })
-    expect(await first.message(1)).toEqual({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'ack', version: { ann: 2 } })
+    expect(await first.message(1)).toEqual({ v: PROTOCOL_VERSION, t: 'ack', version: { ann: 2 } })
     expect(first.closed).toBe(null)
 
     // Once it is gone the agent may connect again.
@@ -623,7 +624,7 @@ describe('relay over real WebSockets', () => {
     const big = await raw(url)
     big.hello('ann')
     await big.message(0)
-    big.sendRaw(JSON.stringify({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'ops', ops: [], padding: 'x'.repeat(MAX_PAYLOAD) }))
+    big.sendRaw(JSON.stringify({ v: PROTOCOL_VERSION, t: 'ops', ops: [], padding: 'x'.repeat(MAX_PAYLOAD) }))
     expect((await big.untilClosed()).code).toBe(1009)
 
     const ops = new Doc('bob').insert(0, 'ok')

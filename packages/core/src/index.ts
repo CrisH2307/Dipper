@@ -26,7 +26,7 @@ export { replay } from './sim/replay.ts'
 export type { Replay, ReplayFrame } from './sim/replay.ts'
 export { playScenario, scenarioText, scenarios } from './scenarios.ts'
 export type { Scenario, ScenarioEdit } from './scenarios.ts'
-export { MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, isValidDocName } from './protocol.ts'
+export { MAX_OPS_PER_FRAME, MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, isValidDocName } from './protocol.ts'
 export type {
   AckMessage,
   ClientMessage,

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect } from 'vitest'
-import { Doc, PROTOCOL_VERSION, decode, fugueMaxIntegrate, mulberry32, randInt } from '@dipper/core'
+import { Doc, PROTOCOL_VERSION, decode, fugueMaxIntegrate, mulberry32, packOps, randInt } from '@dipper/core'
 import type { Integrate, Op, ServerMessage } from '@dipper/core'
 import type { Connection } from '../src/relay.ts'
 import type { LogEntry, OpLogStore } from '../src/store/types.ts'
@@ -26,7 +26,23 @@ export class Conn implements Connection {
   }
 }
 
-export const frame = (body: object, algorithm = 'fuguemax'): string => JSON.stringify({ v: PROTOCOL_VERSION, algorithm, ...body })
+/** A frame that names an algorithm, which only `hello` and `welcome` may. */
+export const tagged = (body: object, algorithm: string): string => JSON.stringify({ v: PROTOCOL_VERSION, algorithm, ...body })
+
+export const frame = (body: object, algorithm = 'fuguemax'): string => {
+  const b = body as { t?: string; ops?: unknown }
+  // Only the handshake names the algorithm. Ops go out as runs. Ops a test made malformed on purpose go out as they are.
+  const named = b.t === 'hello' || b.t === 'welcome' ? { algorithm } : {}
+  let ops = {}
+  if (Array.isArray(b.ops)) {
+    try {
+      ops = { ops: packOps(b.ops as Op[]) }
+    } catch {
+      ops = {}
+    }
+  }
+  return JSON.stringify({ v: PROTOCOL_VERSION, ...named, ...body, ...ops })
+}
 
 /**
  * Three replicas insert, delete and merge at random. `ops` is every op in the

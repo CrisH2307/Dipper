@@ -3,7 +3,7 @@ import { Doc, PROTOCOL_VERSION } from '@dipper/core'
 import type { PresenceState } from '@dipper/core'
 import { Relay } from '../src/relay.ts'
 import { MemoryStores } from '../src/store/memory.ts'
-import { Conn, frame } from './helpers.ts'
+import { Conn, frame, tagged } from './helpers.ts'
 
 const setup = () => {
   const stores = new MemoryStores()
@@ -18,7 +18,7 @@ const setup = () => {
   return { relay, stores, join, say }
 }
 
-const presence = (agent: string, state: PresenceState | null) => ({ v: PROTOCOL_VERSION, algorithm: 'fuguemax', t: 'presence', agent, state })
+const presence = (agent: string, state: PresenceState | null) => ({ v: PROTOCOL_VERSION, t: 'presence', agent, state })
 const at = (seq: number): PresenceState => ({ head: { agent: 'ann', seq }, anchor: { agent: 'ann', seq } })
 
 describe('relay presence', () => {
@@ -88,8 +88,8 @@ describe('relay presence', () => {
     say(early, 'eve', at(0))
     expect(early.take()).toEqual([expect.objectContaining({ t: 'error', code: 'not-ready' })])
 
-    say(b, 'bob', at(0), 'rga')
-    expect(b.take()).toEqual([expect.objectContaining({ t: 'error', code: 'algorithm-mismatch' })])
+    relay.receive(b, tagged({ t: 'presence', agent: 'bob', state: at(0) }, 'rga'))
+    expect(b.take()).toEqual([expect.objectContaining({ t: 'error', code: 'bad-message' })])
     relay.close()
   })
 })

@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, isValidDocName } from '../src/index.ts'
+import { Doc, MAX_OPS_PER_FRAME, MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, assertOpShape, cleanTitle, decode, encode, isValidDocName } from '../src/index.ts'
 import type { ErrorCode, Message } from '../src/index.ts'
+import { histories } from './histories.ts'
 
+/** The handshake: `hello` and `welcome` name the algorithm. */
 const base = { v: PROTOCOL_VERSION, algorithm: 'fuguemax' } as const
+/** Every other frame. */
+const plain = { v: PROTOCOL_VERSION } as const
 
 const codeOf = (raw: string): ErrorCode | 'ok' => {
   try {
@@ -22,14 +26,14 @@ describe('protocol', () => {
       { ...base, t: 'hello', doc: 'notes', agent: 'ann', version: { ann: 3 } },
       { ...base, t: 'welcome', doc: 'notes', version: { ann: 3, bob: 1 }, ops, meta: { title: 'Kế hoạch' } },
       { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } },
-      { ...base, t: 'meta', title: 'Notes for Monday' },
-      { ...base, t: 'delete' },
-      { ...base, t: 'ping' },
-      { ...base, t: 'pong' },
-      { ...base, t: 'error', code: 'gone', message: 'document notes was deleted' },
-      { ...base, t: 'ops', ops },
-      { ...base, t: 'ack', version: { ann: 3 } },
-      { ...base, t: 'error', code: 'algorithm-mismatch', message: 'this document uses rga' },
+      { ...plain, t: 'meta', title: 'Notes for Monday' },
+      { ...plain, t: 'delete' },
+      { ...plain, t: 'ping' },
+      { ...plain, t: 'pong' },
+      { ...plain, t: 'error', code: 'gone', message: 'document notes was deleted' },
+      { ...plain, t: 'ops', ops },
+      { ...plain, t: 'ack', version: { ann: 3 } },
+      { ...plain, t: 'error', code: 'algorithm-mismatch', message: 'this document uses rga' },
     ]
     for (const m of messages) expect(decode(encode(m))).toEqual(m)
   })
@@ -46,9 +50,121 @@ describe('protocol', () => {
     expect(codeOf(JSON.stringify({ t: 'ops', algorithm: 'rga', ops: [] }))).toBe('unsupported-version')
   })
 
-  it('requires the algorithm tag on every message', () => {
-    expect(codeOf(JSON.stringify({ v: PROTOCOL_VERSION, t: 'ops', ops: [] }))).toBe('bad-message')
-    expect(codeOf(JSON.stringify({ ...base, algorithm: '', t: 'ops', ops: [] }))).toBe('bad-message')
+  it('requires the algorithm in hello and welcome, and takes it in no other frame', () => {
+    const hello = { t: 'hello', doc: 'notes', agent: 'ann', version: {} }
+    const welcome = { t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } }
+    for (const handshake of [hello, welcome]) {
+      expect(codeOf(JSON.stringify({ ...base, ...handshake }))).toBe('ok')
+      expect(codeOf(JSON.stringify({ ...plain, ...handshake }))).toBe('bad-message')
+      expect(codeOf(JSON.stringify({ ...base, algorithm: '', ...handshake }))).toBe('bad-message')
+    }
+    const later: object[] = [
+      { t: 'ops', ops: [] },
+      { t: 'ack', version: {} },
+      { t: 'error', code: 'gap', message: 'x' },
+      { t: 'presence', agent: 'ann', state: null },
+      { t: 'meta', title: 'Plan' },
+      { t: 'delete' },
+      { t: 'ping' },
+      { t: 'pong' },
+    ]
+    for (const frame of later) {
+      expect(codeOf(JSON.stringify({ ...plain, ...frame })), JSON.stringify(frame)).toBe('ok')
+      expect(codeOf(JSON.stringify({ ...base, ...frame })), JSON.stringify(frame)).toBe('bad-message')
+    }
+  })
+
+  it('leaves the algorithm out of every frame but the handshake when it writes one', () => {
+    const d = new Doc('ann')
+    const tagged: Message[] = [
+      { ...base, t: 'ops', ops: d.insert(0, 'a') },
+      { ...base, t: 'ack', version: { ann: 1 } },
+      { ...base, t: 'ping' },
+      { ...base, t: 'error', code: 'gap', message: 'x' },
+    ]
+    for (const m of tagged) {
+      expect(encode(m)).not.toContain('algorithm')
+      expect(decode(encode(m))).not.toHaveProperty('algorithm')
+    }
+    expect(JSON.parse(encode({ ...base, t: 'hello', doc: 'notes', agent: 'ann', version: {} }))).toMatchObject({ algorithm: 'fuguemax' })
+    expect(JSON.parse(encode({ ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } }))).toMatchObject({ algorithm: 'fuguemax' })
+  })
+
+  it('sends ops as runs: a typed word is one run on the wire and comes back as its ops', () => {
+    const d = new Doc('ann')
+    const ops = d.insert(0, 'hello')
+    const raw = encode({ ...plain, t: 'ops', ops })
+    expect(raw).toBe(`{"v":${PROTOCOL_VERSION},"t":"ops","ops":[{"a":"ann","s":0,"l":1,"i":0,"p":[],"t":"hello","ol":null}]}`)
+    expect(decode(raw)).toEqual({ ...plain, t: 'ops', ops })
+    const more = [...d.insert(5, '!'), ...d.delete(2, 2)]
+    const welcome = encode({ ...base, t: 'welcome', doc: 'notes', version: {}, ops: [...ops, ...more], meta: { title: null } })
+    expect((JSON.parse(welcome) as { ops: unknown[] }).ops).toEqual([
+      { a: 'ann', s: 0, l: 1, i: 0, p: [], t: 'hello!', ol: null },
+      { a: 'ann', s: 6, l: 7, i: 2, d: 2, n: 2 },
+    ])
+    expect(decode(welcome)).toMatchObject({ ops: [...ops, ...more] })
+  })
+
+  it('carries the ops of random histories unchanged, in ops frames and in a welcome', () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      for (const ops of histories(seed)) {
+        expect(decode(encode({ ...plain, t: 'ops', ops }))).toEqual({ ...plain, t: 'ops', ops })
+        const welcome: Message = { ...base, t: 'welcome', doc: 'notes', version: {}, ops, meta: { title: null } }
+        expect(decode(encode(welcome))).toEqual(welcome)
+      }
+    }
+  })
+
+  it('hands back only ops that are well formed, for every run it accepts', () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      for (const ops of histories(seed)) {
+        const message = decode(encode({ ...plain, t: 'ops', ops }))
+        if (message.t === 'ops') for (const op of message.ops) expect(() => assertOpShape(op)).not.toThrow()
+      }
+    }
+    // Half of a character pair is an op a document can make. It travels alone.
+    const half = decode(`{"v":${PROTOCOL_VERSION},"t":"ops","ops":[{"a":"ann","s":0,"l":1,"i":0,"p":[],"t":"\\ud83d","ol":null}]}`)
+    expect(half).toMatchObject({ ops: [{ kind: 'ins', content: '\ud83d' }] })
+  })
+
+  it('rejects a frame whose runs are malformed, and says so for the frame', () => {
+    const run = { a: 'ann', s: 3, l: 4, i: 0, t: 'abc' }
+    const bad: unknown[] = [
+      [{ ...run, t: '' }],
+      [{ ...run, d: 1 }],
+      [{ ...run, o: 'sheet' }],
+      [run, { ...run, s: -1 }],
+      [{ kind: 'ins', id: { agent: 'ann', seq: 0 }, parents: [], lamport: 1, pos: 0, content: 'a', originLeft: null, originRight: null }],
+      [null],
+      'runs',
+    ]
+    for (const ops of bad) {
+      expect(codeOf(JSON.stringify({ ...plain, t: 'ops', ops })), JSON.stringify(ops)).toBe('bad-message')
+      expect(codeOf(JSON.stringify({ ...base, t: 'welcome', doc: 'notes', version: {}, ops, meta: { title: null } })), JSON.stringify(ops)).toBe('bad-message')
+    }
+  })
+
+  it('reads at most the number of ops it is told to, counted before any op is made', () => {
+    const d = new Doc('ann')
+    const raw = encode({ ...plain, t: 'ops', ops: d.insert(0, 'x'.repeat(100)) })
+    expect(decode(raw, 100)).toMatchObject({ t: 'ops' })
+    expect(() => decode(raw, 99)).toThrow(ProtocolError)
+    // A few bytes that stand for a million deletes are turned away, not unpacked.
+    const huge = JSON.stringify({ ...plain, t: 'ops', ops: [{ a: 'ann', s: 5, l: 6, i: 0, d: ['bob', 0], n: 1_000_000 }] })
+    expect(() => decode(huge, MAX_OPS_PER_FRAME)).toThrow(ProtocolError)
+    const two = JSON.stringify({ ...plain, t: 'ops', ops: [{ a: 'ann', s: 5, l: 6, i: 0, d: ['bob', 0], n: 60 }, { a: 'ann', s: 65, l: 66, i: 0, d: ['bob', 60], n: 60 }] })
+    expect(decode(two, 120)).toMatchObject({ t: 'ops' })
+    expect(() => decode(two, 119)).toThrow(ProtocolError)
+    expect(MAX_OPS_PER_FRAME).toBeGreaterThanOrEqual(500)
+  })
+
+  it('is version 7: a number is never used for two forms', () => {
+    expect(PROTOCOL_VERSION).toBe(7)
+  })
+
+  it('refuses a frame of the version before, whatever it holds', () => {
+    const old = { v: PROTOCOL_VERSION - 1, algorithm: 'fuguemax', t: 'ops', ops: [] }
+    expect(codeOf(JSON.stringify(old))).toBe('unsupported-version')
   })
 
   it('rejects malformed fields', () => {
@@ -62,18 +178,18 @@ describe('protocol', () => {
       { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: {} },
       { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: '' } },
       { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: ' padded ' } },
-      { ...base, t: 'meta' },
-      { ...base, t: 'meta', title: 7 },
-      { ...base, t: 'meta', title: '' },
-      { ...base, t: 'meta', title: '   ' },
-      { ...base, t: 'meta', title: 'two\nlines' },
-      { ...base, t: 'meta', title: 'x'.repeat(MAX_TITLE_LENGTH + 1) },
-      { ...base, t: 'ops', ops: [{ kind: 'ins' }] },
-      { ...base, t: 'ops' },
-      { ...base, t: 'ack', version: { ann: 1.5 } },
-      { ...base, t: 'error', code: 1, message: 'x' },
-      { ...base, t: 'unknown' },
-      { ...base },
+      { ...plain, t: 'meta' },
+      { ...plain, t: 'meta', title: 7 },
+      { ...plain, t: 'meta', title: '' },
+      { ...plain, t: 'meta', title: '   ' },
+      { ...plain, t: 'meta', title: 'two\nlines' },
+      { ...plain, t: 'meta', title: 'x'.repeat(MAX_TITLE_LENGTH + 1) },
+      { ...plain, t: 'ops', ops: [{ kind: 'ins' }] },
+      { ...plain, t: 'ops' },
+      { ...plain, t: 'ack', version: { ann: 1.5 } },
+      { ...plain, t: 'error', code: 1, message: 'x' },
+      { ...plain, t: 'unknown' },
+      { ...plain },
     ]
     for (const m of bad) expect(codeOf(JSON.stringify(m)), JSON.stringify(m)).toBe('bad-message')
   })
@@ -104,12 +220,12 @@ describe('protocol', () => {
   })
 
   it('carries presence with a caret or with null for leaving', () => {
-    const here = { ...base, t: 'presence', agent: 'ann', state: { head: { agent: 'bob', seq: 3 }, anchor: null } }
+    const here = { ...plain, t: 'presence', agent: 'ann', state: { head: { agent: 'bob', seq: 3 }, anchor: null } }
     expect(decode(JSON.stringify(here))).toEqual(here)
     expect(codeOf(JSON.stringify({ ...here, state: null }))).toBe('ok')
     expect(codeOf(JSON.stringify({ ...here, agent: '' }))).toBe('bad-message')
     expect(codeOf(JSON.stringify({ ...here, state: { head: 1, anchor: null } }))).toBe('bad-message')
-    expect(codeOf(JSON.stringify({ ...base, t: 'presence', agent: 'ann' }))).toBe('bad-message')
+    expect(codeOf(JSON.stringify({ ...plain, t: 'presence', agent: 'ann' }))).toBe('bad-message')
   })
 
   it('takes a title in any language, trims it, and counts characters, not bytes', () => {
@@ -130,7 +246,7 @@ describe('protocol', () => {
   })
 
   it('reads a meta message with a title that is not trimmed yet, and leaves the trimming to the relay', () => {
-    const meta = { ...base, t: 'meta', title: '  Plan  ' }
+    const meta = { ...plain, t: 'meta', title: '  Plan  ' }
     expect(decode(JSON.stringify(meta))).toEqual(meta)
   })
 })

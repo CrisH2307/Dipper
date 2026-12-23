@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, MAX_RUN_OPS, TreeStore, assertOpShape, assertRunShape, encodeRuns, isInsertRun, mulberry32, opsOfRun, packOps, randInt, runLength, splitRun } from '../src/index.ts'
+import { MAX_RUN_OPS, TreeStore, assertOpShape, assertRunShape, encodeRuns, isInsertRun, mulberry32, opsOfRun, packOps, randInt, runLength, splitRun } from '../src/index.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, OpRun } from '../src/index.ts'
+import { histories } from './histories.ts'
 
 const id = (agent: string, seq: number): Id => ({ agent, seq })
 const unpack = (runs: readonly OpRun[]): Op[] => runs.flatMap((run) => [...opsOfRun(run)])
@@ -27,39 +28,6 @@ const erased = (agent: string, seq: number, target: Id, pos: number, extra: Part
   target,
   ...extra,
 })
-
-const WORDS = ['a', 'hello', ' the quick fox', 'né', '😀', 'x😀y', '\n', 'zz']
-
-/**
- * Three replicas that type words, press Backspace and Delete, delete
- * selections, and merge now and then. Returns the log of each, which is a
- * causal order.
- */
-const histories = (seed: number, steps = 60): Op[][] => {
-  const rand = mulberry32(seed)
-  const docs = ['ann', 'bob', 'cy'].map((agent) => new Doc(agent))
-  for (let step = 0; step < steps; step++) {
-    const doc = docs[randInt(rand, docs.length)]!
-    const roll = randInt(rand, 10)
-    if (roll < 4 || doc.length === 0) {
-      doc.insert(randInt(rand, doc.length + 1), WORDS[randInt(rand, WORDS.length)]!)
-    } else if (roll < 6) {
-      // Backspace, a few times, each press its own call as an editor makes it.
-      let caret = 1 + randInt(rand, doc.length)
-      for (let n = 1 + randInt(rand, 4); n > 0 && caret > 0; n--) doc.delete(--caret)
-    } else if (roll < 7) {
-      // The Delete key, a few times.
-      const at = randInt(rand, doc.length)
-      for (let n = 1 + randInt(rand, 4); n > 0 && at < doc.length; n--) doc.delete(at)
-    } else if (roll < 8) {
-      const at = randInt(rand, doc.length)
-      doc.delete(at, 1 + randInt(rand, Math.min(6, doc.length - at)))
-    } else {
-      doc.mergeFrom(docs[randInt(rand, docs.length)]!)
-    }
-  }
-  return docs.map((doc) => [...doc.allOps()])
-}
 
 const SEEDS = Array.from({ length: 200 }, (_, n) => n + 1)
 
@@ -260,6 +228,9 @@ describe('assertRunShape', () => {
       { ...insert, p: [2, ['bob', 0]], ol: null, or: 1 },
       { ...insert, p: [], ol: 1 },
       { ...remove, d: ['bob', 0], n: MAX_RUN_OPS },
+      // Half of a character pair, alone: an op a document can make, so it has a form.
+      { ...insert, t: '\ud83d' },
+      { ...insert, t: '\ude00' },
     ]
     for (const run of good) expect(() => assertRunShape(run)).not.toThrow()
   })

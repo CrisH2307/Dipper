@@ -209,13 +209,13 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 - `Snapshot` is `{algorithm, version, heads, maxLamport, runs}`. A run packs typed text of one agent, with a list of
   visible and deleted lengths. Tombstones stay in runs because later ops may name them.
 
-### 5.3 Wire protocol (version 6)
+### 5.3 Wire protocol (version 7)
 
 | Message | From | Fields | Meaning |
 | --- | --- | --- | --- |
 | `hello` | client | `doc, agent, version` | What I have |
 | `welcome` | relay | `doc, version, ops, meta, snapshot?, startOver?` | What you lack, what I have, and the document's title (`meta.title`, null when it has none). With `startOver: true`: you are behind the base, start over from this snapshot and these ops (B4, version 6) |
-| `ops` | both | `ops` | New ops |
+| `ops` | both | `ops` | New ops, written as runs: a typed stretch is one entry (version 7, `docs/DESIGN.md`, "Ops as runs"). The `ops` of a `welcome` are runs too |
 | `ack` | relay | `version` | These are in my log |
 | `presence` | both | `agent, state` | Caret and selection as anchors, or null when gone |
 | `meta` | both | `title` | From a client: rename the document. From the relay: the title is now this, sent to everyone in the document (B24, version 3) |
@@ -224,8 +224,9 @@ can replace it later without touching the relay (`docs/PLAN.md`, section 2).
 | `delete` | client | none | Delete the document this connection has open, for everyone. The relay answers every session in it with the error `gone` (B26, version 4) |
 | `error` | relay | `code, message` | `bad-message`, `unsupported-version`, `algorithm-mismatch`, `agent-in-use`, `not-ready`, `gap`, `gone` (the document was deleted) |
 
-Every message carries `v` (protocol version) and `algorithm`. A peer on another version is refused, not half
-understood. The build plan adds `token` in `hello` (B6), which bumps the
+Every message carries `v` (protocol version). `hello` and `welcome` also carry `algorithm`, and no other frame
+does since version 7: the handshake ties a connection to one document and one ordering. A peer on another version
+is refused, not half understood. The build plan adds `token` in `hello` (B6), which bumps the
 version. A page that gets an answer in another version stops and says to reload (B2): it does not retry.
 
 ## 6. Deep dives
@@ -543,7 +544,7 @@ every page load makes a new ID.
 
 | # | Limit | Dipper today | What would fix it |
 | --- | --- | --- | --- |
-| 1 | An op is large on the wire and in the log | About 205 bytes per op with replica IDs of 3 characters, about 231 with the 12 characters the pages use. Measured here on one machine (B28): one edit sends 278.6 bytes, Yjs 24.3, Loro 93.9. Their numbers: Yjs 29, the Fugue authors' TypeScript version 46. The log of automerge-paper is 53.2 MB; Automerge stores that document with its full history in 129 KB | B8, compact ops. The largest measured gap |
+| 1 | An op is large on the wire and in the log | About 205 bytes per op with replica IDs of 3 characters, about 231 with the 12 characters the pages use. Measured here on one machine (B28): one edit sends 278.6 bytes, Yjs 24.3, Loro 93.9. Since protocol 7 (B34, part 2) one edit sends 93.9 bytes; the log and the memory are as before until the later parts. Their numbers: Yjs 29, the Fugue authors' TypeScript version 46. The log of automerge-paper is 53.2 MB; Automerge stores that document with its full history in 129 KB | B8, compact ops. The largest measured gap |
 | 2 | A tab keeps one object per op | About 300 bytes per op. 79.3 MB for automerge-paper, of which the text structure is 5.6 MB. Measured here next to Yjs (B28): heap after all edits 75.0 MB, Yjs 3.66 to 4.00 MB. A tab that joins from a snapshot starts small and then grows | B8, then keep ops as runs (NFR25) |
 | 3 | The join message is one frame | About 18 bytes per visible character as JSON. 1,000,000 characters would be about 18 MB, parsed in one go | B29, after B8 shrinks it |
 | 4 | Tombstones stay forever | 42 percent of the items in automerge-paper, stored inside runs. Their text is 4.3 percent of the snapshot and 1.3 MB of the store (B7) | Nothing planned: B7 measured that dropping the text pays little. Section 6.4 |

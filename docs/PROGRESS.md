@@ -712,3 +712,21 @@ Three things the plan did not spell out are in `docs/DESIGN.md`, "Ops as runs", 
 Checked: `npm run build`, `npm run typecheck`, `npm test` (56 files, 902 tests, 64 of them new), `npm run fuzz` (10,000 seeds for each ordering). 55 faults were planted in the new file one at a time: 50 caught at once, 4 after tests were added, and 1 changes nothing that can be seen. `npm run bench` before and after: no difference this machine can show.
 
 Not checked: nothing uses a run yet, so no byte on the wire or on disk has changed and no target was measured. That starts with part 2.
+
+## Smaller edits, part 2, first step: edits are sent in the new form, B34 (2026-12-22)
+
+What changes for a person using Dipper: nothing to see. Typing sends about a third of the bytes it did. A tab that was opened before the relay was updated is told to reload once.
+
+What it is for: part 1 added the new form. This step puts it on the wire, between the browser and the relay. The files the relay keeps are not changed yet. That is the next step, on its own, so that the wire and the disk do not change in one PR.
+
+What was built:
+
+- The protocol is version 7. A frame with edits carries runs. Only the first two frames of a connection name the ordering.
+- The relay reads at most 16,384 edits from one frame, counted before it builds them. Without that, a few bytes could ask it for a million objects.
+- Someone who joins later gets a word as one entry, even if it was typed one key at a time.
+
+Measured (`npm run bench:yardstick`): one typed character of the long test document is 93.9 bytes on the wire, was 278.6. Yjs sends 24.3, so Dipper is at 3.9 times Yjs. The target was at most 4. With two writers: 96.1 bytes, was 289.0. The relay's own speed test runs about 1.3 times faster, because the frames it reads are smaller.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (56 files, 914 tests), `npm run fuzz` (10,000 seeds for each ordering). 19 faults planted, 18 caught at once, 1 after a test was added.
+
+Not checked: a real browser against the new relay, which only the browser tests on GitHub do. Memory of a tab, which part 3 changes. Cris's Mac.

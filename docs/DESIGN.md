@@ -980,7 +980,7 @@ What part 1 guarantees:
 
 Three points the plan did not spell out, found while building:
 
-- **Half of a character pair is never joined.** `assertOpShape` accepts an insert of one lone surrogate. Two of them side by side in one text would read back as one character, so `packOps` keeps such an op by itself. `assertRunShape` rejects it, as the snapshot's check already rejects such text. Whether the wire should accept it is a question for part 2.
+- **Half of a character pair is never joined.** `assertOpShape` accepts an insert of one lone surrogate. Two of them side by side in one text would read back as one character, so `packOps` keeps such an op by itself. Since part 2 `assertRunShape` accepts it alone, as a run of one, and rejects it inside a longer text: the wire has to carry every op a document can make. The snapshot's check still rejects such text, which is older than this work and not changed by it.
 - **A position is never negative in a run.** `assertOpShape` only asks for a whole number. No `Doc` makes a negative one.
 - **A run holds at most 1,048,576 ops**, also when `packOps` builds it: a longer stretch becomes two runs.
 
@@ -995,6 +995,25 @@ Tests of part 1 (`packages/core/test/run.test.ts`, 64 tests):
 - 36 malformed runs are rejected, 7 at the edges are accepted.
 - The one rule: 100 random lists of items give the same stretches in the tree store, in `encodeRuns` and in `packOps`. A fault planted in the tree store's or the snapshot's call makes it fail.
 - 55 faults were planted in `run.ts` one at a time. The tests caught 50 at once. Four were missed, tests were added, and they are caught now. The last one changes nothing that can be seen: a run with both text and a target is still rejected, by the check for unknown fields.
+
+**Part 2 of 4, first step: the wire** (`packages/core/src/protocol.ts`). Protocol version 7. Part 2 is built as two PRs, the wire first and the log second, so that the format on the wire and the format on disk change one at a time. The log on disk is not touched by this step.
+
+What it does:
+
+- `encode` packs the ops of an `ops` frame and of a `welcome` into runs. `decode` checks the runs and hands back the ops they stand for. The relay, the sync client and every test keep working with one op per character, so nothing else had to change shape.
+- `algorithm` is written in `hello` and `welcome` only. `decode` refuses it in any other frame, so the 23 bytes cannot creep back. The relay no longer compares it frame by frame, and the client checks it on the `welcome`.
+- **The relay reads at most 16,384 ops from one frame** (`MAX_OPS_PER_FRAME`), counted from the runs before any op is made. A run is short however many ops it stands for: a frame of 73 bytes can name a million deletes, and without the limit the relay would build a million objects before it could refuse them. The sync client sends 500 per frame. A client reads any number from its relay, since a `welcome` can be long.
+- A `welcome` is packed over all its ops at once, so a late joiner gets a word as one run even if it was typed one key press per frame.
+
+What it guarantees: for every list of ops that `assertOpShape` accepts and whose positions are not negative, `decode(encode(message))` gives the same ops, in `ops` frames and in a `welcome`. Every op that `decode` hands back passes `assertOpShape`.
+
+Cost: packing and unpacking are in step with the ops of the frame. The relay unpacks what it reads and packs what it sends, which is new work, and the frames it parses are far smaller. `npm run bench:relay`, 320,000 ops in frames of 500, run in turns: 2,238 and 2,372 ms with the change, 3,185 ms without. So the relay got faster here, about 1.3 to 1.4 times, on this machine.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: the wire"): one edit of automerge-paper is 93.9 bytes on the wire, was 278.6. That is 3.9 times Yjs, under the target of 4.
+
+Tests: `packages/core/test/protocol.test.ts` (the exact bytes of a typed word, 60 seeded histories through `ops` frames and through a `welcome`, malformed runs, the algorithm in and out of the handshake, the limit per frame counted across runs, the version number) and `packages/server/test/relay.test.ts`, "ops on the wire" (five key presses passed on as five runs and welcomed as one, a frame over the limit refused with nothing logged, a frame at the limit taken, version 6 refused). 19 faults were planted in the protocol, the run check, the relay and the client. 18 were caught at once. The last was the version number left at 6, which no test pinned. One does now.
+
+Not changed by this step: the relay's log, its check of each op, a document's own history, unsent edits in the browser. A page that was loaded before the relay was updated speaks version 6 and is told to reload.
 
 ## Tooling
 
