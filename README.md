@@ -93,7 +93,7 @@ Other commands:
 | `npm run bench:editor` | Times the CodeMirror binding on large documents, without a browser. |
 | `npm run bench:relay` | Times the relay and its file store under one large paste, and a join afterwards. Then shows what is on disk, and how long a document takes to open, with and without the cut of the log. |
 | `npm run bench:load` | Load test: 10, 50 and 100 clients in one document on the real relay. Takes about 4 minutes. |
-| `npm run bench:join` | Opens a large made up document with a real relay and a real sync client in one program, and prints the longest pause on each side. 200,000 characters by default, about 20 seconds. Add `-- --chars 1000000` for the large case: about 3 minutes and 3 GB of memory. |
+| `npm run bench:join` | Opens a large made up document with a real relay and a real sync client in one program, and prints the longest pause on each side. 200,000 characters by default, about 20 seconds. Add `-- --chars 1000000` for the large case: about 3 minutes and 2 GB of memory. |
 | `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
 

@@ -20,7 +20,8 @@
  *
  *   node --expose-gc packages/server/bench/join.ts [--chars 200000,1000000] [--rounds 3] [--part-bytes 262144]
  *
- * 1,000,000 characters need about a minute to make and about 3 GB of memory.
+ * 1,000,000 characters take about 3 minutes with three rounds. The process
+ * peaked at 1.96 GB of memory in one measured run, with a heap limit of 4,096 MB.
  */
 import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
