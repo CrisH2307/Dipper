@@ -1316,6 +1316,63 @@ Everything that fails gets the same 404, so an answer never tells what exists ou
 
 **Not built:** compression (the page's script is 279 kB as sent, 91 kB if it were gzipped), HTTP/2, a "not modified" answer for `index.html` (1.9 kB each load), a start script that builds and serves in one command (B16), limits on sockets and requests (B14).
 
+## Links that carry a key (B6)
+
+Brief B6. Until now the relay opened every document for anyone who could reach it. That is right on one machine and wrong on the internet. The options and the choice are in `docs/SYSTEM-DESIGN.md`, 6.5: no accounts and no database, a link says what it allows and the relay checks a signature.
+
+Built in three parts. Part 1 is the check itself. Nothing switches it on yet, so apart from the protocol version nothing changes for `npm run dev`.
+
+### Part 1 of 3: the token, the roles and the relay's check (`server/src/auth.ts`, `server/src/relay.ts`, `core/src/protocol.ts`)
+
+**A token says which document, which role and until when.**
+
+```
+token     = payload "." signature
+payload   = base64url(JSON {doc, role, exp})        exp: seconds since 1970
+signature = base64url(HMAC-SHA256(key, payload))
+```
+
+About 130 characters. The key is a secret only the person who runs the relay holds. Anyone can read the payload, nobody without the key can make a signature that fits, and the relay keeps no list of tokens. `node:crypto` does the work: no new dependency.
+
+**The signature is over the payload as it was sent.** The relay never has to rebuild the JSON in one exact form before it checks, which is where such schemes usually go wrong. And the payload is read only after the signature passed, so nothing a stranger wrote is ever parsed.
+
+**One written form only.** Node reads base64 loosely: it skips letters it does not know, and the last letter of a signature has two bits that mean nothing, so several texts stand for the same bytes. The check takes only the text `makeToken` would write. A token is then one string, and two different strings are never the same token.
+
+**Compared in constant time** (`timingSafeEqual`), so the time an answer takes tells nothing about the right signature.
+
+**Three roles.**
+
+| Role | May |
+| --- | --- |
+| `read` | See the text, the title and the carets, and show its own caret |
+| `write` | Also edit and rename |
+| `owner` | Also delete the document |
+
+Delete is its own role because it turns everyone away, and a link for writing gets passed around. `mayEdit` and `mayDelete` in the core say what a role may do, in one place for the relay and the page.
+
+**The relay checks first, before it touches the document.** A hello is judged before the document is looked up or read from disk. A stranger then learns nothing about a document, not even that it exists or was deleted, and costs the relay no disk work. A test counts the opens of the store: zero.
+
+**Three answers, all with the new error code `forbidden`.** No token: "this document opens only with a link that carries a key". A token that ran out: "this link ran out. Ask for a new one". Anything else: "not valid", with no word on what was wrong with it. Saying that a link ran out gives nothing away, because its signature was right, and it tells a friend what to do.
+
+**What a role may not do ends the connection.** A reader that sends ops, or a writer that sends a delete, gets `forbidden` and is closed, and nothing is logged. The page of a reader never sends ops, so such a frame is not a slip to forgive.
+
+**The welcome says the role** (`role`), so the page can offer only what will be taken. That is for the person's sake. The relay refuses the rest whatever a page does.
+
+**The relay holds no key and no clock.** It is handed a function (`access`) that judges a hello. `accessWith(key, now)` makes one from a key and a clock. Tests hand in their own. With no function the relay behaves as before: everyone may do everything, and a welcome names no role.
+
+**The key must be at least 32 characters.** A key is guessed offline against any one link, so its length is the whole defence. An error about the key never shows the key.
+
+**Protocol 9.** A hello may carry `token`, a welcome may say `role`, and `forbidden` exists. The token goes in the hello and not in the address of the socket, so it is not written into the logs of a proxy. The protocol checks only its length (at most 1,024 characters): what a token means is the relay's business.
+
+**What this does not do.**
+
+- One link cannot be taken back. Every link made with a key is good until it runs out or the key is changed, and a new key ends all links at once.
+- A link is all it takes: whoever has it has its role. There are no people here, only links.
+- A connection that is open when its link runs out stays open until it drops. The next hello is refused.
+- A reader gets the whole document as every client does, with the text that was deleted from it.
+
+**Tests.** `packages/server/test/auth.test.ts` (15 tests): a good token for each role, another document, running out to the millisecond, a changed payload, a changed, cut or lengthened signature, another key, the second written form, a token that is too long though all of it is signed, fifteen payloads that are signed and wrong, the key's length. `packages/server/test/access.test.ts` (10 tests): the three refusals and no open of the store, a deleted document, what each role may and may not do, a relay with no check. `packages/core/test/protocol.test.ts` (4 new tests). Written before the code, except the tests added after planted faults showed gaps.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
