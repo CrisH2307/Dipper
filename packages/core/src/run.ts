@@ -1,0 +1,324 @@
+import { idEquals, isValidAgent } from './id.ts'
+import type { DeleteOp, Id, InsertOp, Op } from './types.ts'
+
+/**
+ * Where a stretch of items begins: the first item's agent, seq and lamport,
+ * and the right origin all its items share. A run of the tree store, a run of
+ * a snapshot and an insert run of ops all have these four.
+ */
+export interface StretchStart {
+  readonly agent: string
+  readonly seq: number
+  readonly lamport: number
+  readonly originRight: Id | null
+}
+
+/**
+ * The run rule for items. True when the item `(agent, seq, lamport,
+ * originLeft, originRight)` directly continues a stretch of `len` items that
+ * began at `start`: same agent, seq and lamport both one more than the last
+ * item's, the last item as its left origin, and the same right origin.
+ * Typing produces exactly this.
+ *
+ * The tree store, the snapshot and `packOps` all call this one function, so
+ * what counts as "typed in one go" cannot differ between them
+ * (docs/DESIGN.md, "Ops as runs", "The run rule").
+ */
+export const continuesStretch = (
+  start: StretchStart,
+  len: number,
+  agent: string,
+  seq: number,
+  lamport: number,
+  originLeft: Id | null,
+  originRight: Id | null,
+): boolean =>
+  agent === start.agent &&
+  seq === start.seq + len &&
+  lamport === start.lamport + len &&
+  originLeft !== null &&
+  originLeft.agent === agent &&
+  originLeft.seq === seq - 1 &&
+  idEquals(start.originRight, originRight)
+
+/** An ID inside a run: `[agent, seq]`, or the bare seq when the agent is the run's own. */
+export type RunRef = number | readonly [agent: string, seq: number]
+
+interface RunBase {
+  /** Agent of every op in the run. */
+  readonly a: string
+  /** Seq of the first op. Op `k` has seq `s + k`. */
+  readonly s: number
+  /** Lamport timestamp of the first op. Op `k` has `l + k`. */
+  readonly l: number
+  /** `pos` of the first op. */
+  readonly i: number
+  /** Parents of the first op. Left out when they are the one op before it of the same agent. Every later op has the op before it as its only parent. */
+  readonly p?: readonly RunRef[]
+}
+
+/** Typed text: one insert per code point of `t`, each right of the one before. */
+export interface InsertRun extends RunBase {
+  readonly t: string
+  /** Left origin of the first op. Left out when it is the op before it of the same agent. */
+  readonly ol?: RunRef | null
+  /** Right origin of every op. Left out when it is null, the end of the document. */
+  readonly or?: RunRef
+}
+
+/** Deletes of `n` characters of one agent, counting up (the Delete key, a selection) or down (Backspace). */
+export interface DeleteRun extends RunBase {
+  /** Target of the first op. */
+  readonly d: RunRef
+  /** How many ops. Left out when 1. */
+  readonly n?: number
+  /** True when each target's seq and each `pos` is one less than the one before. Left out when they count up and `pos` stays. */
+  readonly back?: true
+}
+
+/**
+ * One or more ops of one agent, written once. A single op is a run of one,
+ * so there is one form. A run can be read without any other run, and each run
+ * has exactly one way to be written (docs/DESIGN.md, "Ops as runs").
+ */
+export type OpRun = InsertRun | DeleteRun
+
+/** Most ops in one run. The frame limit of 1 MiB allows an insert run no more, and a delete run gets the same bound. */
+export const MAX_RUN_OPS = 1_048_576
+
+export const isInsertRun = (run: OpRun): run is InsertRun => (run as InsertRun).t !== undefined
+
+const toRef = (agent: string, id: Id): RunRef => (id.agent === agent ? id.seq : [id.agent, id.seq])
+const toId = (agent: string, ref: RunRef): Id => (typeof ref === 'number' ? { agent, seq: ref } : { agent: ref[0], seq: ref[1] })
+const isPrev = (id: Id | null, agent: string, seq: number): boolean => id !== null && id.agent === agent && id.seq === seq - 1
+
+/** Number of code points in a string that holds no lone surrogate. */
+const countCodePoints = (text: string): number => {
+  let n = 0
+  for (let at = 0; at < text.length; at++) {
+    const unit = text.charCodeAt(at)
+    if (unit >= 0xd800 && unit <= 0xdbff) at++
+    n++
+  }
+  return n
+}
+
+/** String index where code point `k` of `text` begins. */
+const offsetOfCodePoint = (text: string, k: number): number => {
+  let at = 0
+  for (let n = 0; n < k; n++) {
+    const unit = text.charCodeAt(at)
+    at += unit >= 0xd800 && unit <= 0xdbff ? 2 : 1
+  }
+  return at
+}
+
+const isLoneSurrogate = (content: string): boolean => content.length === 1 && content.charCodeAt(0) >= 0xd800 && content.charCodeAt(0) <= 0xdfff
+
+/** How many ops a run stands for. */
+export const runLength = (run: OpRun): number => (isInsertRun(run) ? countCodePoints(run.t) : (run.n ?? 1))
+
+/** The run of exactly one op. */
+const runOfOp = (op: Op): OpRun => {
+  const { agent, seq } = op.id
+  const parents = op.parents.length === 1 && isPrev(op.parents[0]!, agent, seq) ? {} : { p: op.parents.map((p) => toRef(agent, p)) }
+  const base = { a: agent, s: seq, l: op.lamport, i: op.pos, ...parents }
+  if (op.kind === 'del') return { ...base, d: toRef(agent, op.target) }
+  return {
+    ...base,
+    t: op.content,
+    ...(isPrev(op.originLeft, agent, seq) ? {} : { ol: op.originLeft === null ? null : toRef(agent, op.originLeft) }),
+    ...(op.originRight === null ? {} : { or: toRef(agent, op.originRight) }),
+  }
+}
+
+/**
+ * Pack ops into runs. The ops keep their order, and `opsOfRun` over the
+ * result gives them back field by field. Two ops next to each other share a
+ * run only under the run rule, so packing never changes what an op says.
+ */
+export const packOps = (ops: Iterable<Op>): OpRun[] => {
+  const runs: OpRun[] = []
+  // The run being built, as the first op, the last op and the count, and for deletes the direction once it is known.
+  let first: Op | null = null
+  let last: Op | null = null
+  let len = 0
+  let text = ''
+  let step: 1 | -1 | 0 = 0
+  const close = (): void => {
+    if (first === null) return
+    const run = runOfOp(first)
+    if (len === 1) runs.push(run)
+    else if (first.kind === 'ins') runs.push({ ...(run as InsertRun), t: text })
+    else runs.push({ ...(run as DeleteRun), n: len, ...(step === -1 ? { back: true as const } : {}) })
+    first = null
+  }
+  for (const op of ops) {
+    if (first !== null && last !== null && len < MAX_RUN_OPS && extendsRun(first, last, len, step, op)) {
+      if (op.kind === 'ins') text += op.content
+      else if (len === 1) step = (op as DeleteOp).target.seq > (last as DeleteOp).target.seq ? 1 : -1
+      last = op
+      len++
+      continue
+    }
+    close()
+    first = op
+    last = op
+    len = 1
+    step = 0
+    text = op.kind === 'ins' ? op.content : ''
+  }
+  close()
+  return runs
+}
+
+/** The run rule for ops: may `op` be the next op of the run that began at `first`, ends at `last` and holds `len` ops? */
+const extendsRun = (first: Op, last: Op, len: number, step: 1 | -1 | 0, op: Op): boolean => {
+  const { agent, seq } = op.id
+  if (op.kind !== first.kind || op.parents.length !== 1 || !isPrev(op.parents[0]!, agent, seq)) return false
+  if (op.kind === 'ins') {
+    const start = first as InsertOp
+    // Half of a character pair stays an op by itself: next to its other half it would read back as one character.
+    if (isLoneSurrogate(op.content) || isLoneSurrogate((last as InsertOp).content)) return false
+    return (
+      op.pos === last.pos + 1 &&
+      continuesStretch({ agent: start.id.agent, seq: start.id.seq, lamport: start.lamport, originRight: start.originRight }, len, agent, seq, op.lamport, op.originLeft, op.originRight)
+    )
+  }
+  const before = (last as DeleteOp).target
+  if (agent !== first.id.agent || seq !== first.id.seq + len || op.lamport !== first.lamport + len || op.target.agent !== before.agent) return false
+  const up = op.target.seq === before.seq + 1 && op.pos === last.pos
+  const down = op.target.seq === before.seq - 1 && op.pos === last.pos - 1
+  return step === 0 ? up || down : step === 1 ? up : down
+}
+
+/** The ops a run stands for, in order, one at a time. */
+export function* opsOfRun(run: OpRun): Generator<Op> {
+  const agent = run.a
+  const firstParents = (): Id[] => (run.p === undefined ? [{ agent, seq: run.s - 1 }] : run.p.map((p) => toId(agent, p)))
+  if (isInsertRun(run)) {
+    const originRight = run.or === undefined ? null : toId(agent, run.or)
+    let k = 0
+    for (const content of run.t) {
+      const seq = run.s + k
+      yield {
+        kind: 'ins',
+        id: { agent, seq },
+        parents: k === 0 ? firstParents() : [{ agent, seq: seq - 1 }],
+        lamport: run.l + k,
+        pos: run.i + k,
+        content,
+        originLeft: k > 0 || run.ol === undefined ? { agent, seq: seq - 1 } : run.ol === null ? null : toId(agent, run.ol),
+        originRight,
+      }
+      k++
+    }
+    return
+  }
+  const target = toId(agent, run.d)
+  const step = run.back === true ? -1 : 1
+  const n = run.n ?? 1
+  for (let k = 0; k < n; k++) {
+    const seq = run.s + k
+    yield {
+      kind: 'del',
+      id: { agent, seq },
+      parents: k === 0 ? firstParents() : [{ agent, seq: seq - 1 }],
+      lamport: run.l + k,
+      pos: step === -1 ? run.i - k : run.i,
+      target: { agent: target.agent, seq: target.seq + k * step },
+    }
+  }
+}
+
+/**
+ * Cut a run into its first `k` ops and the rest, `0 < k < runLength(run)`.
+ * Both parts are runs in the one form, and together they stand for the same
+ * ops as `run`.
+ */
+export const splitRun = (run: OpRun, k: number): [OpRun, OpRun] => {
+  const n = runLength(run)
+  if (!Number.isInteger(k) || k <= 0 || k >= n) throw new RangeError(`cannot split a run of ${n} at ${k}`)
+  // The rest begins right after an op of its own agent, so its parents and its left origin are the defaults.
+  const rest = { a: run.a, s: run.s + k, l: run.l + k }
+  if (isInsertRun(run)) {
+    const at = offsetOfCodePoint(run.t, k)
+    const or = run.or === undefined ? {} : { or: run.or }
+    return [
+      { ...run, t: run.t.slice(0, at) },
+      { ...rest, i: run.i + k, t: run.t.slice(at), ...or },
+    ]
+  }
+  const back = run.back === true
+  const target = toId(run.a, run.d)
+  const count = (m: number): { n?: number; back?: true } => (m === 1 ? {} : { n: m, ...(back ? { back: true as const } : {}) })
+  const { n: _n, back: _back, ...head } = run
+  return [
+    { ...head, ...count(k) },
+    { ...rest, i: back ? run.i - k : run.i, d: toRef(run.a, { agent: target.agent, seq: target.seq + (back ? -k : k) }), ...count(n - k) },
+  ]
+}
+
+const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
+
+/** A ref in the one form: a bare seq, or `[agent, seq]` of another agent than the run's own. */
+const isRef = (v: unknown, own: string): v is RunRef =>
+  isCount(v) || (Array.isArray(v) && v.length === 2 && isValidAgent(v[0]) && v[0] !== own && isCount(v[1]))
+
+const INSERT_KEYS = new Set(['a', 's', 'l', 'i', 'p', 't', 'ol', 'or'])
+const DELETE_KEYS = new Set(['a', 's', 'l', 'i', 'p', 'd', 'n', 'back'])
+
+/**
+ * Reject a run that could corrupt state, or that is written in another way
+ * than the one form. Runs come from the network and from disk, so check the
+ * shape. It is stricter than `assertOpShape` in one point: a position is
+ * never negative, which no `Doc` produces.
+ */
+export function assertRunShape(run: unknown): asserts run is OpRun {
+  const fail = (why: string): never => {
+    throw new TypeError(`malformed run: ${why}`)
+  }
+  const r = run as Record<string, unknown> | null
+  if (typeof r !== 'object' || r === null || Array.isArray(r)) return fail('not an object')
+  const insert = r.t !== undefined
+  if (insert === (r.d !== undefined)) return fail('it needs text or a target, and not both')
+  const keys = insert ? INSERT_KEYS : DELETE_KEYS
+  for (const key of Object.keys(r)) if (!keys.has(key)) return fail(`unknown field ${JSON.stringify(key)}`)
+  const own = r.a
+  if (!isValidAgent(own)) return fail('bad agent')
+  if (!isCount(r.s)) return fail('bad seq')
+  if (!Number.isSafeInteger(r.l) || (r.l as number) <= 0) return fail('bad lamport')
+  if (!isCount(r.i)) return fail('bad position')
+  const s = r.s
+  if (r.p === undefined) {
+    if (s === 0) return fail('the first op of an agent must name its parents')
+  } else {
+    if (!Array.isArray(r.p) || !r.p.every((p) => isRef(p, own))) return fail('bad parents')
+    if (r.p.length === 1 && r.p[0] === s - 1) return fail('parents that are the default are left out')
+  }
+  let n = 1
+  if (insert) {
+    if (typeof r.t !== 'string' || r.t === '' || /\p{Surrogate}/u.test(r.t)) return fail('bad text')
+    n = countCodePoints(r.t)
+    if (r.ol === undefined) {
+      if (s === 0) return fail('the first op of an agent must name its left origin')
+    } else if (r.ol !== null) {
+      if (!isRef(r.ol, own)) return fail('bad left origin')
+      if (r.ol === s - 1) return fail('a left origin that is the default is left out')
+    }
+    if (r.or !== undefined && !isRef(r.or, own)) return fail('bad right origin')
+  } else {
+    if (!isRef(r.d, own)) return fail('bad target')
+    if (r.n !== undefined) {
+      if (!isCount(r.n) || r.n < 2) return fail('a count is 2 or more, and 1 is left out')
+      n = r.n
+    }
+    if (r.back !== undefined) {
+      if (r.back !== true || n === 1) return fail('back is true on a run of 2 or more, or left out')
+      const first = typeof r.d === 'number' ? r.d : r.d[1]
+      if (first - (n - 1) < 0 || (r.i as number) - (n - 1) < 0) return fail('it counts down below 0')
+    }
+  }
+  if (n > MAX_RUN_OPS) return fail(`more than ${MAX_RUN_OPS} ops`)
+  if (!Number.isSafeInteger(s + n) || !Number.isSafeInteger((r.l as number) + n)) return fail('it counts past the safe integers')
+}
