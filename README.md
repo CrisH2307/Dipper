@@ -131,6 +131,18 @@ Other commands:
 
 The relay reads `PORT` (default 8787), `HOST` (default `127.0.0.1`, this machine only), `DATA_DIR` (default `data`), `STATIC_DIR` (not set by default: the folder of the built page, which the relay then serves too), `DIPPER_KEY` (not set by default: the key links are signed with) and `DIPPER_ORIGINS` (not set by default: the sites whose pages may connect, separated by commas). Without `DIPPER_KEY` the relay starts only on this machine's own address.
 
+The relay also limits what one visitor can use. Each of these is a whole number, and 0 switches the limit off:
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `DIPPER_MAX_SOCKETS` | 200 | Connections open at once, in all |
+| `DIPPER_MAX_SOCKETS_PER_ADDRESS` | 20 | Connections open at once from one address |
+| `DIPPER_MESSAGES_PER_SECOND` | 50 | Messages one connection may send per second. Over it the connection is slowed down, not closed |
+| `DIPPER_MESSAGE_BURST` | 200 | Messages one connection may send at once before the rate counts. One paste of 100,000 characters is 200 messages |
+| `DIPPER_MAX_WAITING_MB` | 128 | What may wait for one client that does not read. Over it the connection is cut off |
+
+`DIPPER_TRUST_PROXY` names the header a proxy in front of the relay writes the visitor's address into, for example `x-forwarded-for`. Set it only when the relay is behind such a proxy: without it the header is ignored, because anyone could send it.
+
 ### Delete a document, and bring one back
 
 **Delete.** Press "Delete document" above the editor, or "Delete for everyone" on its row of the start page. The page asks first, and the question names the title and the ID. After a yes, every tab that has the document open says it was deleted, and its address opens it for nobody. "Remove from list" on the start page is something else: it only forgets the row in this browser.

@@ -1455,6 +1455,62 @@ After the first answer the role is kept across a dropped connection, so a writer
 
 **Tests.** `packages/client/test/sync-access.test.ts` (9 tests): the token in the hello and after a drop, the role of every welcome, what a reader, a writer and an owner send, and that `forbidden` ends in `refused` with no retry. `rights.test.ts` (4): the table above. `binding.test.ts` (4 new): a read only editor drops local changes, shows remote ones, moves the selection, and takes edits again. `history.test.ts` (1 new): the lock. `config.test.ts` (2 new), `status.test.ts` (2 new), `delete-doc.test.ts` (3 new). In a browser, on GitHub only: `e2e/one-port.e2e.ts` starts a relay with a key made for the run and opens the built page with an owner's, a writer's and a reader's link, with no key, and with the key of another document.
 
+## Limits (B14)
+
+On the internet, one person or one broken page must not use the relay up (NFR21). The arithmetic is in `packages/server/src/limits.ts`, with the time handed in, so it is tested without sockets and without waiting. `server.ts` applies it. The relay itself (`relay.ts`) still knows no clock and no socket.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `DIPPER_MAX_SOCKETS` | 200 | Sockets open at once on the whole relay. One more is refused with 503 |
+| `DIPPER_MAX_SOCKETS_PER_ADDRESS` | 20 | Sockets open at once from one client address. One more is refused with 429 |
+| `DIPPER_MESSAGES_PER_SECOND` | 50 | Messages one socket may send per second, over time |
+| `DIPPER_MESSAGE_BURST` | 200 | Messages one socket may send at once before the rate counts |
+| `DIPPER_MAX_WAITING_MB` | 128 | What may wait in the relay for one client to read it. Over it the socket is cut off |
+| `DIPPER_TRUST_PROXY` | not set | The header a proxy in front of the relay writes the client's address into |
+
+0 switches a limit off. A value that is not a whole number from 0 up stops the start and names the setting: a typo must not pass for "no limit". `startServer` without `limits` applies none, which is what tests and benchmarks run with. `main.ts` always applies them, so `npm run dev` and a deployed relay have them.
+
+**A socket over its pace is slowed down, not closed.** This is the one place where the code departs from the brief, which said to close the socket with code 1008. The brief also said to measure what the page sends before picking numbers. Measured with the real sync client:
+
+| What the page does | Messages it sends at once |
+| --- | --- |
+| A paste of 10,000 characters | 20 |
+| A paste of 130,000 characters (a browser test does this) | 260 |
+| A paste of 1,000,000 characters | 2,000 |
+| Back online after 20,000 characters typed offline | 40 |
+
+The page sends 500 ops per message. So one large paste is over a burst of 200, and a real person holding a key down sends about 60 messages a second (an edit and a caret for each repeat). The options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| Close the socket over the rate (the brief) | Simple. Says "too many" in so many words | The page connects again and sends the same paste again, is closed again, and so on: the paste never arrives. A held key would end the connection after 20 seconds |
+| Close, with a burst large enough for the largest paste (2,500) | Simple | A burst of 2,500 messages of up to 1 MiB each is no limit |
+| Stop reading from the socket until its debt is earned back (chosen) | A real burst arrives whole, only later. A flood gets the rate and no more. The relay queues nothing: while it does not read, TCP makes the sender wait | A large paste takes longer to reach the others. A socket that floods is not told why it is slow |
+
+How it works: each socket has a bucket (`Pace`) that holds up to the burst and earns the rate each second. A message costs one. Messages that were already read when the bucket ran dry are still handled, and the bucket goes below zero. The relay then stops reading from that socket (`ws.pause()`) for as long as the debt takes to earn back, looks at the debt again, and reads on once nothing is owed. Other sockets are not touched.
+
+What it costs a real page, measured here with the real relay process (`main.ts`) and the real sync client, from the paste until the relay had confirmed all of it:
+
+| Paste | No pace | 50 a second, burst 200 |
+| --- | --- | --- |
+| 130,000 characters | 1.1 s | 1.0 s |
+| 320,000 characters | 2.1 s | 8.3 s |
+| 1,000,000 characters | 6.8 s | 38.4 s |
+
+Up to 100,000 characters at once nothing changes, because that is the burst. Above that the paste arrives at 25,000 characters a second. The connection stayed live in every run. What the pace buys: without it, the relay did nothing but that one paste for 6.8 seconds, and everyone in every other document waited. With it, one socket takes about a quarter of the relay's time. `DIPPER_MESSAGES_PER_SECOND` and `DIPPER_MESSAGE_BURST` move the numbers without a code change.
+
+**Sockets are counted when they exist, and until they close.** The check comes last at the upgrade, after the path and the site of the page, so a request that is refused for another reason learns nothing about how full the relay is. A socket is counted inside the handshake's callback, so a handshake that fails on the way counts nothing, and its place is given back on `close`. An address with no socket left is forgotten.
+
+**The client address** is the address of the connection. With `DIPPER_TRUST_PROXY` set to a header name, it is the last address in that header: the one the proxy itself saw. What stands before it was sent by the client. Without the setting the header is ignored, because anyone can send such a header to a relay that is not behind that proxy. An IPv4 address counts the same whether it comes plain or wrapped as IPv6. Behind a tunnel that runs on the same machine every socket comes from that machine: set `DIPPER_MAX_SOCKETS_PER_ADDRESS=0` there, and the total still applies.
+
+**A client that stops reading is cut off** once more than `DIPPER_MAX_WAITING_MB` waits for it (`sendWithin`). This closes the finding of the load test (docs/BENCHMARKS.md, "A client that stops reading"): the relay kept one byte for every byte such a client had not read, with no limit. It is cut without a goodbye, because a client that reads nothing would not read that either. If it is alive after all, it connects again and asks for what it lacks, as after any drop. 128 MB by default, because a healthy client that opens a document of 1,000,000 characters has about 52 MB sent to it in one go. Checked by hand with the real relay and a socket that sent 1,500,000 pings and read nothing: with no limit the relay held it all (459 MB in the process) and the socket stayed open. With a limit of 8 MB the socket was cut off after 3,276 answers.
+
+**A page that is refused** (503 or 429) tries again by itself, slowly, and says "Connecting" meanwhile. It does not say why. That is left as it is.
+
+**Limits, said plainly.** These are limits per socket and per address. Twenty sockets of one address can still send 1,000 messages a second together. A message can be up to 1 MiB, so the pace bounds the count, not the bytes. There is no limit on the size or the number of documents.
+
+**Tests.** `packages/server/test/limits.test.ts` (29 tests, no sockets): the bucket (a burst, 300 in a second, 40 a second for a minute, the rate for an hour, a clock that goes back), the counts, the address with and without a trusted header, the settings, and the cut of a socket that stopped reading. `packages/server/test/server-limits.test.ts` (11 tests, real sockets): the third socket of an address gets 429 and the first two still work, a closed socket gives its place back, a socket refused for its path is not counted, 503 when full, the header is ignored unless trusted, a burst over the limit is answered in full and the next message waits, a second socket is not slowed, and the relay still closes at once while a socket is held back.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

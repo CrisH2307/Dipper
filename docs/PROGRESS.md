@@ -1036,3 +1036,24 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (73 files, 1,147 tests
 Not checked here: anything in a browser. This machine has none, so the new browser test in `e2e/one-port.e2e.ts` runs on GitHub only. Not checked anywhere: a phone, where a reader's tap on the text may still bring up the keyboard, and a real `https` address.
 
 What comes next: limits on connections and messages (B14), then dropping connections that went silent (B15).
+
+## B14: limits on sockets and messages (2026-12-23)
+
+On top of B6 part 3.
+
+What changes for a person using Dipper: nothing they would see while they type. The relay started by `npm run dev` or `npm run dev:server` now has limits. A very large paste reaches the others later than before: up to 100,000 characters at once nothing changes, 320,000 characters took 8.3 s here where they took 2.1 s, and 1,000,000 took 38 s where they took 6.8 s.
+
+What was built:
+
+- At most 200 connections in all and 20 from one address. One more is refused, and the page tries again by itself.
+- At most 50 messages a second from one connection, after a burst of 200. A connection over that is slowed down. It is not closed.
+- A client that stops reading is cut off once 128 MB wait for it. The load test had found that the relay kept such data without limit.
+- Each limit is a setting (`DIPPER_MAX_SOCKETS`, `DIPPER_MAX_SOCKETS_PER_ADDRESS`, `DIPPER_MESSAGES_PER_SECOND`, `DIPPER_MESSAGE_BURST`, `DIPPER_MAX_WAITING_MB`), and 0 switches it off. `DIPPER_TRUST_PROXY` names the header of a proxy in front of the relay.
+
+One change against the brief: the brief said to close a connection that sends too fast. Measured first: one paste of 130,000 characters is 260 messages at once. A closed page connects again and sends the same again, so the paste would never arrive. Slowing down keeps it whole.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (75 files, 1,187 tests passed, 1 skipped as before). 74 faults planted: 71 caught, and three new tests for the other three. By hand with the real relay process: the paste times above, and a socket that sent 1,500,000 pings and read nothing was cut off at a limit of 8 MB (with no limit the relay held it all).
+
+Not checked: the benchmarks were not run again. They start the relay without limits, where this change adds one comparison per message. A browser. Your Mac. A relay behind a real proxy.
+
+What comes next: dropping connections that went silent (B15).
