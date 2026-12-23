@@ -431,6 +431,11 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 ## B14. Limits on sockets and messages
 
 - **Branch:** `feat/relay-limits`
+- **Built (2026-12-23).** As planned, with one change that the measurement asked for: a socket over its message
+  rate is not closed with 1008. The relay stops reading from it until its debt is earned back. One paste of
+  130,000 characters is 260 messages at once, so closing would cut off a real page, which then sends the same
+  again. The numbers and the options are in `docs/DESIGN.md`, "Limits (B14)". The limit on waiting bytes
+  (below, "Open") is built too: `DIPPER_MAX_WAITING_MB`, 128 by default.
 - **Goal:** on the internet, one person or a broken page must not exhaust the relay (NFR21).
 - **Design:** in `server.ts`, not in `Relay`, so the relay stays clockless. Limits, each overridable by an
   environment variable: 200 sockets in all, 20 per client address, 50 messages a second per socket with a burst of
