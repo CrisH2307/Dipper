@@ -1,7 +1,14 @@
+import { rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
+import type { Duplex } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
 import { Relay } from './relay.ts'
 import type { Connection } from './relay.ts'
+import { forMethod, isRead, notAllowed, plain, serveStatic } from './static.ts'
+import type { StaticResponse } from './static.ts'
 import { FileStores } from './store/file.ts'
 
 /**
@@ -11,6 +18,10 @@ import { FileStores } from './store/file.ts'
  */
 export const MAX_PAYLOAD = 1024 * 1024
 
+/** The one path a deployed relay takes sockets on. The page's `RELAY_PATH` is the same text. */
+export const WS_PATH = '/ws'
+/** Answers whether the relay is up and can write its documents. For a monitor, not for people. */
+export const HEALTH_PATH = '/healthz'
 
 export interface ServerOptions {
   /** 0 picks a free port. */
@@ -27,6 +38,11 @@ export interface ServerOptions {
   readonly closeGraceMs?: number
   /** A snapshot larger than about this many bytes goes to a joining client in parts. Default: the relay's. */
   readonly welcomePartBytes?: number
+  /**
+   * Folder of the built page (`npm run build:client`). When set, the relay also serves its files, so a deployed
+   * Dipper is one address. Unset under `npm run dev`, where Vite serves the pages.
+   */
+  readonly staticDir?: string
 }
 
 export interface RunningServer {
@@ -39,7 +55,46 @@ export interface RunningServer {
 const toText = (data: RawData): string =>
   (Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data)).toString('utf8')
 
-/** Bind a relay to a WebSocket port. All protocol logic is in `Relay`: this file only moves frames. */
+/** The path of a request target, without its query. Not decoded: it is only compared with fixed paths. */
+const pathOf = (target: string | undefined): string => (target ?? '/').split(/[?#]/, 1)[0] ?? '/'
+
+/**
+ * Whether the folder of the documents can be written right now: a file is
+ * written there and removed. A relay that listens but cannot save would take
+ * edits it then loses, so a monitor must see that as down.
+ */
+const canWrite = async (dataDir: string): Promise<boolean> => {
+  // A name no document has: document files start with the document's name, which holds no dot.
+  const probe = join(dataDir, `.healthz-${process.pid}`)
+  try {
+    await writeFile(probe, '')
+    await rm(probe, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+const health = async (dataDir: string): Promise<StaticResponse> => {
+  const ok = await canWrite(dataDir)
+  const body = Buffer.from(JSON.stringify({ ok }), 'utf8')
+  return {
+    status: ok ? 200 : 503,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'content-length': String(body.length), 'cache-control': 'no-store' },
+    body,
+  }
+}
+
+const refuseUpgrade = (socket: Duplex): void => {
+  socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+}
+
+/**
+ * Bind a relay to a port. One HTTP server takes everything: sockets on
+ * `/ws`, the health check on `/healthz`, and the files of the built page
+ * when `staticDir` is set. All protocol logic is in `Relay`: this file only
+ * moves frames.
+ */
 export const startServer = (options: ServerOptions): Promise<RunningServer> =>
   new Promise((resolve, reject) => {
     const host = options.host ?? '127.0.0.1'
@@ -50,7 +105,35 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
       now: options.now ?? (() => Date.now()),
       ...(options.welcomePartBytes === undefined ? {} : { welcomePartBytes: options.welcomePartBytes }),
     })
-    const wss = new WebSocketServer({ port: options.port, host, maxPayload: MAX_PAYLOAD })
+    const { staticDir, dataDir } = options
+
+    const answer = async (req: IncomingMessage): Promise<StaticResponse> => {
+      const method = req.method ?? 'GET'
+      if (pathOf(req.url) === HEALTH_PATH) return isRead(method) ? forMethod(method, await health(dataDir)) : notAllowed()
+      if (staticDir !== undefined) return serveStatic(staticDir, method, req.url ?? '/')
+      // Under `npm run dev` Vite serves the pages, and this port is only the relay.
+      return plain(404, 'This is the Dipper relay. It serves no page here.')
+    }
+    const http = createServer((req: IncomingMessage, res: ServerResponse) => {
+      answer(req)
+        .catch((error: unknown) => {
+          report(error)
+          return plain(500, 'Internal error')
+        })
+        .then((response) => {
+          res.writeHead(response.status, response.headers)
+          res.end(response.body ?? undefined)
+        })
+    })
+
+    // `noServer`: this file decides which paths may become sockets, and `ws` does the handshake.
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD })
+    http.on('upgrade', (req, socket, head) => {
+      const path = pathOf(req.url)
+      // A relay that serves no page also takes the bare address, as `npm run dev` and the tests name it.
+      if (path === WS_PATH || (path === '/' && staticDir === undefined)) wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
+      else refuseUpgrade(socket)
+    })
 
     wss.on('connection', (ws) => {
       const conn: Connection = {
@@ -82,25 +165,36 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
         // A peer that never answers would otherwise hold the port for the 30 s `ws` allows.
         const cut = setTimeout(() => {
           for (const ws of wss.clients) ws.terminate()
+          // A browser keeps its HTTP connection open between requests. Sockets are not touched by this call.
+          http.closeAllConnections()
         }, options.closeGraceMs ?? 1000)
-        // Calls back once every socket is gone.
-        wss.close((error) => {
-          clearTimeout(cut)
-          // Usually a no-op: each socket's close event has already released its document.
-          relay.close()
-          if (error === undefined) done()
-          else failed(error)
-        })
+        // Stop listening. Calls back once every connection has ended, sockets included; idle ones are closed at once.
+        const httpClosed = new Promise<void>((ended, notEnded) =>
+          http.close((error) => {
+            // Ends every session and closes the logs, at the moment the last connection has ended: the same moment
+            // as before this file had an HTTP server of its own.
+            relay.close()
+            if (error === undefined) ended()
+            else notEnded(error)
+          }),
+        )
+        // Calls back once `ws` has let go of every socket.
+        const socketsClosed = new Promise<void>((ended, notEnded) => wss.close((error) => (error === undefined ? ended() : notEnded(error))))
+        Promise.all([httpClosed, socketsClosed])
+          .finally(() => clearTimeout(cut))
+          .then(() => done(), failed)
       })
       return closing
     }
 
-    wss.once('error', reject)
-    wss.once('listening', () => {
-      wss.off('error', reject)
+    http.once('error', reject)
+    http.once('listening', () => {
+      http.off('error', reject)
+      http.on('error', report)
       wss.on('error', report)
-      const address = wss.address()
+      const address = http.address()
       const port = typeof address === 'object' && address !== null ? address.port : options.port
       resolve({ port, host, close })
     })
+    http.listen(options.port, host)
   })

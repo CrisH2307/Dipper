@@ -1276,6 +1276,46 @@ What it does not do:
 
 Tests: `packages/core/test/store-append.test.ts` (both stores against item by item, duplicates at nine places, nine kinds of wrong text, the tree's own rules at four sizes, 20 seeds of appends mixed with typing and deletes against the linear store, one stretch of 200,000 items with emoji), `snapshot.test.ts`, "a run as stretches" (every run of 100 random histories gives the items `decodeRuns` gives), `load-in-parts.test.ts` (a listener added during the load, no text built when nobody listens, a store that refuses a run). The tests of part 1 and of snapshots, which compare a loaded document with one that replayed every op, all run on the new path.
 
+## One port (B13)
+
+Brief B13, the first of phase 3. Until now Dipper was two servers: Vite for the pages and the relay for the socket, on two ports. That is right for `npm run dev` and wrong for a deployed Dipper, which should be one address a friend can open.
+
+**One HTTP server takes everything** (`packages/server/src/server.ts`). The relay makes a `node:http` server and hands the WebSocket handshake to `ws` itself (`noServer`). Three kinds of request arrive on the one port:
+
+| Request | Answer |
+| --- | --- |
+| A socket on `/ws` | The relay, as before |
+| `GET /healthz` | 200 `{"ok":true}` when the data folder can be written, 503 `{"ok":false}` when not |
+| `GET` or `HEAD` of anything else | A file of the built page, when `STATIC_DIR` is set. 404 when it is not |
+
+Why one server and not a second port for the page: one address means one certificate, no cross-origin rule, and nothing for the page to be told. No new dependency: `node:http` and the `ws` package that was already there.
+
+**The built page finds the relay by itself** (`packages/client/src/config.ts`). The built page takes its own host and port and adds `/ws`, with `wss` when the page is `https`. The dev pages keep the relay on a port next to them, because Vite serves them and not the relay. Which of the two a page is, Vite tells it (`import.meta.env.DEV`). `?relay=` still wins in both. A built page opened as a file has no host, so it falls back to `ws://localhost:8787`.
+
+One thing this changes: a built page put on some other static host used to guess `ws://<host>:8787`. It now guesses `<host>/ws`, so on such a host the address has to name the relay with `?relay=`.
+
+**`npm run dev` and the tests are unchanged.** With no `STATIC_DIR` the relay serves no page and still takes a socket on the bare address (`ws://localhost:8787`), which is how the dev pages, the browser tests and the benchmarks name it. With `STATIC_DIR` the bare address is the page, and a socket is taken on `/ws` only. A socket on any other path is refused with 404 before the handshake.
+
+**Files, and the way out of the folder** (`packages/server/src/static.ts`). Serving files by hand has one classic fault: a path like `/../package.json` that climbs out of the folder. Three rules close it.
+
+1. The path is taken from the request as it was sent. A URL parser would tidy `/../x` into `/x`, and then the test would pass while a client that sends the path untidied gets through.
+2. The path is decoded once and resolved, and must then start with the folder plus a separator. The separator matters: `/srv/dist-old` starts with `/srv/dist` and is not inside it.
+3. The same check runs again on the real location of the file, after links are followed. A link inside the folder may point out of it.
+
+Everything that fails gets the same 404, so an answer never tells what exists outside. `GET` and `HEAD` only, 405 for the rest.
+
+**Caching.** Vite names every file under `assets/` by a hash of its content, so such a name never means other content: one year, `immutable`. `index.html` keeps its name across builds, so it gets `no-cache`, which means "ask first", and a new build is seen on the next load. Every answer carries `x-content-type-options: nosniff`, and a kind of file the table does not know goes out as plain bytes, which a browser downloads and never runs.
+
+**The health check writes a file.** `/healthz` writes a small file into the data folder and removes it. Listening is not enough: a relay that cannot save would take edits and lose them, so a monitor must see that as down. The file's name starts with a dot, which no document's files do. The answer is never cached.
+
+**Shutdown.** `close()` stops listening, sends every socket 1001, and ends the sessions when the last connection is gone, as before. Browsers keep an HTTP connection open between requests: those are closed at once when idle, and cut after the grace time (1 s) when not.
+
+**What it listens on.** Still `127.0.0.1` unless `HOST` says otherwise. The relay has no accounts and no links with a key yet (B6), so it must not be on a public address before that. A test connects to every other address of the machine and must be refused.
+
+**Tests.** `packages/server/test/static.test.ts` (21 tests): the files and their types, the cache rules, ten paths out of the folder, links, HEAD, 405, the health check with the data folder writable, gone and read only, sockets on `/ws`, on the bare address and on other paths, and a close with both HTTP and sockets in use. `packages/client/test/config.test.ts` (3 new tests). `e2e/one-port.e2e.ts`: the page is built, a relay serves it, and two browser tabs edit one document through `/ws` on the same address. Written before the code, except the browser test and the tests added after planted faults showed gaps.
+
+**Not built:** compression (the page's script is 279 kB as sent, 91 kB if it were gzipped), HTTP/2, a "not modified" answer for `index.html` (1.9 kB each load), a start script that builds and serves in one command (B16), limits on sockets and requests (B14).
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

@@ -935,3 +935,33 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (66 files, 1,050 tests
 Not checked: a browser tab, Cris's Mac. The fuzzer does not load snapshots, so it does not run the new path. The tests that compare a loaded document with one that replayed every op do.
 
 What is left for a very large document: a smaller snapshot form (52 MB for 1,000,000 characters today), and a relay that opens a document without reading all of it.
+
+## B13: one port for the page, the relay and a health check (2026-12-23)
+
+The first brief of phase 3, online for friends.
+
+What changes for a person using Dipper: nothing yet. `npm run dev` works as before. What is new is the shape Dipper needs to go online: one program on one address.
+
+What was built:
+
+- The relay runs on one HTTP server. It takes sockets on `/ws`, answers `/healthz`, and serves the built page when `STATIC_DIR` names its folder.
+- The built page finds the relay on its own address at `/ws`. Nothing has to be set.
+- `/healthz` answers 200 while the data folder can be written, and 503 when it cannot.
+- A path that tries to leave the page's folder gets 404: plain, encoded, or through a link.
+
+How to try it:
+
+```bash
+npm run build:client
+STATIC_DIR=packages/client/dist npm run dev:server
+```
+
+Then open http://localhost:8787/?doc=demo in two tabs, and http://localhost:8787/healthz.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (67 files), `npm run fuzz`. The relay was started here with the built page: the page, a script, the health check and a socket on `/ws` answered, and `/../../package.json` got 404, plain and encoded. The read only case of `/healthz` was run by hand as a user that is not the administrator: 200, then 503, then 200 again. 48 faults planted, 48 caught, after tests were added for 9 that the first run missed.
+
+Two checks were taken out after a planted fault showed they could never fire: a test for a zero byte in the path and a test that the path is a file. The file system refuses both by itself, and the tests for those two paths still pass.
+
+Not checked here: a browser. `e2e/one-port.e2e.ts` builds the page, serves it from the relay and edits in two tabs, and only GitHub runs it. Not checked anywhere: Cris's Mac, an `https` address, a phone.
+
+What this leaves: the relay still listens on this machine only, and it must stay that way until links carry a key (B6). No compression: the page's script is 279 kB as sent.

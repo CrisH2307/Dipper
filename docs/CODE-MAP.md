@@ -7,7 +7,7 @@ Where things are, in names and paths. The reasons are in [DESIGN.md](DESIGN.md) 
 | Package | Owns | May import |
 | --- | --- | --- |
 | `packages/core` | The document (`doc.ts`), the two orderings (`integrate/`), the two stores (`store/`), snapshots, presence, undo, the wire messages (`protocol.ts`), the simulated network and fuzzer (`sim/`) | Only its own files |
-| `packages/server` | The relay (`relay.ts`), its check of an op before it is logged (`logged.ts`), the WebSocket server (`server.ts`, `main.ts`), when a snapshot is taken (`snapshot.ts`), the files on disk (`store/file.ts`) and the lines of a log (`store/lines.ts`) | `@dipper/core`, `ws`, `node:` |
+| `packages/server` | The relay (`relay.ts`), its check of an op before it is logged (`logged.ts`), the one HTTP server for sockets on `/ws`, the health check and the built page (`server.ts`, `static.ts`, `main.ts`), when a snapshot is taken (`snapshot.ts`), the files on disk (`store/file.ts`) and the lines of a log (`store/lines.ts`) | `@dipper/core`, `ws`, `node:` |
 | `packages/client` | The editor page (`main.ts`), the two editors, the connection (`sync.ts`), the offline queue, the start page, and the learning pages (`pages/`, served by `npm run dev` only) | `@dipper/core`, `@codemirror/*` |
 | `packages/yardstick` | Not shipped. A script that measures Dipper next to Yjs and Loro (`run.ts`, `libraries.ts`). Nothing imports it | `@dipper/core`, `packages/core/bench/trace.ts`, `yjs`, `loro-crdt`, `node:` |
 
@@ -44,6 +44,7 @@ The requirements are in [SYSTEM-DESIGN.md](SYSTEM-DESIGN.md), section 2. Paths a
 | FR10 | A client that was away too long starts over | `core/src/doc.ts` (`startOver`), `core/src/protocol.ts` (`startOver` in `welcome`), `server/src/relay.ts` (`onHello`, `Room.base`), `client/src/sync.ts` |
 | NFR24 | A large document reaches a new client in parts | `core/src/protocol.ts` (`welcomeParts`, `parts` in `welcome`, `welcome-part`), `core/src/doc.ts` (`beginLoad`, `blank`, `startOverFrom`), `server/src/relay.ts` (`onHello`, `sendPart`, `Session.joining`), `client/src/sync.ts` (`joining`, `onLoading`), `client/src/status.ts` (`loadingText`) |
 | NFR7, FR12 | The log is cut at a snapshot, and old ops are kept in an archive | `server/src/store/types.ts` (`cutBelow`, `loadBase`), `server/src/store/file.ts`, `server/src/relay.ts` (`cut`, `fromBase`), `server/src/snapshot.ts` (`buildSnapshot`) |
+| FR14, NFR20 (both in [DEPLOYMENT.md](DEPLOYMENT.md)) | One address for the page, the relay and a health check (the first step: one port) | `server/src/server.ts` (`WS_PATH`, `HEALTH_PATH`, `staticDir`), `server/src/static.ts` (`serveStatic`, `fileFor`), `server/src/main.ts` (`STATIC_DIR`), `client/src/config.ts` (`OWN_ORIGIN`, `RELAY_PATH`) |
 | FR11 | Undo and redo | `core/src/undo.ts`, `client/src/history.ts`, both editors |
 | FR21 | Titles | `core/src/protocol.ts` (`meta`, `cleanTitle`), `server/src/relay.ts` (`onMeta`), `client/src/title.ts` |
 | FR22 | Start page | `client/src/start-page.ts`, `client/src/doc-list.ts`, `client/src/indexeddb-storage.ts` |
