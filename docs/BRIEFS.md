@@ -7,7 +7,7 @@ done list, open the PR. Every PR must leave the app working.
 The briefs are numbered in the order they were written, not the order to build them. Build order, by phase:
 
 - **Phase 1, finish the MVP:** B10, B27, B11, B12, B24, B25, B26, B2, B1, B33.
-- **Phase 2, harden storage:** B7, B28, B3, B9, B4, B5, B8, B29.
+- **Phase 2, harden storage:** B7, B28, B3, B9, B4, B5, B8, B34, B29.
 - **Held, built only when their brief says so:** B30, B31, B32. B27 decides for all three, and B32 is also needed
   before B22.
 - **Phase 3, online for friends, free (Cris's answers, 2026-12-21):** step 1 on Cris's Mac: B13, B6, B14, B15, B16.
@@ -948,3 +948,36 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
 - **Risk:** a map that goes stale. Keep it to names and paths, which a renamed file breaks loudly in review, and
   keep reasons out of it.
 - **Out of scope:** an audit of code quality, new lint rules, refactoring.
+
+## B34. Compact ops, the code (phase 2, after B8's design)
+
+Written from the design of B8 after Cris's yes (2026-12-22, his word: "Yes"). The design is `docs/DESIGN.md`,
+"Ops as runs". It wins over this brief where the two differ.
+
+- **Branches:** four PRs, each from the newest `origin/qa`, each leaves the app working: `feat/compact-ops-core`,
+  `feat/compact-ops-wire`, `feat/compact-ops-history`, `feat/compact-ops-cut`.
+- **Goal:** the two targets of B28 on automerge-paper in `npm run bench:yardstick`: at most 4 times Yjs per edit
+  sent, at most 3 times Yjs in heap after all edits. And the log as small as packing at the cut makes it, reported
+  and not set as a target.
+- **Design:** as the section says. In short: the merge stays per character. One form, a run, for what is sent,
+  logged and kept. A log sequence number keeps counting ops.
+- **The four parts:**
+  1. **The run in the core.** `packages/core/src/run.ts`: the form, `packOps`, `opsOfRun`, `splitRun`,
+     `assertRunShape`, and the one run rule that the tree store and the snapshot also call. Nothing uses it yet. No
+     version changes.
+  2. **The wire and the log as sent.** Protocol 7: `ops` and the `ops` of a `welcome` carry runs, `algorithm` only
+     in `hello` and `welcome`. The relay's `judge` per run. Log header 3, a line is a run, old lines are read. The
+     sync client sends runs.
+  3. **The history as runs.** `Doc.log` as runs, `runsSince`, the waiting buffer holds runs, `startOver` takes
+     runs. The file store keeps runs in memory.
+  4. **The cut packs.** The rewrite of the log at a cut joins runs, never across the base or the newest snapshot.
+     Then B9's rule by bytes is measured again and the result goes to Cris.
+- **Test that proves it:** the test plan of the design, points 1 to 8. Each part brings the points it touches.
+- **Done when:** `npm run bench:yardstick` prints both targets as met, or the measured number is back with Cris.
+  `npm run bench:relay` prints bytes per op of the log and the archive for one edit per frame, before and after a
+  cut. `npm run fuzz` runs with runs on.
+- **Depends on:** B8's design (PR 41). B5, merged.
+- **Risk:** part 2 changes the format on the wire and on disk in one step. A relay that goes back to older code
+  cannot open a log with header 3. The PR says so first, as B5 did.
+- **Out of scope:** a binary format, runs inside the merge, the snapshot format (B29), unsent edits in IndexedDB,
+  the undo list.
