@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, packOps } from '@dipper/core'
-import type { Op } from '@dipper/core'
-import { LineIndex, bytesFrom, bytesOf, linesOf, opsOfLine } from '../src/store/lines.ts'
+import { Doc, RunList, packOps } from '@dipper/core'
+import type { Op, OpRun } from '@dipper/core'
+import { LineIndex, bytesFrom, bytesOf, linesOf, opsOfLine, packedLines } from '../src/store/lines.ts'
 
 describe('lines of a log', () => {
   const typist = new Doc('ann')
@@ -39,6 +39,73 @@ describe('lines of a log', () => {
     // A position below 0: an op of this shape passes the check for ops, and no document makes one.
     const odd = { ...ops[0]!, pos: -1 }
     expect(() => linesOf(0, [odd])).toThrow(/malformed run/)
+  })
+
+  describe('the lines a cut writes', () => {
+    // Twelve key presses, then four presses of Backspace: 16 ops, pushed one at a time as a store takes them, held as two runs.
+    const doc = new Doc('ann')
+    const typed: Op[] = []
+    for (const ch of 'hello, world') typed.push(...doc.insert(doc.length, ch))
+    for (let n = 0; n < 4; n++) typed.push(...doc.delete(doc.length - 1))
+    const BASE = 100
+    const held = new RunList()
+    for (const op of typed) held.push(op)
+    /** The held ops from the sequence number `seq` on, as the runs they are held in. */
+    const runsFrom = (seq: number): Iterable<OpRun> => held.from(seq - BASE)
+    const text = (lines: readonly { text: string }[]): string => lines.map((line) => line.text).join('')
+    const opsIn = (lines: readonly { text: string }[]): Op[] => lines.flatMap((line) => opsOfLine(JSON.parse(line.text) as Record<string, unknown>))
+
+    it('writes one line for each run that is held, whatever batches the ops came in', () => {
+      expect(held.runCount).toBe(2)
+      const lines = packedLines(runsFrom, BASE, BASE + 16, null)
+      expect(lines).toEqual(linesOf(BASE, typed))
+      expect(lines.map((line) => [line.seq, line.ops])).toEqual([
+        [BASE, 12],
+        [BASE + 12, 4],
+      ])
+      expect(opsIn(lines)).toEqual(typed)
+    })
+
+    it('writes the runs as they are held, and joins none of them', () => {
+      // Held in runs of at most three ops, the 16 ops are six runs, and six lines.
+      const short = new RunList(3)
+      for (const op of typed) short.push(op)
+      const lines = packedLines((seq) => short.from(seq - BASE), BASE + 1, BASE + 14, null)
+      expect(lines.map((line) => [line.seq, line.ops])).toEqual([
+        [BASE + 1, 2],
+        [BASE + 3, 3],
+        [BASE + 6, 3],
+        [BASE + 9, 3],
+        [BASE + 12, 2],
+      ])
+      expect(opsIn(lines)).toEqual(typed.slice(1, 14))
+    })
+
+    it('packs any part of what is held, from inside a run to inside a run', () => {
+      for (let from = 0; from <= 16; from++) {
+        for (let to = from; to <= 16; to++) {
+          expect(text(packedLines(runsFrom, BASE + from, BASE + to, null)), `${from} to ${to}`).toBe(text(linesOf(BASE + from, typed.slice(from, to))))
+        }
+      }
+    })
+
+    it('lets no line cross the mark, and takes no notice of a mark outside the range', () => {
+      for (let mark = 0; mark <= 16; mark++) {
+        const lines = packedLines(runsFrom, BASE + 2, BASE + 15, BASE + mark)
+        const want = mark > 2 && mark < 15 ? [...linesOf(BASE + 2, typed.slice(2, mark)), ...linesOf(BASE + mark, typed.slice(mark, 15))] : linesOf(BASE + 2, typed.slice(2, 15))
+        expect(lines, `mark ${mark}`).toEqual(want)
+        // Every line ends at or before the mark, or begins at or after it.
+        for (const line of lines) expect(line.seq + line.ops <= BASE + mark || line.seq >= BASE + mark).toBe(true)
+      }
+      // A mark in the middle of the typed word makes two lines of it.
+      expect(packedLines(runsFrom, BASE, BASE + 12, BASE + 5).map((line) => (JSON.parse(line.text) as { run: { t: string } }).run.t)).toEqual(['hello', ', world'])
+    })
+
+    it('refuses to write fewer ops than it was asked for', () => {
+      expect(() => packedLines(runsFrom, BASE, BASE + 17, null)).toThrow(/not all held/)
+      expect(() => packedLines(() => [], BASE, BASE + 1, null)).toThrow(/not all held/)
+      expect(packedLines(() => [], BASE, BASE, null)).toEqual([])
+    })
   })
 
   describe('the index of lines', () => {

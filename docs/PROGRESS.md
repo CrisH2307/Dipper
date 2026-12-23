@@ -807,3 +807,33 @@ Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 39 fa
 Not checked: many documents open at once. Cris's Mac. Windows.
 
 Changed from the plan: the relay still checks one edit at a time. The check per run is not built, because a frame reaches the relay as edits, not as runs, and the check is cheap next to the write to disk.
+
+## Smaller edits, part 4: the cut packs the log, B34 (2026-12-23)
+
+What changes for a person using Dipper: nothing to see. A document that was typed takes far less room on disk.
+
+What it is for: a key press that reaches the relay alone is written as one line of the log, about 89 bytes. Since the step before, the relay already holds those key presses joined into runs in memory. When it cuts the log it now writes those runs, so a typed word becomes one line.
+
+What was built:
+
+- The cut writes the log again from the runs in memory. Appending is unchanged.
+- No line of the log crosses the newest snapshot, so the next cut can move whole lines to the archive.
+- The same in the store that keeps everything in memory, so both count the same bytes.
+- No file format changes: old files open, and code from part 2 on opens the new files.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: the cut packs the log"):
+
+- The long test document typed one key press per frame: 6.2 bytes per edit on disk, was 89.4, and 250.2 before this brief. The design estimated 4.7 as the least possible.
+- 500 edits per frame: nearly the same size as before, since a frame was already one run.
+- Time: no difference that could be measured here.
+
+The snapshot rule by bytes (B9), measured again as planned: it is no longer slower. But the rule in use today now keeps the log small by itself, which is what the new rule was for. Recommendation: leave it off. It is still off. Cris decides.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 22 faults planted, all caught. Three of them were missed by the first tests, and tests were added.
+
+Not checked: Cris's Mac. Cris's own `./data`. A real crash in the middle of a cut (the steps of a cut are the ones B5 tested, with other lines written). How long one cut takes by itself. Many writers.
+
+Changed from the plan: a first build unpacked every edit and packed it again at a cut. It was slower with the same size on disk, so it was replaced by writing the runs the relay already holds. A line of the log holds at most 4,096 edits for that reason.
+
+B34 is complete with this part: six PRs where the plan said four.
+

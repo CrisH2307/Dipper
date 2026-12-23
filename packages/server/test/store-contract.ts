@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, packOps, runLength, unpackRun } from '@dipper/core'
 import type { Op } from '@dipper/core'
+import { HELD_RUN_OPS } from '../src/store/held.ts'
 import type { DocRecord, LogEntry, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
 
 /**
@@ -39,6 +40,87 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
         expect(log.readFrom(5)).toEqual([])
         expect(() => log.readFrom(-1)).toThrow(RangeError)
         log.close()
+      })
+    })
+
+    it('packs the log at a cut: key presses that came one per batch take one line, and no line crosses the newest snapshot', () => {
+      withStores((stores) => {
+        const typedLog = (name: string) => {
+          const doc = new Doc('ann')
+          const ops: Op[] = []
+          const log = stores.open(name, 'fuguemax')
+          // Eight key presses, one of two bytes and one of four, so that bytes and characters differ.
+          for (const ch of 'abcd\u00e9fg\u{1F600}') {
+            const made = doc.insert(doc.length, ch)
+            ops.push(...made)
+            log.append(made)
+          }
+          const at = (seq: number): SavedSnapshot => {
+            const upTo = new Doc('relay')
+            upTo.applyAll(ops.slice(0, seq))
+            return { seq, snapshot: upTo.snapshot() }
+          }
+          return { ops, log, at }
+        }
+        const perBatch = (ops: readonly Op[], from: number, to: number): number => ops.slice(from, to).reduce((sum, op, i) => sum + batchBytes(from + i, [op]), 0)
+
+        // With a newest snapshot at 6: the log after a cut at 2 is the line 2 to 6 and the line 6 to 8.
+        const { ops, log, at } = typedLog('notes')
+        expect(log.bytesFrom(0)).toBe(perBatch(ops, 0, 8))
+        log.saveSnapshot(at(6))
+        log.cutBelow(at(2))
+        expect(log.bytesFrom(2)).toBe(batchBytes(2, ops.slice(2, 6)) + batchBytes(6, ops.slice(6)))
+        expect(log.bytesFrom(6)).toBe(batchBytes(6, ops.slice(6)))
+        // Inside a line: the rest of that line as a line of its own, and the lines after it.
+        expect(log.bytesFrom(4)).toBe(batchBytes(4, ops.slice(4, 6)) + batchBytes(6, ops.slice(6)))
+        expect(log.bytesFrom(2)).toBeLessThan(perBatch(ops, 2, 8) / 2)
+        expect(log.readFrom(2)).toEqual(ops.slice(2).map((op, i) => ({ seq: 2 + i, op })))
+        // An append after the cut is a line of its own again.
+        const more = new Doc('bob').insert(0, 'z')
+        log.append(more)
+        expect(log.bytesFrom(2)).toBe(batchBytes(2, ops.slice(2, 6)) + batchBytes(6, ops.slice(6)) + batchBytes(8, more))
+        log.close()
+
+        // With no snapshot known: one line from the base to the end.
+        const other = typedLog('other')
+        other.log.cutBelow(other.at(2))
+        expect(other.log.bytesFrom(2)).toBe(batchBytes(2, other.ops.slice(2)))
+        other.log.close()
+
+        // A paste longer than a store holds in one run: the lines of the log are the runs as held, from the base.
+        const long = new Doc('ann')
+        const pasted = long.insert(0, 'x'.repeat(5_000))
+        const big = stores.open('big', 'fuguemax')
+        big.append(pasted)
+        expect(big.bytesFrom(0)).toBe(batchBytes(0, pasted))
+        const upTo = new Doc('relay')
+        upTo.applyAll(pasted.slice(0, 100))
+        big.cutBelow({ seq: 100, snapshot: upTo.snapshot() })
+        expect(big.bytesFrom(100)).toBe(batchBytes(100, pasted.slice(100, 100 + HELD_RUN_OPS)) + batchBytes(100 + HELD_RUN_OPS, pasted.slice(100 + HELD_RUN_OPS)))
+        expect(big.readFrom(4_990)).toEqual(pasted.slice(4_990).map((op, i) => ({ seq: 4_990 + i, op })))
+        big.close()
+        const reopened = stores.open('big', 'fuguemax')
+        expect(reopened.bytesFrom(100)).toBe(batchBytes(100, pasted.slice(100, 100 + HELD_RUN_OPS)) + batchBytes(100 + HELD_RUN_OPS, pasted.slice(100 + HELD_RUN_OPS)))
+        reopened.close()
+
+        // A store knows the newest snapshot only once it has saved or read it since it was opened.
+        const third = typedLog('third')
+        third.log.saveSnapshot(third.at(6))
+        third.log.close()
+        const unread = stores.open('third', 'fuguemax')
+        unread.cutBelow(third.at(2))
+        expect(unread.bytesFrom(2)).toBe(batchBytes(2, third.ops.slice(2)))
+        unread.close()
+
+        const fourth = typedLog('fourth')
+        fourth.log.saveSnapshot(fourth.at(6))
+        fourth.log.close()
+        const read = stores.open('fourth', 'fuguemax')
+        expect(read.loadSnapshot()?.seq).toBe(6)
+        read.cutBelow(fourth.at(2))
+        expect(read.bytesFrom(2)).toBe(batchBytes(2, fourth.ops.slice(2, 6)) + batchBytes(6, fourth.ops.slice(6)))
+        expect(read.bytesFrom(6)).toBe(batchBytes(6, fourth.ops.slice(6)))
+        read.close()
       })
     })
 
