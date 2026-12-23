@@ -1,4 +1,5 @@
-import { idEquals, idKey } from '../id.ts'
+import { idKey } from '../id.ts'
+import { continuesStretch } from '../run.ts'
 import type { Id, Item } from '../types.ts'
 import type { ItemStore } from './types.ts'
 
@@ -381,21 +382,17 @@ export class TreeStore implements ItemStore {
   /**
    * True when `b` continues `a`: one run holding both would give back exactly
    * the same items, field by field, as the two runs do. This is the only rule
-   * under which runs grow or join.
+   * under which runs grow or join. What was typed in one go is decided by
+   * `continuesStretch`, the rule the snapshot and the op runs share. The rest
+   * is about how this store keeps items.
    */
   protected canJoin(a: Run, b: Run): boolean {
     return (
       a.unit &&
       b.unit &&
       a.deleted === b.deleted &&
-      a.agent === b.agent &&
-      b.seq === a.seq + a.len &&
-      b.lamport === a.lamport + a.len &&
       a.len + b.len <= this.maxRun &&
-      b.originLeft !== null &&
-      b.originLeft.agent === a.agent &&
-      b.originLeft.seq === b.seq - 1 &&
-      idEquals(a.originRight, b.originRight)
+      continuesStretch(a, a.len, b.agent, b.seq, b.lamport, b.originLeft, b.originRight)
     )
   }
 
