@@ -55,7 +55,7 @@ The requirements are in [SYSTEM-DESIGN.md](SYSTEM-DESIGN.md), section 2. Paths a
 3. `core/src/doc.ts`: makes one op per code point. The ordering (`integrate/fuguemax.ts`) picks the place, the store
    (`store/tree.ts`) keeps the item, and `onChange` tells the listeners.
 4. `client/src/history.ts` records the ops for undo. `client/src/offline-queue.ts` saves them in IndexedDB.
-5. `client/src/sync.ts`: `SyncClient` sends them in an `ops` message, written by `core/src/protocol.ts`.
+5. `client/src/sync.ts`: `SyncClient` sends them in an `ops` message, written by `core/src/protocol.ts`, which packs them into runs (`core/src/run.ts`) and unpacks them on the other side.
 6. `server/src/server.ts` reads the frame and calls `Relay.receive` in `server/src/relay.ts`.
 7. `server/src/relay.ts`, `onOps`: drops ops it already has, appends the rest to the log (`store/file.ts`), answers
    `ack`, and sends `ops` to the others in the document. `snapshot.ts` says whether a snapshot is due.
