@@ -73,6 +73,17 @@ This starts the relay on port 8787 and the pages on port 5173. Open http://local
 
 What ships is the editor alone. `npm run build:client` builds only the editor page, with no link to the other two pages, and the built editor runs only the default ordering (FugueMax). The built editor page also leaves out the tools for the person building Dipper: the line that explains the CRDT, the "Go offline" switch, the box of facts and the hints under the editor. All of these, the two study pages and `?algorithm=rga` work under `npm run dev`.
 
+### The built editor on one port
+
+This is the shape Dipper has when it is deployed: one program serves the page, the relay and a health check on one address.
+
+```bash
+npm run build:client
+STATIC_DIR=packages/client/dist npm run dev:server
+```
+
+Open http://localhost:8787/?doc=demo in two tabs. The page finds the relay by itself at `/ws` on the same address. http://localhost:8787/healthz answers `{"ok":true}` while the relay can write its data folder.
+
 Things to try in the editor: give the document a title in the field above the text and watch it change in the other tab, type in both tabs at once, press "Go offline" in one tab and edit in both and go back online, reload a tab while it is offline, stop and restart `npm run dev`, move the caret in one tab and watch it in the other.
 
 Other commands:
@@ -97,7 +108,7 @@ Other commands:
 | `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
 
-The relay reads `PORT` (default 8787) and `DATA_DIR` (default `data`).
+The relay reads `PORT` (default 8787), `HOST` (default `127.0.0.1`, this machine only), `DATA_DIR` (default `data`) and `STATIC_DIR` (not set by default: the folder of the built page, which the relay then serves too).
 
 ### Delete a document, and bring one back
 

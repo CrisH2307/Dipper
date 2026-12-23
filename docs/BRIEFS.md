@@ -386,7 +386,11 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 
 ## B13. One port for the page, the relay and a health check
 
-- **Branch:** `feat/one-port`
+- **Branch:** `feat/one-port`. Built. The design as built is `docs/DESIGN.md`, "One port (B13)".
+  Three things differ from the text below. `ws` gets `noServer` and this file decides which paths may become
+  sockets, because the `path` option takes one path and dev needs two. The bare path is taken only while
+  `STATIC_DIR` is unset. And the 503 of `/healthz` is tested with the data folder removed as well as read only,
+  because a test that runs as the administrator can write to a read only folder.
 - **Goal:** a deployed Dipper is one address. The relay process also serves the built web app and `GET /healthz`,
   and takes WebSockets only on `/ws`. The page finds the relay on its own origin with no setting.
 - **Design:** `server.ts` makes a `node:http` server and hands it to `new WebSocketServer({ server, path: '/ws',
