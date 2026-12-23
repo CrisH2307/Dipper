@@ -28,6 +28,21 @@ export type AccessVerdict = { readonly role: Role } | { readonly refused: 'missi
  */
 export type Access = (doc: string, token: string | undefined) => AccessVerdict
 
+/**
+ * What the relay tells whoever keeps its log (`onEvent`). An event holds
+ * the name of a document, a count, a role or an error code. It never holds
+ * anything a client wrote: no text, no op, no title, no token.
+ */
+export type RelayEvent =
+  /** A client opened `doc`, which now has `room` connections. `role`: what its link gave, or null on a relay with no key. */
+  | { readonly kind: 'join'; readonly doc: string; readonly room: number; readonly role: Role | null }
+  /** A client left `doc`, which has `room` connections left. */
+  | { readonly kind: 'leave'; readonly doc: string; readonly room: number }
+  /** A client was told `code` and closed. `doc`: the document it had open or asked for, or null when it named none. */
+  | { readonly kind: 'refused'; readonly code: ErrorCode; readonly doc: string | null }
+  /** `doc` was deleted, which closed `room` connections. No `leave` follows for those. */
+  | { readonly kind: 'delete'; readonly doc: string; readonly room: number }
+
 /** Tag on an error for a frame that could not be read, before any document is known. */
 export const NO_ALGORITHM = 'unknown'
 
@@ -35,6 +50,8 @@ interface Session {
   readonly conn: Connection
   /** Set once the handshake is done. */
   room: Room | null
+  /** The document its hello named, also when the hello was refused or the document went away since. Null before the hello. */
+  doc: string | null
   agent: string
   /** The relay or the peer closed it. Frames that still arrive are dropped. */
   ended: boolean
@@ -101,6 +118,8 @@ export interface RelayOptions {
    * their own to take the steps one by one.
    */
   readonly defer?: (step: () => void) => void
+  /** Told of joins, leaves, refusals and deletes, for a log. What it throws is dropped: a log must not stop the relay. */
+  readonly onEvent?: (event: RelayEvent) => void
 }
 
 /** What the relay holds for one open document. All of it can be rebuilt from the log. */
@@ -169,6 +188,7 @@ export class Relay {
   private readonly welcomePartBytes: number
   private readonly defer: (step: () => void) => void
   private readonly access: Access | null
+  private readonly onEvent: ((event: RelayEvent) => void) | null
 
   constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
@@ -185,13 +205,28 @@ export class Relay {
     if (!(this.welcomePartBytes > 0)) throw new RangeError(`welcomePartBytes must be above 0, got ${this.welcomePartBytes}`)
     this.defer = options.defer ?? ((step) => void setImmediate(step))
     this.access = options.access ?? null
+    this.onEvent = options.onEvent ?? null
+  }
+
+  /** The document `conn` opened or asked for, or null when it named none. For the log line of a failure. */
+  docOf(conn: Connection): string | null {
+    return this.sessions.get(conn)?.doc ?? null
+  }
+
+  private tell(event: RelayEvent): void {
+    if (this.onEvent === null) return
+    try {
+      this.onEvent(event)
+    } catch {
+      // A log that fails must not end a session or lose an edit.
+    }
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
   receive(conn: Connection, raw: string): void {
     let session = this.sessions.get(conn)
     if (session === undefined) {
-      session = { conn, room: null, agent: '', ended: false, presence: null, role: undefined, joining: null }
+      session = { conn, room: null, doc: null, agent: '', ended: false, presence: null, role: undefined, joining: null }
       this.sessions.set(conn, session)
     }
     if (session.ended) return
@@ -257,6 +292,8 @@ export class Relay {
   }
 
   private onHello(session: Session, hello: HelloMessage): void {
+    // `decode` has checked that this is a document name, so it is safe in a log line whatever happens next.
+    session.doc = hello.doc
     // First of all, before the document is looked up or read from disk: a stranger learns nothing about a
     // document, not even that it was deleted, and costs the relay no work.
     if (this.access !== null) {
@@ -292,10 +329,12 @@ export class Relay {
       // make a client wait for its old socket to finish dying.
       holder.ended = true
       room.sessions.delete(hello.agent)
+      this.tell({ kind: 'leave', doc: room.name, room: room.sessions.size })
     }
     session.room = room
     session.agent = hello.agent
     room.sessions.set(hello.agent, session)
+    this.tell({ kind: 'join', doc: room.name, room: room.sessions.size, role: session.role ?? null })
     // A client with nothing gets the snapshot and only the ops after it. A
     // client that holds something gets the ops it lacks, as long as the log
     // still has them all.
@@ -412,6 +451,7 @@ export class Relay {
     room.record = record
     // Out of the map before anyone is closed, so nothing that follows can reach this room again.
     this.rooms.delete(room.name)
+    this.tell({ kind: 'delete', doc: room.name, room: room.sessions.size })
     const frame = envelope({ t: 'error', code: 'gone', message: goneText(room.name) }, room.log.algorithm)
     for (const each of [...room.sessions.values()]) {
       this.sendFrame(each, frame)
@@ -533,6 +573,7 @@ export class Relay {
     session.room = null
     if (room.sessions.get(session.agent) === session) {
       room.sessions.delete(session.agent)
+      this.tell({ kind: 'leave', doc: room.name, room: room.sessions.size })
       if (session.presence !== null) this.tellOthers(room, session, { t: 'presence', agent: session.agent, state: null })
     }
     session.presence = null
@@ -561,6 +602,8 @@ export class Relay {
   private fail(session: Session, code: ErrorCode, message: string, algorithm: string): void {
     // An error ends the session, so what was held back for a join in parts is of no use any more.
     session.joining = null
+    // The code and the document, never `message`: some messages name what the client sent.
+    this.tell({ kind: 'refused', code, doc: session.doc })
     this.send(session, { t: 'error', code, message }, algorithm)
     this.end(session)
   }
