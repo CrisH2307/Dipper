@@ -21,6 +21,7 @@ const SNAPSHOT_FORMAT_VERSION = 1
 const RECORD_FORMAT = 'dipper-meta'
 const RECORD_FORMAT_VERSION = 1
 const NEWLINE = 0x0a
+const NO_LINE = Buffer.alloc(0)
 
 /**
  * One JSON Lines file per document: `<dataDir>/<docName>.jsonl`.
@@ -315,9 +316,14 @@ class FileStore implements OpLogStore {
    */
   private archive(upTo: number): void {
     const path = this.paths.archive
-    const { end, hasHeader } = this.archiveEnd()
+    const { end, hasHeader, lastLine } = this.archiveEnd()
     // The archive may be ahead of the log, after a cut that stopped halfway. It must never be behind it.
     if (end < this.first) throw new Error(`archive ${path} ends at sequence number ${end}, but the log begins at ${this.first}: entries are missing`)
+    // An archive that is ahead got its last line from this log. If the log does not hold that very line, the
+    // archive is of some other log of the same name, and entries must not leave this log on the strength of it.
+    if (end > this.first && (end > this.size || !this.lineOf(end - 1).equals(lastLine))) {
+      throw new Error(`archive ${path} ends in an entry that the log does not hold: it is not the archive of this log`)
+    }
     if (end >= upTo) return
     const fd = openSync(path, 'a')
     try {
@@ -328,6 +334,19 @@ class FileStore implements OpLogStore {
       closeSync(fd)
     }
     if (!hasHeader) syncDir(dirname(path))
+  }
+
+  /** The line of entry `seq` as it is in the log file, with its newline. */
+  private lineOf(seq: number): Buffer {
+    const from = this.offsetOf(seq)
+    const line = Buffer.alloc(this.offsetOf(seq + 1) - from)
+    const fd = openSync(this.paths.log, 'r')
+    try {
+      readSync(fd, line, 0, line.length, from)
+    } finally {
+      closeSync(fd)
+    }
+    return line
   }
 
   /**
@@ -363,14 +382,15 @@ class FileStore implements OpLogStore {
    * has its header. Reads only the two ends of the file, so it costs the same
    * however long the archive is. A last line that a crash cut short is cut
    * from the file: nothing was taken out of the log on the strength of it.
+   * `lastLine` is the last entry as it is in the file, with its newline.
    */
-  private archiveEnd(): { end: number; hasHeader: boolean } {
+  private archiveEnd(): { end: number; hasHeader: boolean; lastLine: Buffer } {
     const path = this.paths.archive
     let fd: number
     try {
       fd = openSync(path, 'r+')
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { end: 0, hasHeader: false }
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { end: 0, hasHeader: false, lastLine: NO_LINE }
       throw e
     }
     const fail = (why: string): never => {
@@ -396,7 +416,7 @@ class FileStore implements OpLogStore {
             ftruncateSync(fd, 0)
             fsyncSync(fd)
           }
-          return { end: 0, hasHeader: false }
+          return { end: 0, hasHeader: false, lastLine: NO_LINE }
         }
         if (start + lastBreak + 1 < size) {
           ftruncateSync(fd, start + lastBreak + 1)
@@ -407,10 +427,10 @@ class FileStore implements OpLogStore {
         if (header === null || header.format !== ARCHIVE_FORMAT || header.version !== ARCHIVE_FORMAT_VERSION) return fail(`expected format ${ARCHIVE_FORMAT} version ${ARCHIVE_FORMAT_VERSION}`)
         if (header.doc !== this.docName) return fail(`this is the archive of ${JSON.stringify(header.doc)}, not of ${JSON.stringify(this.docName)}`)
         // Only the header is there.
-        if (start === 0 && lineStart === -1) return { end: 0, hasHeader: true }
+        if (start === 0 && lineStart === -1) return { end: 0, hasHeader: true, lastLine: NO_LINE }
         const last = parseObject(tail.subarray(lineStart + 1, lastBreak).toString('utf8'))
         if (last === null || typeof last.seq !== 'number' || !Number.isInteger(last.seq) || last.seq < 0) return fail('the last line is not a logged op')
-        return { end: last.seq + 1, hasHeader: true }
+        return { end: last.seq + 1, hasHeader: true, lastLine: tail.subarray(lineStart + 1, lastBreak + 1) }
       }
     } finally {
       closeSync(fd)

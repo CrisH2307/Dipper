@@ -674,6 +674,35 @@ describe('file store', () => {
       again.close()
     })
 
+    it('refuses an archive that is ahead of the log and is not of this log, and changes nothing', () => {
+      // An archive left behind by an earlier document of the same name, with more entries than this log was ever cut at.
+      const other = new Doc('zed')
+      const theirs = other.insert(0, 'someone else')
+      const stale = [JSON.stringify({ format: 'dipper-archive', version: 1, doc: 'notes', algorithm: 'fuguemax' }), ...theirs.map((op, seq) => JSON.stringify({ seq, op }))]
+      for (const lines of [stale.slice(0, 8), stale]) {
+        const log = filled()
+        writeFileSync(archivePath(), `${lines.join('\n')}\n`)
+        const found = readFileSync(archivePath())
+        // At 5 the archive already reaches further, and at 10 it does not: neither may take an entry out of the log.
+        for (const seq of [5, 10]) {
+          expect(() => log.cutBelow(baseAt(seq)), `cut at ${seq}`).toThrow(/ends in an entry that the log does not hold: it is not the archive of this log/)
+        }
+        expect([log.base, log.size]).toEqual([0, 12])
+        expect(log.loadBase()).toBeNull()
+        expect(log.readFrom(0)).toEqual(all)
+        expect(readFileSync(archivePath())).toEqual(found)
+        log.close()
+        rmSync(dir, { recursive: true, force: true })
+        mkdirSync(dir)
+      }
+      // The same holds for an archive that reaches past the end of the log.
+      const log = filled(6)
+      writeFileSync(archivePath(), `${[stale[0], ...all.slice(0, 9).map((entry) => JSON.stringify(entry))].join('\n')}\n`)
+      expect(() => log.cutBelow(baseAt(4))).toThrow(/it is not the archive of this log/)
+      expect([log.base, log.size]).toEqual([0, 6])
+      log.close()
+    })
+
     describe('files it cannot trust', () => {
       /** A log cut at 5, closed. */
       const cut = (): void => {

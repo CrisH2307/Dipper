@@ -664,6 +664,6 @@ Three things to know:
 - A relay from before this change cannot open a log that was cut.
 - The limit from B4 is real now: tabs that started over hold the old edits only as one saved copy. If the relay loses all its files, they cannot give the document back. The relay's disk and its backup protect a document.
 
-Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. The random network test runs its 300 seeds five times now, three of them with cuts: 1,967 cuts and 941 start overs in one run, and all clients ended equal each time. 35 faults were planted in the new code: 31 were caught at once, a test was added or made stricter for three, and one is in a line that cannot be reached.
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. The random network test runs its 300 seeds five times now, three of them with cuts: 1,967 cuts and 941 start overs in one run, and all clients ended equal each time. 37 faults were planted in the new code: 33 were caught at once, a test was added or made stricter for three, and one is in a line that cannot be reached.
 
 Not checked here: a real crash or power loss. The tests put back the files a crash would leave, they do not kill a process in the middle of a write. Windows. A start over in a real browser. Any other machine.
