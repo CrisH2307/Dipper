@@ -885,3 +885,27 @@ Not checked: a browser tab (only GitHub runs the browser tests). 1,000,000 chara
 Known limits: one paste of 1,000,000 characters is one run and still comes in one message. The first client to open a closed large document still waits for the relay to read the log (365 to 475 ms here), with or without parts.
 
 Not as the brief says: the tests for this step were written after its code, not before. The `welcome` keeps the head of the snapshot and the ops after it. Why is in `docs/DESIGN.md`, "Part 2 of 3".
+
+## A large document in parts, step 3: the measurement with 1,000,000 characters, B29 (2026-12-23)
+
+What changes for a person using Dipper: nothing. This step measures steps 1 and 2.
+
+What was built: `npm run bench:join`. It opens a made up document through a real relay and a real sync client in one program, with an editor state bound to the client, and prints the longest pause on each side. 200,000 characters by default, `-- --chars 1000000` for the large case.
+
+Measured for 1,000,000 characters and 5,206,066 ops, two runs (`docs/BENCHMARKS.md`, "Measured: a snapshot in parts, step 3"):
+
+- The join message is 51.9 MB. It was one frame. It is now 215 frames of at most 245 KB.
+- The longest pause of the page: 42 to 58 ms. In one frame it was 2.8 to 3.7 s.
+- The loading work of the page is the same as before: 2.6 to 3.4 s. Parts cut it into steps. They do not shorten it.
+- The relay answers the join in 12 to 20 ms when the document is open, was 189 to 278 ms. When it has to open the document first: 1.1 to 1.5 s, with or without parts.
+
+Against the targets:
+
+- NFR24, usable in under 2 s: not met on this machine. The page stays usable while the document loads, but all of the text is there only after about 3 s, or 4 to 5 s when the relay has to open the document first.
+- The brief's 50 ms for a single step: met on most joins, missed on some (the worst was 66 ms). The longest step is the last one, where the editor gets the whole text.
+
+What would help next, in the order the numbers give: let the store take a loaded snapshot a run at a time (about 3 s of the page's work today), then a smaller snapshot form (51.9 bytes per character today), then a faster open at the relay.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`. The script ran twice with 1,000,000 characters and once with 200,000, and it stops with an error if a client does not end with the text of the document.
+
+Not checked: a browser tab, a real network, Cris's Mac. A document made by many writers.

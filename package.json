@@ -24,6 +24,7 @@
     "bench:yardstick": "node --expose-gc packages/yardstick/run.ts",
     "bench:editor": "node packages/client/bench/binding.ts",
     "bench:relay": "node packages/server/bench/bulk.ts",
+    "bench:join": "node --expose-gc packages/server/bench/join.ts",
     "bench:load": "node packages/server/bench/load.ts",
     "dev:server": "node packages/server/src/main.ts",
     "dev": "node scripts/dev.mjs",

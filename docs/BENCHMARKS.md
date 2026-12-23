@@ -1032,6 +1032,54 @@ Added with B29, step 2 (2026-12-23). Same machine and Node. A one-off script, no
 
 Not measured in this step: 1,000,000 characters (step 3). A browser tab: the times are from Node, with no editor on the page. A real network. Cris's Mac.
 
+### Measured: a snapshot in parts, step 3 (1,000,000 characters)
+
+Added with B29, step 3 (2026-12-23). Run with `npm run bench:join -- --chars 1000000` (`packages/server/bench/join.ts`). Same machine and Node. The target is NFR24: 1,000,000 characters with a history of about 5,000,000 ops, usable in under 2 s.
+
+**What the script does.** A relay with the real file store holds a document made by a script (`packages/core/bench/generated.ts`, seed 1): 1,000,000 characters, 5,206,066 ops. The writer leaves, comes back, types one word and leaves again, so the document is on disk as any document is that was in use for a while: a snapshot, and a log that was cut. Then a real sync client joins with nothing. It is bound to a CodeMirror editor state, with no view and no browser. Frames go from the relay to the client in memory, one at a time, and every step on each side is timed. Each round makes a new relay and joins twice: once while the document is closed at the relay, once while it is open. "One frame" is the relay with parts switched off, which is how every version before protocol 8 sent a snapshot.
+
+On disk: snapshot 51,917,659 bytes, base 51,917,317 bytes, archive 51,649,157 bytes, log 201 bytes.
+
+Two runs of the script, three rounds each. The machine was busier during the first.
+
+| A join with nothing | One frame, run 1 | One frame, run 2 | In parts, run 1 | In parts, run 2 |
+| --- | --- | --- | --- | --- |
+| Frames to the client | 1 | 1 | 215 | 215 |
+| Bytes to the client | 51,917,709 | 51,917,709 | 51,927,670 | 51,927,670 |
+| Largest frame, bytes | 51,917,709 | 51,917,709 | 244,597 | 244,597 |
+| Client: longest step | 3,180 to 3,741 ms | 2,754 to 2,895 ms | 47 to 58 ms | 42 to 47 ms |
+| Client: all steps together | 3,180 to 3,741 ms | 2,754 to 2,895 ms | 3,009 to 3,429 ms | 2,622 to 3,021 ms |
+| Relay, document open: the hello step | 223 to 278 ms | 189 to 222 ms | 12 to 19 ms | 12 to 20 ms |
+| Relay, document open: longest later step | none | none | 1.5 to 2.7 ms | 1.6 to 2.3 ms |
+| Relay, document closed: the hello step | 1,473 to 1,566 ms | 1,231 to 1,411 ms | 1,296 to 1,499 ms | 1,093 to 1,245 ms |
+| Client and relay together, document open | 3,403 to 4,020 ms | 2,971 to 3,103 ms | 3,226 to 3,688 ms | 2,806 to 3,245 ms |
+| Client and relay together, document closed | 4,389 to 5,338 ms | 4,109 to 4,273 ms | 4,652 to 4,885 ms | 4,128 to 4,932 ms |
+
+The longest step of the client in parts over all six joins of a run, closed and open: 66 ms in run 1, 54 ms in run 2.
+
+What the table says:
+
+- **The freeze is gone.** In one frame the page did nothing else for about 3 seconds. In parts its longest step is 42 to 58 ms.
+- **The brief's 50 ms is not met on every join here.** The longest step is the last one in each join of run 2 (42 to 47 ms): the last part, the ops, the take over, and the editor state gets 1,000,000 characters in one transaction. That last step cannot be cut with this design. In run 1 one join had a step of 66 ms.
+- **NFR24 is not met on this machine.** The client alone works for 2.6 to 3.4 s, and the relay needs 1.1 to 1.5 s more when it has to open the document first. Parts do not shorten the work. They cut it into steps.
+- **Where the client's time goes** (a one-off script on the same snapshot, three runs): `JSON.parse` 403 to 518 ms, the check 77 to 105 ms, and putting the items into the store 3,045 to 3,413 ms with the check. The store takes the items one at a time, about 3,100,000 of them, live and deleted. That is the next thing to make faster.
+- **The join message is 51.9 bytes per character of text.** This document has about two deleted characters for each one that is left, in 288,909 runs, and a deleted character still costs its text and its place. For automerge-paper the snapshot is 20.5 bytes per character, where Yjs saves that document in 3.0 ("Yardsticks" above). A smaller snapshot form would cut the parse and the transfer. It is a change of a stored format and is not built.
+- **The relay is free between parts.** With the document open it answers a `hello` in 12 to 20 ms and then sends a part every step of about 2 ms. In one frame the `hello` step took 189 to 278 ms, in which no other client is served.
+
+The same script with 200,000 characters (1,052,994 ops, the default, `npm run bench:join`), one run of three rounds:
+
+| A join with nothing | One frame | In parts |
+| --- | --- | --- |
+| Frames to the client | 1 | 45 |
+| Largest frame, bytes | 10,281,863 | 239,482 |
+| Client: longest step | 493 to 594 ms | 15 to 20 ms |
+| Client: the last step, where the editor gets the text | 493 to 594 ms | 8 to 9 ms |
+| Client: all steps together | 493 to 594 ms | 483 to 593 ms |
+| Relay, document open: the hello step | 31 to 38 ms | 3 to 8 ms |
+| Relay, document closed: the hello step | 231 to 271 ms | 181 to 233 ms |
+
+Not measured: a browser tab. In a tab the editor also draws, and the page shares the thread with it. A real network: 52 MB take their time on any link, and this script moves them in memory. Cris's Mac. A document made by many writers, whose runs are shorter.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.
