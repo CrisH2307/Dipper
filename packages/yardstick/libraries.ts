@@ -45,11 +45,9 @@ const dipperAgent = (agent: number): string => `d1bbe5${agent.toString(16).padSt
 
 const dipperReplica = (doc: Doc, onUpdate?: (update: Uint8Array) => void): Replica => ({
   edit: (patches) => {
-    const before = doc.allOps().length
-    applyPatches(doc, patches)
+    const ops = applyPatches(doc, patches)
     if (onUpdate === undefined) return
     // What the sync client sends for these ops: one `ops` frame of JSON text.
-    const ops = doc.allOps().slice(before)
     if (ops.length > 0) onUpdate(utf8.encode(encode({ v: PROTOCOL_VERSION, algorithm: doc.algorithm, t: 'ops', ops })))
   },
   receive: (update) => {

@@ -825,6 +825,60 @@ The first table of that script, 320,000 pasted ops in frames of 500: 1,512 ms, w
 
 Not measured: Cris's Mac. The memory of the relay, which holds one object per op until part 3. How long it takes to write an old log again under the new header at its first append: it is one read and one synced write of the file. Many writers at once.
 
+### Measured: the history as runs
+
+Added with the first step of part 3 of B34 (2026-12-23): a document keeps the ops it applied as runs (`docs/DESIGN.md`, "Built so far"). Same machine as above. "Before" is the commit this step was built on (`b68fa9e`), checked out beside it, and the two were run in turns, each twice.
+
+`npm run bench:yardstick`, automerge-paper, 259,778 edits by one writer:
+
+| | Before | Now | Yjs | Estimate in the plan |
+| --- | --- | --- | --- | --- |
+| Heap after all edits, after GC | 75.02 MB | 5.92 MB | 3.69 to 4.00 MB | about 10 MB |
+| Times Yjs | 19 to 20 | 1.5 to 1.6 | | 2.5 to 2.7 |
+| Heap after loading every op from JSON ("Dipper, op log") | 113.20 MB | 6.80 MB | | not estimated |
+| Sent to a peer, per edit | 93.9 bytes | 93.9 bytes | 24.3 bytes | |
+
+**The heap target of B28, at most 3 times Yjs, is met: 1.5 to 1.6 times.** The plan estimated about 10 MB. It counted 4.3 MB for the history, from runs parsed out of JSON. The history as built takes about 1 MB: 13,654 runs, each one small object and one flat piece of text. That is 5.92 MB against the 4.89 MB the same table gives for this document loaded from a snapshot, which has no history. The rest is the text structure, which this step does not touch.
+
+`node --expose-gc packages/core/bench/replay.ts --stores tree`, median of 10 runs after 3 to warm up, then the same again:
+
+| automerge-paper | Before | Now |
+| --- | --- | --- |
+| Local apply | 383 and 449 ms | 350 and 304 ms |
+| Remote apply | 187 and 231 ms | 239 and 191 ms |
+| Remote apply, fastest run | 183 and 182 ms | 196 and 188 ms |
+| Load (parse JSON op log, apply) | 546 and 574 ms | 576 and 527 ms |
+| heapUsed after GC, whole document | 79.3 MB | 6.3 MB |
+| heapUsed after GC, store alone | 5.6 MB | 5.6 MB |
+
+| friendsforever, two writers | Before | Now |
+| --- | --- | --- |
+| Local apply with merging | 126 and 102 ms | 119 and 118 ms |
+| Remote apply | 20.7 and 22.0 ms | 24.4 and 24.1 ms |
+| Remote apply, fastest run | 18.9 and 20.0 ms | 21.6 and 21.0 ms |
+| Load (parse JSON op log, apply) | 74.5 and 70.9 ms | 78.9 and 80.5 ms |
+| heapUsed after GC, whole document | 8.3 MB | 1.6 MB |
+| heapUsed after GC, store alone | 0.8 MB | 0.8 MB |
+
+Reading it:
+
+- **Memory is the gain.** A document that holds the whole history of automerge-paper takes 6.3 MB where it took 79.3.
+- **Taking in the edits of others costs a little more time: 3 to 7 percent on the fastest runs for one writer, 5 to 14 percent for two.** Each applied op is now checked against the run rule and its content kept until the run closes, where it was one push onto a list. With two writers a run closes more often, and closing a run makes an object. On the medians the machine's own spread, 187 against 231 ms for the same code, is larger than the difference. Typing locally shows no cost outside that spread.
+- **Two things were found only by measuring, and are fixed in this step.** The numbers below are from before each fix, on the same machine.
+
+| automerge-paper | First build | Text joined once | And no boxed numbers (now) |
+| --- | --- | --- | --- |
+| Heap after all edits (yardstick) | 10.11 MB | 5.92 MB | 5.92 MB |
+| heapUsed, whole document (replay) | 11.5 MB | 7.5 MB | 6.3 MB |
+| heapUsed, store alone (replay) | 6.6 MB | 6.6 MB | 5.6 MB |
+| Remote apply, median (replay) | 321 and 359 ms | 228 and 302 ms | 239 and 191 ms |
+
+  The yardstick's heap did not move with the second fix because its document makes every edit itself and never unpacks a run.
+
+  1. The first build added each character of a run to a string. The engine keeps such a string as a chain of pieces, 32 bytes a character, and makes a short-lived object per character. Joining the characters once, when the run closes, halved the heap.
+  2. "Store alone" read 6.6 MB where the same store with the same content had read 5.6. The content was checked to be the same byte for byte. The cause was one line in `opsOfRun`, there since part 1: a Backspace run's first target was written as `seq + 0 * -1`. That product is -0, the engine keeps -0 as a boxed number, and after one boxed number has been stored in the `seq` of an ID, the engine boxes that field in every ID it makes, 16 bytes each. No value was wrong. Everything that held IDs got larger and slower, the text structure included. A page reaches that line since the wire step, each time it receives a Backspace run. `whole-numbers.test.ts` now asks the engine directly.
+- **Not measured:** a browser tab. These are Node numbers, same engine as Chrome, other allocator settings. Cris's Mac. A document with many writers typing at the same moment, where almost every op is a run of its own and the history is one small object per op again.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.

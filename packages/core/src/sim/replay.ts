@@ -47,7 +47,7 @@ export const replay = (replicas: number, events: readonly SimEvent[], options: D
     event,
     skipped,
     texts: net.docs.map((d) => d.text()),
-    applied: net.docs.map((d) => d.allOps().length),
+    applied: net.docs.map((d) => d.opCount),
     buffered: net.docs.map((d) => d.pendingCount),
     queues: range.map((from) => range.map((to) => [...net.queue(from, to)])),
     up: range.map((a) => range.map((b) => net.isUp(a, b))),

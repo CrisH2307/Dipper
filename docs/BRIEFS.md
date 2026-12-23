@@ -954,8 +954,10 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
 Written from the design of B8 after Cris's yes (2026-12-22, his word: "Yes"). The design is `docs/DESIGN.md`,
 "Ops as runs". It wins over this brief where the two differ.
 
-- **Branches:** four PRs, each from the newest `origin/qa`, each leaves the app working: `feat/compact-ops-core`,
-  `feat/compact-ops-wire`, `feat/compact-ops-history`, `feat/compact-ops-cut`.
+- **Branches:** planned as four PRs, built as six, each leaves the app working: `feat/compact-ops-core`,
+  `feat/compact-ops-wire`, `feat/compact-ops-log`, `feat/compact-ops-history`, `feat/compact-ops-store`,
+  `feat/compact-ops-cut`. From the third on, each is built on the one before without waiting for a merge
+  (Cris, 2026-12-22: build the parts and bring them together).
 - **Goal:** the two targets of B28 on automerge-paper in `npm run bench:yardstick`: at most 4 times Yjs per edit
   sent, at most 3 times Yjs in heap after all edits. And the log as small as packing at the cut makes it, reported
   and not set as a target.
@@ -972,8 +974,13 @@ Written from the design of B8 after Cris's yes (2026-12-22, his word: "Yes"). Th
      Protocol 7: `ops` and the `ops` of a `welcome` carry runs, `algorithm` only
      in `hello` and `welcome`. The relay's `judge` per run. Log header 3, a line is a run, old lines are read. The
      sync client sends runs.
-  3. **The history as runs.** `Doc.log` as runs, `runsSince`, the waiting buffer holds runs, `startOver` takes
-     runs. The file store keeps runs in memory.
+  3. **The history as runs.** Built as two PRs, the document first (`feat/compact-ops-history`), then the
+     relay's store (`feat/compact-ops-store`). `Doc.log` as runs, `runsSince`, `opCount`. The file store keeps
+     runs in memory.
+     Not built, with the reasons in the design ("Built so far", part 3): the waiting buffer holding runs,
+     `startOver` and `applyAll` taking runs, the sync client sending from `runsSince`, and the relay's `judge`
+     per run. Since part 2, `decode` hands ops to everything behind it, so nothing has runs to pass in, and
+     neither target needs them.
   4. **The cut packs.** The rewrite of the log at a cut joins runs, never across the base or the newest snapshot.
      Then B9's rule by bytes is measured again and the result goes to Cris.
 - **Test that proves it:** the test plan of the design, points 1 to 8. Each part brings the points it touches.

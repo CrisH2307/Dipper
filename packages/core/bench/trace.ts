@@ -43,12 +43,14 @@ export const loadConcurrentTrace = (name: string): ConcurrentTrace => {
   return trace
 }
 
-/** Apply patches to a document as local edits: the delete first, then the insert, as `Array.splice` does. */
-export const applyPatches = (doc: Doc, patches: readonly Patch[]): void => {
+/** Apply patches to a document as local edits: the delete first, then the insert, as `Array.splice` does. Returns the ops made. */
+export const applyPatches = (doc: Doc, patches: readonly Patch[]): Op[] => {
+  const made: Op[] = []
   for (const [pos, del, ins] of patches) {
-    if (del > 0) doc.delete(pos, del)
-    if (ins !== '') doc.insert(pos, ins)
+    if (del > 0) made.push(...doc.delete(pos, del))
+    if (ins !== '') made.push(...doc.insert(pos, ins))
   }
+  return made
 }
 
 /**
@@ -91,9 +93,7 @@ export const replayConcurrent = (trace: ConcurrentTrace, store: () => ItemStore)
     const a = txn.agent
     sync(a, version, `transaction ${i}`)
     const doc = docs[a]!
-    const before = doc.allOps().length
-    applyPatches(doc, txn.patches)
-    made[a]!.push(doc.allOps().slice(before))
+    made[a]!.push(applyPatches(doc, txn.patches))
     version[a] = made[a]!.length
     versions.push(version)
   })
