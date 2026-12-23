@@ -783,6 +783,7 @@ plan (`docs/DEPLOYMENT.md`, 3.4).
 | 5 | B4 | `feat/start-over` | A tab away for a long time still syncs and keeps its edits | Medium |
 | 6 | B5 | `feat/log-cut` | Large documents open fast. Old history moves to an archive, nothing is deleted | Medium |
 | 7 | B8 | `docs/compact-ops-design`, then `feat/compact-ops` | Nothing visible. Ops and the log shrink toward the sizes B28 measured for the libraries. Design first, code after Cris's yes | Large |
+| 7a | B34 | `feat/compact-ops-core`, `-wire`, `-history`, `-cut` | Nothing visible. The code of B8, in four PRs | Large |
 | 8 | B29 | `feat/welcome-parts` | A very large document opens in parts and the page stays usable while it loads | Medium |
 
 End of phase 2: a document can live for years and reach the size in NFR24, and Dipper's numbers stand next to the

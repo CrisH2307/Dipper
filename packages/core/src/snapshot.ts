@@ -1,4 +1,5 @@
-import { idEquals, isValidAgent, nextSeq } from './id.ts'
+import { isValidAgent, nextSeq } from './id.ts'
+import { continuesStretch } from './run.ts'
 import type { Id, Item, Version } from './types.ts'
 
 export const SNAPSHOT_FORMAT = 1
@@ -51,13 +52,7 @@ export const encodeRuns = (items: Iterable<Readonly<Item>>): SnapshotRun[] => {
   let count = 0
   let lastDeleted = false
   for (const item of items) {
-    const extends_ =
-      run !== null &&
-      item.id.agent === run.agent &&
-      item.id.seq === run.seq + count &&
-      item.lamport === run.lamport + count &&
-      idEquals(item.originLeft, { agent: run.agent, seq: run.seq + count - 1 }) &&
-      idEquals(item.originRight, run.originRight)
+    const extends_ = run !== null && continuesStretch(run, count, item.id.agent, item.id.seq, item.lamport, item.originLeft, item.originRight)
     if (run === null || !extends_) {
       run = { agent: item.id.agent, seq: item.id.seq, lamport: item.lamport, text: '', originLeft: item.originLeft, originRight: item.originRight, deleted: [] }
       runs.push(run)

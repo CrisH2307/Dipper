@@ -797,9 +797,9 @@ A cut that fails halfway inside a running relay ends in the same states. The sto
 
 **Not checked.** A real crash or power loss: the tests stage what one leaves, they do not kill a process in the middle of a write, and they cannot show what a disk does with a sync. Windows. A start over in a real browser. Cris's Mac. How long a relay stands still during one cut of a very large log: only the total over a run was measured.
 
-## Ops as runs (B8, design only, not built)
+## Ops as runs (B8, and its code in B34)
 
-Brief B8, first PR. This section is a plan. No code follows it until Cris says yes. For a person using Dipper nothing would look different. A typed character would cost between a third and two fifths of the bytes on the wire, the log on disk would be at least 3 times smaller and at best about 49 times, and a tab would hold about 10 MB for a long document where it holds 75 MB today. Every number here is an estimate from `docs/BENCHMARKS.md`, "What the B8 design is estimated to reach".
+Brief B8, first PR, was this section as a plan. Cris said yes to building it on 2026-12-22. The code is brief B34, in four PRs, and "Built so far" at the end of this section says which parts exist. Everything above that is the plan. For a person using Dipper nothing would look different. A typed character would cost between a third and two fifths of the bytes on the wire, the log on disk would be at least 3 times smaller and at best about 49 times, and a tab would hold about 10 MB for a long document where it holds 75 MB today. Every number here is an estimate from `docs/BENCHMARKS.md`, "What the B8 design is estimated to reach".
 
 **The problem.** Dipper makes one op per character and keeps, sends and stores each as its own JSON object: about 230 bytes in the log and on the wire with the replica IDs the pages use, and about 300 bytes in the memory of a tab. Next to Yjs on the same machine that is 11.4 times the bytes per edit and about 19 times the heap (`docs/SYSTEM-DESIGN.md`, 6.10, rows 1 and 2). The snapshot already stores typed text as runs. The ops do not.
 
@@ -967,9 +967,34 @@ One code brief is written from this section and takes the number B34. It is buil
 
 After PR 4 the snapshot rule by bytes (B9, built and switched off) is measured again, since smaller ops change when it would fire, and the result goes to Cris. He said to keep it off until B8 (2026-12-22).
 
-### Open, for Cris
+### Built so far
 
-One thing: whether to build it as written. The design has made the small choices (names, defaults, where runs are joined) and says why for each.
+**Part 1 of 4, the run in the core** (`packages/core/src/run.ts`). Nothing sends, stores or keeps a run yet, so nothing changes for a person using Dipper, and no version changed.
+
+What part 1 guarantees:
+
+- `opsOfRun` over `packOps(ops)` gives `ops` back, field by field, for every list of ops that `assertOpShape` accepts and whose positions are not negative.
+- Each stretch of ops has exactly one way to be written. `packOps` writes it, and `assertRunShape` rejects every other way: a default written out, an ID of the run's own agent written in full, a count of 1, a field it does not know. So two peers that hold the same ops write the same bytes, and the relay can compare lines as bytes, as the cut does.
+- `splitRun` gives two runs in that one form that stand for the same ops, and packing them again gives the run back.
+- One run rule: `continuesStretch` in `run.ts` is what the tree store (`canJoin`), the snapshot (`encodeRuns`) and `packOps` all call.
+
+Three points the plan did not spell out, found while building:
+
+- **Half of a character pair is never joined.** `assertOpShape` accepts an insert of one lone surrogate. Two of them side by side in one text would read back as one character, so `packOps` keeps such an op by itself. `assertRunShape` rejects it, as the snapshot's check already rejects such text. Whether the wire should accept it is a question for part 2.
+- **A position is never negative in a run.** `assertOpShape` only asks for a whole number. No `Doc` makes a negative one.
+- **A run holds at most 1,048,576 ops**, also when `packOps` builds it: a longer stretch becomes two runs.
+
+Cost: `packOps`, `opsOfRun` and `splitRun` take time in step with the ops they are given and keep nothing. `packOps` makes one string per run by adding one character at a time. `assertRunShape` reads the text of an insert run once and is independent of the count of a delete run. The tree store's `canJoin` now calls a function where it had the comparisons inline: `npm run bench` on automerge-paper gave a median of 506 and 571 ms for local apply with the change and 552 ms without it, and 284 and 310 ms against 274 ms for remote apply, with a spread of 30 percent or more within each run. No difference that this machine can show.
+
+Tests of part 1 (`packages/core/test/run.test.ts`, 64 tests):
+
+- 200 seeded histories of three replicas that type words, press Backspace and Delete, delete selections and merge: every op comes back, every run passes the shape check, and a run survives JSON. The test also counts that long insert runs, runs of deletes in both directions and text outside the basic plane all occur more than 50 times.
+- Every run of 60 of those histories cut at every point, more than 5,000 cuts.
+- The two runs of the example above, byte for byte.
+- 18 pairs of ops that differ from a run in one point each stay two runs.
+- 36 malformed runs are rejected, 7 at the edges are accepted.
+- The one rule: 100 random lists of items give the same stretches in the tree store, in `encodeRuns` and in `packOps`. A fault planted in the tree store's or the snapshot's call makes it fail.
+- 55 faults were planted in `run.ts` one at a time. The tests caught 50 at once. Four were missed, tests were added, and they are caught now. The last one changes nothing that can be seen: a run with both text and a target is still rejected, by the check for unknown fields.
 
 ## Tooling
 
