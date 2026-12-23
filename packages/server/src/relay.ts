@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } from '@dipper/core'
+import { MAX_OPS_PER_FRAME, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
 import { judge, loggedFromSnapshot, record, sameVersion, sizeOf, versionOf } from './logged.ts'
 import type { Logged } from './logged.ts'
@@ -150,7 +150,7 @@ export class Relay {
 
     let message: Message
     try {
-      message = decode(raw)
+      message = decode(raw, MAX_OPS_PER_FRAME)
     } catch (e) {
       if (!(e instanceof ProtocolError)) throw e
       this.fail(session, e.code, e.message, session.room?.log.algorithm ?? NO_ALGORITHM)
@@ -159,19 +159,17 @@ export class Relay {
     const room = session.room
     if (message.t === 'ping') {
       // Answered at any time, also before the handshake, and to the sender alone. The relay only answers:
-      // it keeps no time and decides nothing about the link. Before a document is known the tag is the ping's own.
-      this.send(session, { t: 'pong' }, room?.log.algorithm ?? message.algorithm)
+      // it keeps no time and decides nothing about the link. A pong names no algorithm, only the handshake does.
+      this.send(session, { t: 'pong' }, room?.log.algorithm ?? NO_ALGORITHM)
       return
     }
     if (message.t === 'hello') {
       if (room !== null) this.fail(session, 'bad-message', 'hello sent twice', room.log.algorithm)
       else this.onHello(session, message)
     } else if (message.t !== 'ops' && message.t !== 'presence' && message.t !== 'meta' && message.t !== 'delete') {
-      this.fail(session, 'bad-message', `a client cannot send ${message.t}`, room?.log.algorithm ?? message.algorithm)
+      this.fail(session, 'bad-message', `a client cannot send ${message.t}`, room?.log.algorithm ?? NO_ALGORITHM)
     } else if (room === null) {
-      this.fail(session, 'not-ready', 'the first message must be hello', message.algorithm)
-    } else if (message.algorithm !== room.log.algorithm) {
-      this.fail(session, 'algorithm-mismatch', `document ${room.name} uses ${room.log.algorithm}, not ${message.algorithm}`, room.log.algorithm)
+      this.fail(session, 'not-ready', 'the first message must be hello', NO_ALGORITHM)
     } else if (message.t === 'ops') {
       this.onOps(session, room, message)
     } else if (message.t === 'meta') {

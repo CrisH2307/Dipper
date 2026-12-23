@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, PROTOCOL_VERSION, decode, mulberry32, pick, randInt, rgaIntegrate } from '@dipper/core'
+import { Doc, MAX_OPS_PER_FRAME, PROTOCOL_VERSION, decode, mulberry32, pick, randInt, rgaIntegrate } from '@dipper/core'
 import type { DeleteOp, InsertOp, Op, ServerMessage, Version } from '@dipper/core'
-import { NO_ALGORITHM, Relay } from '../src/relay.ts'
+import { Relay } from '../src/relay.ts'
 import type { Connection } from '../src/relay.ts'
 import { MemoryStores } from '../src/store/memory.ts'
 import type { DocRecord, OpLogStore, OpLogStores } from '../src/store/types.ts'
-import { passOn } from './helpers.ts'
+import { frame, passOn, tagged } from './helpers.ts'
 
 const FUGUE = 'fuguemax'
 
@@ -36,7 +36,6 @@ class FakeConn implements Connection {
   }
 }
 
-const frame = (body: object, algorithm = FUGUE): string => JSON.stringify({ v: PROTOCOL_VERSION, algorithm, ...body })
 
 interface HelloOptions {
   readonly doc?: string
@@ -74,9 +73,9 @@ const setup = (stores: OpLogStores = new MemoryStores(), now: () => number = () 
   return { relay, stores, hello, join, send, logOf }
 }
 
-const error = (code: string, algorithm = FUGUE) => expect.objectContaining({ t: 'error', code, v: PROTOCOL_VERSION, algorithm })
-const ack = (version: Version) => ({ v: PROTOCOL_VERSION, algorithm: FUGUE, t: 'ack', version })
-const opsMessage = (ops: readonly Op[]) => ({ v: PROTOCOL_VERSION, algorithm: FUGUE, t: 'ops', ops })
+const error = (code: string) => expect.objectContaining({ t: 'error', code, v: PROTOCOL_VERSION })
+const ack = (version: Version) => ({ v: PROTOCOL_VERSION, t: 'ack', version })
+const opsMessage = (ops: readonly Op[]) => ({ v: PROTOCOL_VERSION, t: 'ops', ops })
 const keys = (ops: readonly Op[]): string[] => ops.map((op) => `${op.id.agent}:${op.id.seq}`)
 
 describe('handshake', () => {
@@ -112,7 +111,7 @@ describe('handshake', () => {
     for (const [raw, code] of cases) {
       const fresh = new FakeConn()
       relay.receive(fresh, raw)
-      expect(fresh.take(), raw).toEqual([error(code, NO_ALGORITHM)])
+      expect(fresh.take(), raw).toEqual([error(code)])
       expect(fresh.closed, raw).toBe(true)
 
       const joined = join('ann')
@@ -143,13 +142,13 @@ describe('handshake', () => {
     const a = join('ann', { algorithm: 'rga' })
     const b = new FakeConn()
     hello(b, 'bob')
-    expect(b.take()).toEqual([error('algorithm-mismatch', 'rga')])
+    expect(b.take()).toEqual([error('algorithm-mismatch')])
     expect(b.closed).toBe(true)
     expect(a.closed).toBe(false)
 
     const c = join('cat', { algorithm: 'rga' })
     send(c, new Doc('cat', { integrate: rgaIntegrate }).insert(0, 'x'), 'rga')
-    expect(a.take()).toEqual([expect.objectContaining({ t: 'ops', algorithm: 'rga' })])
+    expect(a.take()).toEqual([expect.objectContaining({ t: 'ops' })])
   })
 
   it('refuses another algorithm for a log nobody has open, and lets go of the log', () => {
@@ -160,7 +159,7 @@ describe('handshake', () => {
 
     const b = new FakeConn()
     hello(b, 'bob')
-    expect(b.take()).toEqual([error('algorithm-mismatch', 'rga')])
+    expect(b.take()).toEqual([error('algorithm-mismatch')])
     expect(b.closed).toBe(true)
     const log = stores.open('notes', FUGUE)
     expect(log.algorithm).toBe('rga')
@@ -173,11 +172,11 @@ describe('handshake', () => {
     join('bob')
   })
 
-  it('refuses an ops message tagged with another algorithm', () => {
-    const { join, send, logOf, relay } = setup()
+  it('refuses an ops message that names an algorithm: only the handshake does', () => {
+    const { join, logOf, relay } = setup()
     const a = join('ann')
-    send(a, new Doc('ann', { integrate: rgaIntegrate }).insert(0, 'x'), 'rga')
-    expect(a.take()).toEqual([error('algorithm-mismatch')])
+    relay.receive(a, tagged({ t: 'ops', ops: [] }, 'rga'))
+    expect(a.take()).toEqual([error('bad-message')])
     expect(a.closed).toBe(true)
     relay.disconnect(a)
     expect(logOf()).toEqual([])
@@ -562,7 +561,7 @@ const recordOf = (stores: OpLogStores, doc = 'notes'): DocRecord | null => {
 }
 
 describe('document title', () => {
-  const meta = (title: string) => ({ v: PROTOCOL_VERSION, algorithm: FUGUE, t: 'meta', title })
+  const meta = (title: string) => ({ v: PROTOCOL_VERSION, t: 'meta', title })
   const rename = (relay: Relay, conn: FakeConn, title: unknown, algorithm?: string): void => relay.receive(conn, frame({ t: 'meta', title }, algorithm))
   const titleInWelcome = (relay: Relay, doc = 'notes'): unknown => {
     const conn = new FakeConn()
@@ -667,15 +666,15 @@ describe('document title', () => {
     expect(recordOf(stores)?.updatedAt).toBe(1000)
   })
 
-  it('answers a rename before the handshake with not-ready, and one tagged with another ordering with algorithm-mismatch', () => {
+  it('answers a rename before the handshake with not-ready, and one that names an ordering with bad-message', () => {
     const { relay, join } = setup()
     const early = new FakeConn()
     rename(relay, early, 'Plan')
     expect(early.take()).toEqual([error('not-ready')])
     expect(early.closed).toBe(true)
     const a = join('ann')
-    rename(relay, a, 'Plan', 'rga')
-    expect(a.take()).toEqual([error('algorithm-mismatch')])
+    relay.receive(a, tagged({ t: 'meta', title: 'Plan' }, 'rga'))
+    expect(a.take()).toEqual([error('bad-message')])
     expect(titleInWelcome(relay)).toEqual({ title: null })
   })
 
@@ -721,7 +720,7 @@ describe('document title', () => {
 })
 
 describe('deleting a document', () => {
-  const gone = (doc = 'notes', algorithm = FUGUE) => ({ v: PROTOCOL_VERSION, algorithm, t: 'error', code: 'gone', message: `document ${doc} was deleted` })
+  const gone = (doc = 'notes') => ({ v: PROTOCOL_VERSION, t: 'error', code: 'gone', message: `document ${doc} was deleted` })
   const del = (relay: Relay, conn: FakeConn, algorithm?: string): void => relay.receive(conn, frame({ t: 'delete' }, algorithm))
   /** What `scripts/restore-doc.mjs` does, on any store: clear `deletedAt`. */
   const restore = (stores: OpLogStores, doc = 'notes'): void => {
@@ -834,8 +833,8 @@ describe('deleting a document', () => {
 
     const a = join('ann')
     const b = join('bob')
-    del(relay, a, 'rga')
-    expect(a.take()).toMatchObject([{ t: 'error', code: 'algorithm-mismatch' }])
+    relay.receive(a, tagged({ t: 'delete' }, 'rga'))
+    expect(a.take()).toMatchObject([{ t: 'error', code: 'bad-message' }])
     expect(a.closed).toBe(true)
     expect(b.closed).toBe(false)
     // The store lets one reader in at a time, so the last client leaves before the record is read.
@@ -882,8 +881,83 @@ describe('deleting a document', () => {
   })
 })
 
+describe('ops on the wire', () => {
+  /** A connection that keeps the frames as they were sent. */
+  class RawConn implements Connection {
+    readonly frames: string[] = []
+    send(data: string): void {
+      this.frames.push(data)
+    }
+    close(): void {}
+    isOpen(): boolean {
+      return true
+    }
+  }
+  const runsOf = (raw: string): unknown[] => (JSON.parse(raw) as { ops: unknown[] }).ops
+
+  it('passes typing on as runs, and packs a welcome across key presses', () => {
+    const { relay, join, send } = setup()
+    const a = join('ann')
+    const b = new RawConn()
+    relay.receive(b, frame({ t: 'hello', doc: 'notes', agent: 'bob', version: { bob: 0 } }))
+    b.frames.length = 0
+    const doc = new Doc('ann')
+    // Five key presses, each its own frame, as an editor sends them.
+    for (const ch of 'hello') send(a, doc.insert(doc.length, ch))
+    expect(b.frames).toHaveLength(5)
+    for (const raw of b.frames) {
+      expect(raw).not.toContain('algorithm')
+      expect(runsOf(raw)).toHaveLength(1)
+    }
+    expect(runsOf(b.frames[4]!)).toEqual([{ a: 'ann', s: 4, l: 5, i: 4, t: 'o' }])
+    // Someone who joins later gets the five as one run.
+    const c = new RawConn()
+    relay.receive(c, frame({ t: 'hello', doc: 'notes', agent: 'cy', version: { cy: 0 } }))
+    expect(runsOf(c.frames[0]!)).toEqual([{ a: 'ann', s: 0, l: 1, i: 0, p: [], t: 'hello', ol: null }])
+    expect(JSON.parse(c.frames[0]!)).toMatchObject({ t: 'welcome', algorithm: FUGUE })
+    // What the frames stand for is what was typed.
+    const reader = new Doc('cy')
+    const welcome = decode(c.frames[0]!)
+    if (welcome.t === 'welcome') reader.applyAll(welcome.ops)
+    expect(reader.text()).toBe('hello')
+  })
+
+  it('answers a frame that stands for more ops than a client may send at once with bad-message and logs nothing', () => {
+    const { relay, join, send, logOf } = setup()
+    const a = join('ann')
+    const doc = new Doc('ann')
+    const typed = doc.insert(0, 'abc')
+    send(a, typed)
+    a.take()
+    // A frame of 73 bytes that stands for a million deletes.
+    relay.receive(a, JSON.stringify({ v: PROTOCOL_VERSION, t: 'ops', ops: [{ a: 'ann', s: 3, l: 4, i: 0, d: 0, n: 1_000_000 }] }))
+    expect(a.take()).toEqual([error('bad-message')])
+    expect(a.closed).toBe(true)
+    relay.disconnect(a)
+    expect(logOf()).toEqual(typed)
+  })
+
+  it('takes a frame at the limit', () => {
+    const { join, send, logOf, relay } = setup()
+    const a = join('ann')
+    const ops = new Doc('ann').insert(0, 'x'.repeat(MAX_OPS_PER_FRAME))
+    send(a, ops)
+    expect(a.take()).toEqual([ack({ ann: MAX_OPS_PER_FRAME })])
+    relay.disconnect(a)
+    expect(logOf()).toHaveLength(MAX_OPS_PER_FRAME)
+  })
+
+  it('refuses a frame of the protocol version before', () => {
+    const fresh = new FakeConn()
+    const { relay } = setup()
+    relay.receive(fresh, JSON.stringify({ v: PROTOCOL_VERSION - 1, algorithm: FUGUE, t: 'hello', doc: 'notes', agent: 'ann', version: {} }))
+    expect(fresh.take()).toEqual([error('unsupported-version')])
+    expect(fresh.closed).toBe(true)
+  })
+})
+
 describe('ping', () => {
-  const pong = (algorithm = FUGUE) => ({ v: PROTOCOL_VERSION, algorithm, t: 'pong' })
+  const pong = () => ({ v: PROTOCOL_VERSION, t: 'pong' })
   const ping = (relay: Relay, conn: FakeConn, algorithm?: string): void => relay.receive(conn, frame({ t: 'ping' }, algorithm))
 
   it('answers a ping with a pong to the sender only, and the others in the document get nothing', () => {
@@ -899,9 +973,9 @@ describe('ping', () => {
   it('answers before the handshake, so a slow handshake does not look like a dead link, and the handshake still works after', () => {
     const { relay, hello } = setup()
     const early = new FakeConn()
-    // No document is known yet: the pong carries the tag the ping came with.
-    ping(relay, early, 'rga')
-    expect(early.take()).toEqual([pong('rga')])
+    // No document is known yet, and a pong names none.
+    ping(relay, early)
+    expect(early.take()).toEqual([pong()])
     expect(early.closed).toBe(false)
     hello(early, 'ann')
     expect(early.take().map((m) => m.t)).toEqual(['welcome'])
