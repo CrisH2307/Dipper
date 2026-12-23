@@ -1,5 +1,5 @@
-import { idEquals, isValidAgent } from './id.ts'
-import type { DeleteOp, Id, InsertOp, Op } from './types.ts'
+import { idEquals, isValidAgent, nextSeq } from './id.ts'
+import type { DeleteOp, Id, InsertOp, Op, Version } from './types.ts'
 
 /**
  * Where a stretch of items begins: the first item's agent, seq and lamport,
@@ -141,6 +141,8 @@ const runOfOp = (op: Op): OpRun => {
 export class RunList {
   /** The runs no op can join any more. They are never changed. */
   private readonly closed: OpRun[] = []
+  /** For each closed run, how many ops were pushed before its first. */
+  private readonly starts: number[] = []
   // The run still open at the end: its first op, its last op, its count, and
   // for deletes the direction once it is known. `first` is null when there is none.
   private first: Op | null = null
@@ -154,17 +156,33 @@ export class RunList {
   private start: StretchStart | null = null
   private parts: string[] = []
   private count = 0
+  private readonly maxOps: number
+
+  /**
+   * `maxOps` is the most ops one run of this list holds. A reader that asks
+   * for ops from the middle of the list pays for the run it lands in, so a
+   * list that is read that way often keeps its runs short.
+   */
+  constructor(maxOps = MAX_RUN_OPS) {
+    if (!Number.isInteger(maxOps) || maxOps < 1 || maxOps > MAX_RUN_OPS) throw new RangeError(`a run holds 1 to ${MAX_RUN_OPS} ops, not ${maxOps}`)
+    this.maxOps = maxOps
+  }
 
   /** How many ops the runs stand for. */
   get ops(): number {
     return this.count
   }
 
+  /** How many runs the ops are packed into. */
+  get runCount(): number {
+    return this.closed.length + (this.first === null ? 0 : 1)
+  }
+
   /** Add `op` after the ops so far. */
   push(op: Op): void {
     this.count++
     const first = this.first
-    if (first !== null && this.len < MAX_RUN_OPS && extendsRun(first, this.start, this.last!, this.len, this.step, op)) {
+    if (first !== null && this.len < this.maxOps && extendsRun(first, this.start, this.last!, this.len, this.step, op)) {
       if (op.kind === 'ins') this.parts.push(op.content)
       else if (this.len === 1) this.step = op.target.seq > (this.last as DeleteOp).target.seq ? 1 : -1
       this.last = op
@@ -172,7 +190,10 @@ export class RunList {
       return
     }
     const open = this.open()
-    if (open !== null) this.closed.push(open)
+    if (open !== null) {
+      this.closed.push(open)
+      this.starts.push(this.count - 1 - this.len)
+    }
     this.first = op
     this.last = op
     this.len = 1
@@ -196,12 +217,41 @@ export class RunList {
   }
 
   /** The runs in order. None of them changes later: the last one is a copy of the run that is still open. */
-  *[Symbol.iterator](): Generator<OpRun> {
-    // By index, so that ops pushed while a caller reads do not break the walk.
-    const closed = this.closed.length
-    const open = this.open()
-    for (let i = 0; i < closed; i++) yield this.closed[i]!
-    if (open !== null) yield open
+  [Symbol.iterator](): Generator<OpRun> {
+    return this.from(0)
+  }
+
+  /**
+   * The runs that stand for the ops from number `n` on, in order, where 0 is
+   * the first op pushed. A run that `n` falls inside is cut, and only its
+   * rest is given. Found without walking the runs before it. The answer is
+   * the list as it is at the call: ops pushed later are not in it.
+   */
+  from(n: number): Generator<OpRun> {
+    if (!Number.isInteger(n) || n < 0 || n > this.count) throw new RangeError(`no op number ${n}: there are ${this.count} ops`)
+    return this.walk(n, this.closed.length, this.open(), this.count - this.len)
+  }
+
+  /** The walk of `from`, over the first `closed` closed runs and then `open`, the run that was open at the call, which began at op number `openStart`. */
+  private *walk(n: number, closed: number, open: OpRun | null, openStart: number): Generator<OpRun> {
+    // The last closed run that begins at or before `n`.
+    let low = 0
+    let high = closed - 1
+    while (low < high) {
+      const mid = (low + high + 1) >> 1
+      if (this.starts[mid]! <= n) low = mid
+      else high = mid - 1
+    }
+    for (let i = low; i < closed; i++) {
+      const skip = n - this.starts[i]!
+      const length = (i + 1 < closed ? this.starts[i + 1]! : openStart) - this.starts[i]!
+      if (skip <= 0) yield this.closed[i]!
+      else if (skip < length) yield splitRun(this.closed[i]!, skip)[1]
+    }
+    if (open === null) return
+    const skip = n - openStart
+    if (skip <= 0) yield open
+    else if (skip < runLength(open)) yield splitRun(open, skip)[1]
   }
 }
 
@@ -236,35 +286,45 @@ const extendsRun = (first: Op, start: StretchStart | null, last: Op, len: number
   return step === 0 ? up || down : step === 1 ? up : down
 }
 
-/** The ops a run stands for, in order, one at a time. */
-export function* opsOfRun(run: OpRun): Generator<Op> {
+/**
+ * Add the ops a run stands for to the end of `out`, in order, and return
+ * `out`. With `max`, only the first `max` of them. A plain loop and not a
+ * generator: the relay unpacks every op it reads back from its log, and the
+ * loop takes about half the time of the generator (docs/BENCHMARKS.md).
+ */
+export const unpackRun = (run: OpRun, out: Op[] = [], max = Number.POSITIVE_INFINITY): Op[] => {
   const agent = run.a
   const firstParents = (): Id[] => (run.p === undefined ? [{ agent, seq: run.s - 1 }] : run.p.map((p) => toId(agent, p)))
   if (isInsertRun(run)) {
+    const text = run.t
     const originRight = run.or === undefined ? null : toId(agent, run.or)
     let k = 0
-    for (const content of run.t) {
+    for (let at = 0; at < text.length && k < max; k++) {
+      // One code point: two units when a high half is followed by its low half, as a walk over the string gives them.
+      const unit = text.charCodeAt(at)
+      const next = unit >= 0xd800 && unit <= 0xdbff && at + 1 < text.length ? text.charCodeAt(at + 1) : 0
+      const size = next >= 0xdc00 && next <= 0xdfff ? 2 : 1
       const seq = run.s + k
-      yield {
+      out.push({
         kind: 'ins',
         id: { agent, seq },
         parents: k === 0 ? firstParents() : [{ agent, seq: seq - 1 }],
         lamport: run.l + k,
         pos: run.i + k,
-        content,
+        content: size === 1 ? text[at]! : text.slice(at, at + 2),
         originLeft: k > 0 || run.ol === undefined ? { agent, seq: seq - 1 } : run.ol === null ? null : toId(agent, run.ol),
         originRight,
-      }
-      k++
+      })
+      at += size
     }
-    return
+    return out
   }
   const target = toId(agent, run.d)
   const back = run.back === true
-  const n = run.n ?? 1
+  const n = Math.min(run.n ?? 1, max)
   for (let k = 0; k < n; k++) {
     const seq = run.s + k
-    yield {
+    out.push({
       kind: 'del',
       id: { agent, seq },
       parents: k === 0 ? firstParents() : [{ agent, seq: seq - 1 }],
@@ -273,8 +333,30 @@ export function* opsOfRun(run: OpRun): Generator<Op> {
       // Not `target.seq + k * step` with a step of -1: for k = 0 that product is -0, which the engine keeps as a
       // boxed number, and every number it then meets in the same field becomes boxed too (docs/BENCHMARKS.md).
       target: { agent: target.agent, seq: back ? target.seq - k : target.seq + k },
-    }
+    })
   }
+  return out
+}
+
+/** The ops a run stands for, in order, one at a time. */
+export function* opsOfRun(run: OpRun): Generator<Op> {
+  yield* unpackRun(run)
+}
+
+/**
+ * Of `runs`, what a replica at `version` has not seen, in the same order. A
+ * run that replica holds the first part of is cut, and only the rest is
+ * given. The same as taking the runs apart and keeping each op whose seq the
+ * version does not cover, without making the ops.
+ */
+export const runsNotIn = (runs: Iterable<OpRun>, version: Version): OpRun[] => {
+  const lacked: OpRun[] = []
+  for (const run of runs) {
+    const held = nextSeq(version, run.a) - run.s
+    if (held <= 0) lacked.push(run)
+    else if (held < runLength(run)) lacked.push(splitRun(run, held)[1])
+  }
+  return lacked
 }
 
 /**

@@ -1,7 +1,7 @@
 import { isValidAgent } from './id.ts'
 import { isPresenceState } from './presence.ts'
 import type { PresenceState } from './presence.ts'
-import { assertRunShape, opsOfRun, packOps, runLength } from './run.ts'
+import { assertRunShape, packOps, runLength, unpackRun } from './run.ts'
 import type { OpRun } from './run.ts'
 import { assertSnapshotShape } from './snapshot.ts'
 import type { Snapshot } from './snapshot.ts'
@@ -224,7 +224,7 @@ const isRuns = (v: unknown, maxOps: number): v is OpRun[] => {
 
 const unpack = (runs: readonly OpRun[]): Op[] => {
   const ops: Op[] = []
-  for (const run of runs) for (const op of opsOfRun(run)) ops.push(op)
+  for (const run of runs) unpackRun(run, ops)
   return ops
 }
 

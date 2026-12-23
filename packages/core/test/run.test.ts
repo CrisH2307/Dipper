@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_RUN_OPS, RunList, TreeStore, assertOpShape, assertRunShape, encodeRuns, isInsertRun, mulberry32, opsOfRun, packOps, randInt, runLength, splitRun } from '../src/index.ts'
+import { MAX_RUN_OPS, RunList, TreeStore, assertOpShape, assertRunShape, encodeRuns, isInsertRun, mulberry32, opsOfRun, packOps, randInt, runLength, splitRun, unpackRun } from '../src/index.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, OpRun } from '../src/index.ts'
 import { histories } from './histories.ts'
 
@@ -142,6 +142,44 @@ describe('packOps and opsOfRun', () => {
     expect(runs.map(runLength)).toEqual([MAX_RUN_OPS, 1])
     for (const run of runs) assertRunShape(run)
     expect(list.ops).toBe(MAX_RUN_OPS + 1)
+  })
+
+  it('unpackRun gives the first ops of a run when asked for fewer, and adds to the list it is handed', () => {
+    for (const seed of SEEDS.slice(0, 40)) {
+      for (const ops of histories(seed)) {
+        let at = 0
+        for (const run of packOps(ops)) {
+          const n = runLength(run)
+          const mine = ops.slice(at, at + n)
+          expect(unpackRun(run)).toEqual(mine)
+          expect([...opsOfRun(run)]).toEqual(mine)
+          for (const max of [0, 1, 2, n - 1, n, n + 5]) {
+            if (max < 0) continue
+            expect(unpackRun(run, [], max), `seed ${seed}, max ${max}`).toEqual(mine.slice(0, max))
+          }
+          const out = ops.slice(0, 2)
+          expect(unpackRun(run, out, 1)).toBe(out)
+          expect(out).toEqual([...ops.slice(0, 2), ...mine.slice(0, 1)])
+          at += n
+        }
+      }
+    }
+  })
+
+  it('a list with a lower bound per run packs the same ops into shorter runs', () => {
+    const ops = Array.from({ length: 25 }, (_, k) => typed('ann', k, k % 5 === 0 ? '😀' : 'x'))
+    for (const maxOps of [1, 2, 7, 25, 26]) {
+      const list = new RunList(maxOps)
+      for (const op of ops) list.push(op)
+      const runs = [...list]
+      expect(runs.map(runLength), `at most ${maxOps}`).toEqual(Array.from({ length: Math.ceil(25 / maxOps) }, (_, i) => Math.min(maxOps, 25 - i * maxOps)))
+      for (const run of runs) assertRunShape(run)
+      expect(unpack(runs)).toEqual(ops)
+      expect(list.runCount).toBe(runs.length)
+      for (let n = 0; n <= 25; n++) expect(unpack([...list.from(n)])).toEqual(ops.slice(n))
+    }
+    expect(new RunList().runCount).toBe(0)
+    for (const bad of [0, -1, 1.5, MAX_RUN_OPS + 1, Number.NaN]) expect(() => new RunList(bad), String(bad)).toThrow(RangeError)
   })
 
   it('does not turn a run of deletes around', () => {

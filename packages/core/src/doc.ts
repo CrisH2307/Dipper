@@ -3,7 +3,7 @@ import { fugueMaxIntegrate } from './integrate/fuguemax.ts'
 import type { Integrate } from './integrate/types.ts'
 import { TreeStore } from './store/tree.ts'
 import type { ItemStore } from './store/types.ts'
-import { RunList, opsOfRun, runLength, splitRun } from './run.ts'
+import { RunList, runsNotIn, unpackRun } from './run.ts'
 import type { OpRun } from './run.ts'
 import { SNAPSHOT_FORMAT, assertSnapshotShape, decodeRuns, encodeRuns } from './snapshot.ts'
 import type { Snapshot } from './snapshot.ts'
@@ -119,7 +119,7 @@ export class Doc {
   /** Ops applied here that a replica at `version` has not seen, in causal order. Made anew from the history on every call. */
   opsSince(version: Version): Op[] {
     const ops: Op[] = []
-    for (const run of this.runsSince(version)) for (const op of opsOfRun(run)) ops.push(op)
+    for (const run of this.runsSince(version)) unpackRun(run, ops)
     return ops
   }
 
@@ -131,13 +131,7 @@ export class Doc {
   runsSince(version: Version): OpRun[] {
     const lost = this.notKeptFor(version)
     if (lost !== null) throw new Error(`ops of ${lost.agent} below ${lost.seq} are not kept: this document was loaded from a snapshot`)
-    const runs: OpRun[] = []
-    for (const run of this.log) {
-      const held = nextSeq(version, run.a) - run.s
-      if (held <= 0) runs.push(run)
-      else if (held < runLength(run)) runs.push(splitRun(run, held)[1])
-    }
-    return runs
+    return runsNotIn(this.log, version)
   }
 
   /**
@@ -261,7 +255,7 @@ export class Doc {
    */
   allOps(): readonly Op[] {
     const ops: Op[] = []
-    for (const run of this.log) for (const op of opsOfRun(run)) ops.push(op)
+    for (const run of this.log) unpackRun(run, ops)
     return ops
   }
 
