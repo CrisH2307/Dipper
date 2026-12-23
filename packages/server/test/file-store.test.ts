@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Doc, mulberry32, packOps, randInt } from '@dipper/core'
+import { Doc, mulberry32, packOps, randInt, runLength } from '@dipper/core'
 import type { Op } from '@dipper/core'
 import { FileStores, restoreDoc } from '../src/store/file.ts'
 import type { LogEntry, OpLogStore, SavedSnapshot } from '../src/store/types.ts'
@@ -36,6 +36,15 @@ describe('file store', () => {
   const reopen = () => new FileStores(dir).open('notes', 'fuguemax')
   /** The line a run of one op is logged as, without its newline. */
   const lineOf = (seq: number, op: Op): string => JSON.stringify({ seq, run: packOps([op])[0] })
+  /** The lines a cut writes for `logged` when its first op has the sequence number `from`: the ops packed into as few runs as the rule allows. Worked out here by hand, apart from the code under test. */
+  const packed = (from: number, logged: readonly Op[]): string[] => {
+    let at = from
+    return packOps(logged).map((run) => {
+      const line = JSON.stringify({ seq: at, run })
+      at += runLength(run)
+      return line
+    })
+  }
   /** The lines `ops` took in a log before runs: one op per line. */
   const oldLines = (logged: readonly Op[], from = 0): string[] => logged.map((op, i) => JSON.stringify({ seq: from + i, op }))
 
@@ -547,9 +556,10 @@ describe('file store', () => {
       upTo.applyAll(ops.slice(0, 2))
       old.cutBelow({ seq: 2, snapshot: upTo.snapshot() })
       expect(headerOf(path)).toEqual({ ...header, base: 2 })
-      // The lines from before runs moved as they were: two to the archive, two stayed, and the new line follows them.
+      // Two lines from before runs moved to the archive as they were. What stayed is written packed: runs, and no old line.
       expect(linesIn(archivePath())).toEqual(oldLines(ops).slice(0, 2))
-      expect(linesIn(path)).toEqual([...oldLines(ops).slice(2), lineOf(ops.length, more[0]!)])
+      expect(linesIn(path)).toEqual(packed(2, [...ops.slice(2), ...more]))
+      expect(linesIn(path).join('')).not.toContain('"op"')
       old.close()
       const again = reopen()
       expect([again.base, again.size]).toEqual([2, ops.length + 1])
@@ -782,15 +792,16 @@ describe('file store', () => {
       again.close()
     })
 
-    it('copies lines as they are in the file, also lines it would write differently', () => {
+    it('moves lines to the archive as they are in the file, also lines it would write differently, and writes the log again packed', () => {
       // A log written by hand, with spaces a relay never writes.
       const lines = all.map((entry) => `{ "seq": ${entry.seq}, "op": ${JSON.stringify(entry.op)} }`)
       writeFileSync(path, `${JSON.stringify(header)}\n${lines.join('\n')}\n`)
       const log = reopen()
       log.cutBelow(baseAt(5))
       expect(readFileSync(archivePath(), 'utf8').split('\n').slice(1, -1)).toEqual(lines.slice(0, 5))
-      expect(readFileSync(path, 'utf8').split('\n').slice(1, -1)).toEqual(lines.slice(5))
-      expect(log.bytesFrom(5)).toBe(Buffer.byteLength(`${lines.slice(5).join('\n')}\n`))
+      const rest = packed(5, all.slice(5).map((entry) => entry.op))
+      expect(readFileSync(path, 'utf8').split('\n').slice(1, -1)).toEqual(rest)
+      expect(log.bytesFrom(5)).toBe(Buffer.byteLength(`${rest.join('\n')}\n`))
       log.close()
       const again = reopen()
       expect(again.readFrom(5)).toEqual(all.slice(5))
@@ -821,13 +832,12 @@ describe('file store', () => {
           const roll = randInt(rand, 5)
           if (roll === 0 && size > log.base) {
             const at = log.base + 1 + randInt(rand, size - log.base)
-            // What the ops from `at` on count for is what they take once the log is cut there.
-            const counted = log.bytesFrom(at)
             const lineStarts = linesIn(path).map((line) => (JSON.parse(line) as { seq: number }).seq)
             if (at < size && !lineStarts.includes(at)) inside++
             log.cutBelow(snapshotAt(at))
             cuts++
-            expect(log.bytesFrom(at), `seed ${seed}, cut at ${at}`).toBe(counted)
+            // The log after a cut is its ops packed, whatever batches they came in. No snapshot is saved here, so no line has to end anywhere.
+            expect(linesIn(path), `seed ${seed}, cut at ${at}`).toEqual(packed(at, logged.slice(at, size)))
             expect(readArchive(dir, 'notes'), `seed ${seed}, cut at ${at}`).toEqual(entries.slice(0, at))
           }
           if (roll === 1) {
@@ -845,6 +855,76 @@ describe('file store', () => {
       // The run is not empty of what it is for: cuts happened, and many fell inside a line.
       expect(cuts).toBeGreaterThan(100)
       expect(inside).toBeGreaterThan(20)
+    })
+
+    it('packs key presses that came one per batch into one line at a cut, and lets no line cross the newest snapshot', () => {
+      const doc = new Doc('ann')
+      const typed: Op[] = []
+      const log = reopen()
+      for (const ch of 'hello world') {
+        const ops = doc.insert(doc.length, ch)
+        typed.push(...ops)
+        log.append(ops)
+      }
+      const at = (seq: number): SavedSnapshot => {
+        const upTo = new Doc('relay')
+        upTo.applyAll(typed.slice(0, seq))
+        return { seq, snapshot: upTo.snapshot() }
+      }
+      expect(linesIn(path)).toHaveLength(11)
+      const before = statSync(path).size
+      // The relay's order: save the newest snapshot, then cut below the one before it.
+      log.saveSnapshot(at(7))
+      log.cutBelow(at(3))
+      // Three lines moved to the archive as they came. The log is two lines: up to the snapshot, and after it.
+      expect(linesIn(archivePath())).toEqual(typed.slice(0, 3).map((op, seq) => lineOf(seq, op)))
+      expect(parsed(path)).toEqual([
+        { seq: 3, run: { a: 'ann', s: 3, l: 4, i: 3, t: 'lo w' } },
+        { seq: 7, run: { a: 'ann', s: 7, l: 8, i: 7, t: 'orld' } },
+      ])
+      expect(statSync(path).size).toBeLessThan(before / 3)
+      expect(log.bytesFrom(3)).toBe(Buffer.byteLength(`${linesIn(path).join('\n')}\n`))
+      expect(log.bytesFrom(7)).toBe(Buffer.byteLength(`${linesIn(path)[1]}\n`))
+      expect(log.readFrom(3).map((entry) => entry.op)).toEqual(typed.slice(3))
+
+      // More typing, then the next cut, at the snapshot that was the newest: its line moves whole, as bytes.
+      const more = doc.insert(doc.length, '!')
+      typed.push(...more)
+      log.append(more)
+      log.saveSnapshot(at(12))
+      const moved = linesIn(path)[0]!
+      log.cutBelow(at(7))
+      expect(linesIn(archivePath())).toEqual([...typed.slice(0, 3).map((op, seq) => lineOf(seq, op)), moved])
+      // The snapshot at 12 covers the whole log, so it is no place for a line to end: one line.
+      expect(parsed(path)).toEqual([{ seq: 7, run: { a: 'ann', s: 7, l: 8, i: 7, t: 'orld!' } }])
+      log.close()
+
+      const again = reopen()
+      expect([again.base, again.size]).toEqual([7, 12])
+      expect(again.readFrom(7).map((entry) => entry.op)).toEqual(typed.slice(7))
+      expect(readArchive(dir, 'notes')).toEqual(typed.slice(0, 7).map((op, seq) => ({ seq, op })))
+      // A store that was just opened knows no snapshot until it reads one, and then keeps to it.
+      const last = doc.insert(doc.length, '?')
+      typed.push(...last)
+      again.append(last)
+      expect(again.loadSnapshot()?.seq).toBe(12)
+      again.cutBelow(at(9))
+      expect(parsed(path)).toEqual([
+        { seq: 9, run: { a: 'ann', s: 9, l: 10, i: 9, t: 'ld!' } },
+        { seq: 12, run: { a: 'ann', s: 12, l: 13, i: 12, t: '?' } },
+      ])
+      again.close()
+    })
+
+    it('leaves an empty log when everything is cut, and takes appends after it', () => {
+      const log = filled()
+      log.cutBelow(baseAt(12))
+      expect(linesIn(path)).toEqual([])
+      expect([log.base, log.size, log.bytesFrom(12)]).toEqual([12, 12, 0])
+      const more = new Doc('cy').insert(0, 'z')
+      expect(log.append(more)).toEqual([12])
+      expect(parsed(path)).toEqual([{ seq: 12, run: packOps(more)[0] }])
+      log.close()
     })
 
     it('refuses an archive whose last line holds other ops than the log does under the same numbers', () => {

@@ -1,6 +1,6 @@
 import type { Op, OpRun } from '@dipper/core'
 import { HeldOps } from './held.ts'
-import { LineIndex, bytesFrom, bytesOf, linesOf } from './lines.ts'
+import { LineIndex, bytesFrom, linesOf, packedLines } from './lines.ts'
 import type { DocRecord, LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
 import { assertCut, assertFits, assertRecord } from './types.ts'
 
@@ -45,6 +45,8 @@ export class MemoryStores implements OpLogStores {
     const saved = this.logs.get(docName)
     const log: SavedLog = saved ?? { algorithm, held: new HeldOps(), lines: new LineIndex(), snapshot: null, base: null, archive: [] }
     let closed = false
+    // The newest snapshot saved or read through this handle, as the file store keeps it: a cut lets no line cross it.
+    let newest: number | null = null
     const check = (): void => {
       if (closed) throw new Error(`log ${docName} is closed`)
     }
@@ -89,30 +91,27 @@ export class MemoryStores implements OpLogStores {
         check()
         assertFits(saved, log.algorithm, size(), log.held.first)
         log.snapshot = JSON.stringify(saved)
+        newest = saved.seq
       },
       loadSnapshot: (): SavedSnapshot | null => {
         check()
         if (log.snapshot === null) return null
         const kept = JSON.parse(log.snapshot) as SavedSnapshot
         // A snapshot from before a cut that holds less than the base cannot be built on any more.
-        return kept.seq < log.held.first ? null : kept
+        if (kept.seq < log.held.first) return null
+        newest = kept.seq
+        return kept
       },
       cutBelow: (base: SavedSnapshot): void => {
         check()
         assertCut(base, log.algorithm, size(), log.held.first)
-        const end = size()
-        // A cut inside a line leaves the rest of that line as a line of its own, as in a file.
-        const lines = new LineIndex()
-        for (let at = base.seq; at < end; ) {
-          const i = log.lines.at(at)
-          const next = log.lines.nextOf(i, end)
-          lines.push(at, log.lines.seqOf(i) === at ? log.lines.startOf(i + 1) - log.lines.startOf(i) : bytesOf(linesOf(at, opsIn(at, next))))
-          at = next
-        }
         const first = log.held.first
         log.archive.push(...log.held.ops(first, base.seq).map((op, i) => ({ seq: first + i, op })))
         log.base = JSON.stringify(base)
         log.held.beginAt(base.seq)
+        // The lines a file store writes when it cuts: the ops from the base on, packed.
+        const lines = new LineIndex()
+        for (const line of packedLines((seq) => log.held.runs(seq), base.seq, size(), newest)) lines.push(line.seq, Buffer.byteLength(line.text))
         log.lines = lines
       },
       loadBase: (): SavedSnapshot | null => {

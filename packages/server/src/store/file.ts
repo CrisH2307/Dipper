@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { assertSnapshotShape, isValidDocName } from '@dipper/core'
 import type { Op, OpRun } from '@dipper/core'
 import { HeldOps } from './held.ts'
-import { LineIndex, bytesFrom, linesOf, opsOfLine } from './lines.ts'
+import { LineIndex, bytesFrom, linesOf, opsOfLine, packedLines } from './lines.ts'
 import type { WrittenLine } from './lines.ts'
 import type { DocRecord, LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
 import { assertCut, assertFits, assertRecord } from './types.ts'
@@ -166,6 +166,12 @@ class FileStore implements OpLogStore {
   private start = 0
   /** The version in the header of the file. A file of an older version is written again before a run is added to it. */
   private headerVersion = FORMAT_VERSION
+  /**
+   * The sequence number of the newest snapshot this store has saved or read
+   * since it was opened, or null. A cut lets no line cross it, so the next
+   * cut, which the relay makes there, finds whole lines to move.
+   */
+  private newest: number | null = null
   /** The base as read when the log was opened, kept for the first `loadBase` so that a base is not read twice in a row. */
   private baseAtOpen: SavedSnapshot | null = null
   private readonly onClose: () => void
@@ -249,6 +255,7 @@ class FileStore implements OpLogStore {
     assertFits(saved, this.algorithm, this.size, this.first)
     const data = JSON.stringify({ format: SNAPSHOT_FORMAT, version: SNAPSHOT_FORMAT_VERSION, doc: this.docName, seq: saved.seq, snapshot: saved.snapshot })
     replaceFile(this.paths.snapshot, data)
+    this.newest = saved.seq
   }
 
   saveRecord(record: DocRecord): void {
@@ -277,6 +284,7 @@ class FileStore implements OpLogStore {
       const saved: SavedSnapshot = { seq: file.seq as number, snapshot: file.snapshot }
       // Also turns away a snapshot from before a cut that holds less than the base.
       assertFits(saved, this.algorithm, this.size, this.first)
+      this.newest = saved.seq
       return saved
     } catch {
       return null
@@ -298,8 +306,9 @@ class FileStore implements OpLogStore {
     // The rename of the base must be on disk before the log loses its first
     // entries. If this fails the log file is left as it is.
     syncDir(dirname(this.paths.base))
-    // 3. The log again, from the base on. A failure leaves the old file, which still takes appends.
-    this.rewrite()
+    // 3. The log again, from the base on, with its ops joined into as few lines as the run rule allows.
+    // A failure leaves the old file, which still takes appends.
+    this.rewrite(true)
   }
 
   loadBase(): SavedSnapshot | null {
@@ -392,6 +401,22 @@ class FileStore implements OpLogStore {
         }
         at = end
       }
+    }
+    return written
+  }
+
+  /**
+   * Write every op in memory to the end of the open file `out` as packed
+   * lines, and return where each line begins and how long it is. Nothing is
+   * copied from the old file: its lines are as the batches came, and these
+   * are joined across them.
+   */
+  private writePacked(out: number): Array<readonly [seq: number, bytes: number]> {
+    const written: Array<readonly [number, number]> = []
+    for (const line of packedLines((seq) => this.held.runs(seq), this.first, this.size, this.newest)) {
+      const bytes = Buffer.from(line.text)
+      writeAll(out, bytes)
+      written.push([line.seq, bytes.length])
     }
     return written
   }
@@ -529,7 +554,7 @@ class FileStore implements OpLogStore {
    * newest version, then the lines of the entries in memory, copied from the
    * old file. A failure before the rename leaves the old file as it was.
    */
-  private rewrite(): void {
+  private rewrite(pack = false): void {
     const path = this.paths.log
     const header = Buffer.from(this.headerLine(this.first))
     const temp = `${path}.tmp`
@@ -537,7 +562,7 @@ class FileStore implements OpLogStore {
     let written: Array<readonly [number, number]>
     try {
       writeAll(out, header)
-      written = this.writeRange(out, this.first, this.size)
+      written = pack ? this.writePacked(out) : this.writeRange(out, this.first, this.size)
       fsyncSync(out)
     } finally {
       closeSync(out)
