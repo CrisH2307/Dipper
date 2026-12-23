@@ -116,6 +116,12 @@ const watched = (stores: OpLogStores, counts: { resumed: number; cuts: number })
       first = false
       return readFrom(seq)
     }
+    const runsFrom = log.runsFrom
+    log.runsFrom = (seq) => {
+      if (first && seq > 0) counts.resumed++
+      first = false
+      return runsFrom(seq)
+    }
     const cutBelow = log.cutBelow
     log.cutBelow = (base) => {
       cutBelow(base)

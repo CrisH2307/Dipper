@@ -469,6 +469,10 @@ describe('building a snapshot of a cut log', () => {
         from.push(seq)
         return log.readFrom(seq)
       },
+      runsFrom: (seq) => {
+        from.push(seq)
+        return log.runsFrom(seq)
+      },
     })
     expect(buildSnapshot(watching, null)).toEqual(snapshotOf(ops))
     expect(buildSnapshot(watching, snapshotOf(ops.slice(0, 70)))).toEqual(snapshotOf(ops))

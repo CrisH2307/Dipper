@@ -47,10 +47,16 @@ const watchReads = (stores: OpLogStores): { stores: OpLogStores; reads: number[]
     stores: {
       open: (docName, algorithm) => {
         const log = stores.open(docName, algorithm)
+        // The relay reads through either call. Both count.
         const readFrom = log.readFrom
         log.readFrom = (seq) => {
           reads.push(seq)
           return readFrom(seq)
+        }
+        const runsFrom = log.runsFrom
+        log.runsFrom = (seq) => {
+          reads.push(seq)
+          return runsFrom(seq)
         }
         return log
       },
