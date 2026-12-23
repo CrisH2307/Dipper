@@ -8,8 +8,9 @@ import type { RawData } from 'ws'
 import { accessWith } from './auth.ts'
 import { NO_LIMITS, Pace, SocketCounts, clientAddress, sendWithin } from './limits.ts'
 import type { Limits } from './limits.ts'
+import type { Log } from './log.ts'
 import { Relay } from './relay.ts'
-import type { Connection } from './relay.ts'
+import type { Connection, RelayEvent } from './relay.ts'
 import { forMethod, isRead, notAllowed, plain, serveStatic } from './static.ts'
 import type { StaticResponse } from './static.ts'
 import { FileStores } from './store/file.ts'
@@ -40,8 +41,16 @@ export interface ServerOptions {
   readonly host?: string
   /** Directory of the op logs. Created if missing. */
   readonly dataDir: string
-  /** Called with failures of the store or the listener. Default `console.error`. */
+  /**
+   * Called with failures of the store or the listener, with the error itself. Default `console.error`, or nothing
+   * when `log` is set: the log then has a line for each, and a full error may quote a document.
+   */
   readonly onError?: (error: unknown) => void
+  /**
+   * Gets one event for every join, leave, delete, refusal and failure (`log.ts`). Not set: no log, which is what
+   * tests and benchmarks run with. `main.ts` always sets it.
+   */
+  readonly log?: Log
   /** The clock for the records of documents, in milliseconds since 1970. Default `Date.now`. */
   readonly now?: () => number
   /** How long `close` waits for peers to answer the close frame before it cuts them off. Default 1000 ms. */
@@ -114,9 +123,13 @@ const health = async (dataDir: string): Promise<StaticResponse> => {
   }
 }
 
-const refuseUpgrade = (socket: Duplex, status: '404 Not Found' | '403 Forbidden' | '429 Too Many Requests' | '503 Service Unavailable'): void => {
-  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
-}
+/** Why a socket was turned away before it existed, as the log names it, and the answer the client gets. */
+const REFUSALS = {
+  'wrong-path': '404 Not Found',
+  'wrong-site': '403 Forbidden',
+  'address-full': '429 Too Many Requests',
+  'relay-full': '503 Service Unavailable',
+} as const
 
 /**
  * Whether `host` is an address only this machine can reach: `localhost`,
@@ -163,7 +176,13 @@ export const readOrigins = (text: string | undefined): string[] | undefined => {
 export const startServer = (options: ServerOptions): Promise<RunningServer> =>
   new Promise((resolve, reject) => {
     const host = options.host ?? '127.0.0.1'
-    const report = options.onError ?? ((error: unknown) => console.error(error))
+    const log = options.log
+    const report = options.onError ?? (log === undefined ? (error: unknown) => console.error(error) : () => {})
+    /** Something broke on the relay's side. The log gets its kind and the document, `onError` the error itself. */
+    const failed = (what: 'store' | 'snapshot' | 'cut' | 'server', doc: string | null, error: unknown): void => {
+      log?.({ event: 'failure', what, doc, error })
+      report(error)
+    }
     const now = options.now ?? (() => Date.now())
     // Checked here and not by the caller, so no way of starting a relay can skip it.
     if (options.key === undefined && !isLoopback(host)) {
@@ -177,9 +196,18 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     const monotonic = options.monotonic ?? (() => performance.now())
     const counts = new SocketCounts(limits.maxSockets, limits.maxSocketsPerAddress)
     const relay = new Relay(new FileStores(options.dataDir), {
-      onSnapshotError: (docName, error) => report(new Error(`no snapshot of ${docName} was saved`, { cause: error })),
-      onCutError: (docName, error) => report(new Error(`the log of ${docName} was not cut all the way`, { cause: error })),
+      onSnapshotError: (docName, error) => failed('snapshot', docName, new Error(`no snapshot of ${docName} was saved`, { cause: error })),
+      onCutError: (docName, error) => failed('cut', docName, new Error(`the log of ${docName} was not cut all the way`, { cause: error })),
       now,
+      ...(log === undefined
+        ? {}
+        : {
+            onEvent: (event: RelayEvent) => {
+              if (event.kind === 'refused') log({ event: 'refused', step: 'message', code: event.code, doc: event.doc })
+              else if (event.kind === 'join') log({ event: 'join', doc: event.doc, room: event.room, role: event.role })
+              else log({ event: event.kind, doc: event.doc, room: event.room })
+            },
+          }),
       ...(access === undefined ? {} : { access }),
       ...(options.welcomePartBytes === undefined ? {} : { welcomePartBytes: options.welcomePartBytes }),
     })
@@ -195,7 +223,7 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     const http = createServer((req: IncomingMessage, res: ServerResponse) => {
       answer(req)
         .catch((error: unknown) => {
-          report(error)
+          failed('server', null, error)
           return plain(500, 'Internal error')
         })
         .then((response) => {
@@ -206,21 +234,25 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
 
     // `noServer`: this file decides which paths may become sockets, and `ws` does the handshake.
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD })
+    const refuseUpgrade = (socket: Duplex, why: keyof typeof REFUSALS): void => {
+      log?.({ event: 'refused', step: 'connect', code: why, doc: null, sockets: wss.clients.size })
+      socket.end(`HTTP/1.1 ${REFUSALS[why]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+    }
     http.on('upgrade', (req, socket, head) => {
       const path = pathOf(req.url)
       const origin = req.headers.origin
       // A relay that serves no page also takes the bare address, as `npm run dev` and the tests name it.
-      if (path !== WS_PATH && !(path === '/' && staticDir === undefined)) refuseUpgrade(socket, '404 Not Found')
+      if (path !== WS_PATH && !(path === '/' && staticDir === undefined)) refuseUpgrade(socket, 'wrong-path')
       // A browser always says which site the page is from, and a page cannot change that. A socket that names no
       // site comes from a program, which could name any site, so refusing it would stop nobody.
-      else if (origins !== null && origin !== undefined && !origins.has(origin)) refuseUpgrade(socket, '403 Forbidden')
+      else if (origins !== null && origin !== undefined && !origins.has(origin)) refuseUpgrade(socket, 'wrong-site')
       else {
         // Asked last, so a request that is refused for another reason tells nobody how full the relay is.
         const address = clientAddress(req.socket.remoteAddress, req.headers, limits.trustProxyHeader)
         const room = counts.verdict(address)
         // 503: the relay is full, for everyone. 429: this address has its share. A page tries again by itself, slowly.
-        if (room === 'full') refuseUpgrade(socket, '503 Service Unavailable')
-        else if (room === 'address-full') refuseUpgrade(socket, '429 Too Many Requests')
+        if (room === 'full') refuseUpgrade(socket, 'relay-full')
+        else if (room === 'address-full') refuseUpgrade(socket, 'address-full')
         else {
           wss.handleUpgrade(req, socket, head, (ws) => {
             // Counted once the socket exists and until it closes. A handshake that fails on the way counts nothing.
@@ -272,7 +304,7 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
           relay.receive(conn, toText(data))
         } catch (error) {
           // Only a failing store gets here. 1011 tells the client it is not its fault.
-          report(error)
+          failed('store', relay.docOf(conn), error)
           ws.close(1011, 'internal error')
         }
         if (pace === null) return
@@ -339,8 +371,8 @@ export const startServer = (options: ServerOptions): Promise<RunningServer> =>
     http.once('error', reject)
     http.once('listening', () => {
       http.off('error', reject)
-      http.on('error', report)
-      wss.on('error', report)
+      http.on('error', (error) => failed('server', null, error))
+      wss.on('error', (error) => failed('server', null, error))
       // Started only once the relay listens, so a relay that could not start leaves no timer behind.
       if (pingIntervalMs > 0) rounds = setInterval(round, pingIntervalMs)
       const address = http.address()
