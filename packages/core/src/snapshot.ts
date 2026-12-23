@@ -1,5 +1,6 @@
 import { isValidAgent, nextSeq } from './id.ts'
 import { continuesStretch } from './run.ts'
+import type { ItemStretch } from './store/types.ts'
 import type { Id, Item, Version } from './types.ts'
 
 export const SNAPSHOT_FORMAT = 1
@@ -92,6 +93,50 @@ export function* decodeRuns(runs: readonly SnapshotRun[]): Generator<Item> {
       }
       i++
     }
+  }
+}
+
+/**
+ * A run as stretches, in document order: one for each part of it that is all
+ * visible or all deleted. Together they hold the items `decodeRuns` gives for
+ * the run, and a store takes each one whole (`ItemStore.append`). Only for a
+ * run that passed the check: its text has no lone surrogate, and its
+ * `deleted` counts are none or add up to its items.
+ */
+export function* stretchesOf(run: SnapshotRun): Generator<ItemStretch> {
+  const { agent, seq, lamport, text, originRight } = run
+  if (run.deleted.length === 0) {
+    yield { agent, seq, lamport, originLeft: run.originLeft, originRight, content: text, len: codePoints(text), deleted: false }
+    return
+  }
+  // No surrogate pairs: one UTF-16 unit per item, so a part is cut out by its item numbers.
+  const plain = codePoints(text) === text.length
+  let items = 0
+  let at = 0
+  for (let i = 0; i < run.deleted.length; i++) {
+    const len = run.deleted[i]!
+    if (len === 0) continue
+    let to = at + len
+    if (!plain) {
+      to = at
+      for (let k = 0; k < len; k++) {
+        const unit = text.charCodeAt(to)
+        to += unit >= 0xd800 && unit <= 0xdbff ? 2 : 1
+      }
+    }
+    yield {
+      agent,
+      seq: seq + items,
+      lamport: lamport + items,
+      originLeft: items === 0 ? run.originLeft : { agent, seq: seq + items - 1 },
+      originRight,
+      content: text.slice(at, to),
+      len,
+      // `deleted` alternates visible, deleted, visible, starting with visible.
+      deleted: i % 2 === 1,
+    }
+    items += len
+    at = to
   }
 }
 

@@ -84,6 +84,7 @@ it. "None" means the note does not say it yet.
 | Carets as character IDs | `presence.ts` | M6, Presence | "Why carets are character IDs and not indexes" | None | None |
 | Undo and redo | `undo.ts` | Undo | "What it guarantees" | "Cost" | "Tests" |
 | A snapshot loaded in parts | `doc.ts` (`beginLoad`, `blank`, `startOverFrom`), `snapshot.ts` (`RunCheck`, `SeqSet`), `store/tree.ts` (`text`, `inOnePiece`), `protocol.ts` (`welcomeParts`) | A snapshot in parts (B29) | "Part 1 of 3" and "Part 2 of 3": "What it guarantees" | "Cost" | "Tests" |
+| A load by runs | `store/types.ts` (`ItemStretch`, `append`, `assertStretch`), `store/tree.ts` (`append`, `RunIndex.holdsAny`), `snapshot.ts` (`stretchesOf`), `doc.ts` (`beginLoad`) | A snapshot in parts (B29) | "A load by runs": "What it guarantees" | "Cost" | "Tests" |
 | Start over from a snapshot | `doc.ts` (`startOver`) | Start over | "What it guarantees" | "Cost" | "Tests" |
 | Cutting the log (in `server/src`, not the core) | `store/file.ts` (`cutBelow`), `relay.ts` (`cut`, `fromBase`) | The cut | "What it guarantees" | "Cost" | "Tests" |
 | Fuzzer and shrinker | `sim/` | M2 | "What a run checks" | "Measured cost" | "The fuzzer is tested against planted bugs" |

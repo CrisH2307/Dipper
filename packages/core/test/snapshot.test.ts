@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, LinearStore, assertSnapshotShape, decodeRuns, encodeRuns, fugueMaxIntegrate, mulberry32, randInt, rgaIntegrate } from '../src/index.ts'
 import type { Integrate, Item, Op, Snapshot, TextChange } from '../src/index.ts'
+import { stretchesOf } from '../src/snapshot.ts'
+import type { SnapshotRun } from '../src/snapshot.ts'
+import { itemsOf } from '../src/store/types.ts'
 
 /** Three replicas edit and merge at random. Returns one replica that has everything. */
 const randomHistory = (seed: number, integrate: Integrate, steps = 120): Doc => {
@@ -85,6 +88,56 @@ describe('run packing', () => {
       const runs = randomHistory(seed, fugueMaxIntegrate).snapshot().runs
       expect(encodeRuns(decodeRuns(runs))).toEqual(runs)
     }
+  })
+})
+
+describe('a run as stretches', () => {
+  const run = (text: string, deleted: number[], extra: Partial<SnapshotRun> = {}): SnapshotRun => ({ agent: 'ann', seq: 10, lamport: 50, text, originLeft: { agent: 'bob', seq: 3 }, originRight: { agent: 'cy', seq: 4 }, deleted, ...extra })
+
+  it('is one stretch, the text itself, when nothing is deleted', () => {
+    expect([...stretchesOf(run('héllo😀', []))]).toEqual([
+      { agent: 'ann', seq: 10, lamport: 50, originLeft: { agent: 'bob', seq: 3 }, originRight: { agent: 'cy', seq: 4 }, content: 'héllo😀', len: 6, deleted: false },
+    ])
+  })
+
+  it('is one stretch for each part that is all visible or all deleted, each going on from the one before', () => {
+    const origins = { originRight: { agent: 'cy', seq: 4 } }
+    expect([...stretchesOf(run('hello world', [2, 3, 6]))]).toEqual([
+      { agent: 'ann', seq: 10, lamport: 50, originLeft: { agent: 'bob', seq: 3 }, ...origins, content: 'he', len: 2, deleted: false },
+      { agent: 'ann', seq: 12, lamport: 52, originLeft: { agent: 'ann', seq: 11 }, ...origins, content: 'llo', len: 3, deleted: true },
+      { agent: 'ann', seq: 15, lamport: 55, originLeft: { agent: 'ann', seq: 14 }, ...origins, content: ' world', len: 6, deleted: false },
+    ])
+    // A run that starts with a deleted item has a leading 0, which is no stretch.
+    expect([...stretchesOf(run('abc', [0, 1, 2]))].map((s) => [s.seq, s.content, s.deleted, s.originLeft])).toEqual([
+      [10, 'a', true, { agent: 'bob', seq: 3 }],
+      [11, 'bc', false, { agent: 'ann', seq: 10 }],
+    ])
+    expect([...stretchesOf(run('abc', [0, 3]))].map((s) => [s.seq, s.content, s.len, s.deleted])).toEqual([[10, 'abc', 3, true]])
+  })
+
+  it('cuts by code points, so an emoji is never cut in half', () => {
+    const parts = [...stretchesOf(run('😀a😀😀b👍', [1, 2, 2, 1]))]
+    expect(parts.map((s) => [s.seq, s.content, s.len, s.deleted])).toEqual([
+      [10, '😀', 1, false],
+      [11, 'a😀', 2, true],
+      [13, '😀b', 2, false],
+      [15, '👍', 1, true],
+    ])
+  })
+
+  it('holds exactly the items of the run, for every run of 100 random histories', () => {
+    let cut = 0
+    for (let seed = 0; seed < 100; seed++) {
+      for (const r of randomHistory(seed, seed % 2 === 0 ? fugueMaxIntegrate : rgaIntegrate).snapshot().runs) {
+        const stretches = [...stretchesOf(r)]
+        if (stretches.length > 1) cut++
+        expect(stretches.flatMap((s) => [...itemsOf(s)])).toEqual([...decodeRuns([r])])
+        for (const s of stretches) expect(s.len).toBe([...s.content].length)
+        // Two neighbours never have the same flag: a part is as long as it can be.
+        for (let i = 1; i < stretches.length; i++) expect(stretches[i]!.deleted).toBe(!stretches[i - 1]!.deleted)
+      }
+    }
+    expect(cut).toBeGreaterThan(300)
   })
 })
 

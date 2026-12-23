@@ -1,7 +1,8 @@
 import { idKey } from '../id.ts'
 import { continuesStretch } from '../run.ts'
 import type { Id, Item } from '../types.ts'
-import type { ItemStore } from './types.ts'
+import { assertStretch } from './types.ts'
+import type { ItemStore, ItemStretch } from './types.ts'
 
 export interface TreeStoreOptions {
   /** Most children per inner node and most runs per leaf. At least 4. Default 32. */
@@ -150,6 +151,21 @@ class RunIndex {
     return run !== undefined && id.seq < run.seq + run.len ? run : undefined
   }
 
+  /** True when an item of `agent` with a seq from `seq` up to `seq + len - 1` is held. */
+  holdsAny(agent: string, seq: number, len: number): boolean {
+    const chunks = this.agents.get(agent)
+    if (chunks === undefined) return false
+    if (this.find({ agent, seq }) !== undefined) return true
+    // No run holds `seq` itself. So a run that holds a later seq of the range starts inside the range.
+    const end = seq + len
+    for (let c = Math.floor(seq / this.span); c <= Math.floor((end - 1) / this.span); c++) {
+      const list = chunks[c]
+      if (list === undefined) continue
+      for (const run of list) if (run.seq >= seq && run.seq < end) return true
+    }
+    return false
+  }
+
   add(run: Run): void {
     let chunks = this.agents.get(run.agent)
     if (chunks === undefined) this.agents.set(run.agent, (chunks = []))
@@ -179,6 +195,8 @@ export class TreeStore implements ItemStore {
   private readonly maxRun: number
   private readonly index: RunIndex
   private readonly first: Leaf = { leaf: true, parent: null, next: null, runs: [] }
+  /** The leaf at the end of the chain, where `append` puts its runs. */
+  private last: Leaf = this.first
   private root: TreeNode = this.first
   private rawTotal = 0
   private visTotal = 0
@@ -338,6 +356,48 @@ export class TreeStore implements ItemStore {
     if (runs.length > this.width) this.splitLeaf(node)
   }
 
+  /**
+   * A stretch goes in as runs of up to `maxRunLength` items, with no walk
+   * down the tree and no item made: the last leaf takes them. A document of
+   * 1,000,000 characters loads from its snapshot several times faster this
+   * way than item by item (docs/BENCHMARKS.md, "Measured: a load by runs").
+   */
+  append(stretch: ItemStretch): void {
+    assertStretch(stretch)
+    const { agent, seq, len, content, deleted } = stretch
+    if (this.index.holdsAny(agent, seq, len)) throw new Error(`duplicate item in ${agent}:${seq} to ${seq + len - 1}`)
+    // No surrogate pairs: one UTF-16 unit per item, so a run is cut out by its item numbers.
+    const plain = content.length === len
+    let at = 0
+    for (let k = 0; k < len; k += this.maxRun) {
+      const n = Math.min(this.maxRun, len - k)
+      let to = at + n
+      if (!plain) {
+        to = at
+        for (let i = 0; i < n; i++) to += unitSize(content, to)
+      }
+      const leaf = this.last
+      const run: Run = {
+        agent,
+        seq: seq + k,
+        lamport: stretch.lamport + k,
+        originLeft: k === 0 ? stretch.originLeft : { agent, seq: seq + k - 1 },
+        originRight: stretch.originRight,
+        unit: true,
+        len: n,
+        content: content.slice(at, to),
+        deleted,
+        leaf,
+      }
+      at = to
+      this.place(leaf, leaf.runs.length, run)
+      this.rawTotal += n
+      if (!deleted) this.visTotal += n
+      this.addCounts(leaf, n, deleted ? 0 : n)
+      if (leaf.runs.length > this.width) this.splitLeaf(leaf)
+    }
+  }
+
   markDeleted(id: Id): boolean {
     const run = this.index.find(id)
     if (run === undefined) throw new Error(`unknown item ${idKey(id)}`)
@@ -485,6 +545,7 @@ export class TreeStore implements ItemStore {
   private splitLeaf(leaf: Leaf): void {
     const right: Leaf = { leaf: true, parent: leaf.parent, next: leaf.next, runs: leaf.runs.splice(leaf.runs.length >> 1) }
     leaf.next = right
+    if (leaf === this.last) this.last = right
     let raw = 0
     let vis = 0
     for (const run of right.runs) {
@@ -583,5 +644,6 @@ export class TreeStore implements ItemStore {
       leaf = leaf!.next
     }
     if (leaf !== null) fail('leaf chain too long')
+    if (this.last !== leaves.at(-1)) fail('the last leaf is not the end of the chain')
   }
 }

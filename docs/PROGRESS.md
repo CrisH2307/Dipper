@@ -909,3 +909,29 @@ What would help next, in the order the numbers give: let the store take a loaded
 Checked: `npm run build`, `npm run typecheck`, `npm test`. The script ran twice with 1,000,000 characters and once with 200,000, and it stops with an error if a client does not end with the text of the document.
 
 Not checked: a browser tab, a real network, Cris's Mac. A document made by many writers.
+
+## A load by runs (2026-12-23)
+
+Not a brief. It follows from the measurement of B29, step 3: most of the time of opening a large document went into putting its characters into the store one at a time.
+
+What changes for a person using Dipper: a large document opens about three times faster. A small one opens faster too, though nobody will notice the difference there.
+
+What was built:
+
+- The store takes a run of characters whole (`ItemStore.append`). A load hands it the runs of the snapshot, cut where deleted and live text meet.
+- The tree store puts such a run straight at its end. It no longer walks down the tree and makes an object for every character.
+- The text of a loaded document is built only when something listens for it.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: a load by runs"):
+
+- Loading the made up document of 1,000,000 characters: 483 to 518 ms, was 2,655 to 3,017 ms.
+- The comparison document (automerge-paper): loads in 24 to 29 ms, was 99 to 108 ms. Yjs needs 13 ms. Memory after load 4.7 MB, was 5.1 MB.
+- A join to 1,000,000 characters, all work of the page: 0.9 to 1.1 s, was 2.6 to 3.0 s.
+
+Against NFR24 (usable in under 2 s) on this machine: met when the document is open at the relay (1.1 to 1.3 s). Not met when the relay has to open it first (2.2 to 2.5 s), because the relay then reads 104 MB of JSON.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (66 files, 1,050 tests), `npm run fuzz`. 58 faults planted: 57 caught, 1 changes nothing that can be seen (a fast path that gives the same answer as the slow one).
+
+Not checked: a browser tab, Cris's Mac. The fuzzer does not load snapshots, so it does not run the new path. The tests that compare a loaded document with one that replayed every op do.
+
+What is left for a very large document: a smaller snapshot form (52 MB for 1,000,000 characters today), and a relay that opens a document without reading all of it.

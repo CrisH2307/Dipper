@@ -1080,6 +1080,58 @@ The same script with 200,000 characters (1,052,994 ops, the default, `npm run be
 
 Not measured: a browser tab. In a tab the editor also draws, and the page shares the thread with it. A real network: 52 MB take their time on any link, and this script moves them in memory. Cris's Mac. A document made by many writers, whose runs are shorter.
 
+### Measured: a load by runs
+
+Added on 2026-12-23, after B29. Same machine and Node. "Before" is the branch of B29, step 3. "Now" has `ItemStore.append`: a load hands the store whole stretches of a snapshot run, where it handed over one item at a time (`docs/DESIGN.md`, "A load by runs").
+
+**Loading a snapshot that is already parsed** (a one-off script, `Doc.loadSnapshot`, which checks too; three runs in one process, the first includes the warm up of the engine):
+
+| The made up document | Before | Now |
+| --- | --- | --- |
+| 200,000 characters, 626,497 items in 58,290 runs | 424 to 547 ms | 86 to 193 ms |
+| 1,000,000 characters, 3,103,033 items in 288,909 runs | 2,655 to 3,017 ms | 483 to 518 ms |
+
+`JSON.parse` of the 1,000,000 character snapshot takes 354 to 488 ms and the check alone 68 to 117 ms, before and now. So parsing is now about as long as loading.
+
+**The comparison benchmark** (`npm run bench:yardstick`, Dipper only, 2 runs to warm up and 5 measured, three times each in turns; median and range of the three medians):
+
+| | Before | Now |
+| --- | --- | --- |
+| automerge-paper: load from the saved form | 99.3 to 107.9 ms | 24.0 to 29.1 ms |
+| automerge-paper: heap after load, after GC | 5.06 to 5.07 MB | 4.69 to 4.71 MB |
+| automerge-paper: heap after all edits, after GC | 5.98 to 5.99 MB | 5.99 MB |
+| automerge-paper: apply all edits | 348.9 to 387.2 ms | 342.5 to 399.1 ms |
+| friendsforever: load from the saved form, one run | 17.1 ms | 6.7 ms |
+| friendsforever: heap after load, one run | 1.24 MB | 1.00 MB |
+
+Yjs loads automerge-paper in 13.2 ms and holds 3.00 MB after load ("Yardsticks" above, measured on 2026-12-22). Dipper was 12 times slower to load when that table was made. It is now about twice as slow, with JSON where Yjs has a binary form. Typing is not touched by this change, and the numbers show none.
+
+**A join to 1,000,000 characters** (`npm run bench:join -- --chars 1000000`, three rounds; "before" is run 2 of "Measured: a snapshot in parts, step 3"):
+
+| A join with nothing, in parts | Before | Now |
+| --- | --- | --- |
+| Client: longest step | 42 to 47 ms | 34 to 42 ms |
+| Client: all steps together | 2,622 to 3,021 ms | 896 to 1,051 ms |
+| Relay, document open: the hello step | 12 to 20 ms | 12 to 21 ms |
+| Relay, document closed: the hello step | 1,093 to 1,245 ms | 1,211 to 1,360 ms |
+| Client and relay together, document open | 2,806 to 3,245 ms | 1,099 to 1,301 ms |
+| Client and relay together, document closed | 4,128 to 4,932 ms | 2,231 to 2,496 ms |
+| Longest step of the client over all six joins | 54 ms | 44 ms |
+
+| A join with nothing, in one frame | Before | Now |
+| --- | --- | --- |
+| Client: the one step | 2,754 to 2,895 ms | 856 to 1,082 ms |
+
+And with 200,000 characters (`npm run bench:join`): all steps of the client together 131 to 190 ms, was 483 to 593 ms. The longest step 7 to 9 ms, was 15 to 20 ms.
+
+Against NFR24 (1,000,000 characters, usable in under 2 s), on this machine:
+
+- **Met when the document is open at the relay:** 1.1 to 1.3 s from the `hello` to the whole text in the editor, with no step of the page over 44 ms in this run.
+- **Not met when the relay has to open the document first:** 2.2 to 2.5 s. The relay reads and checks 104 MB of JSON, the snapshot and the base, before it answers.
+- A run before the last small change (the text of a load is built only for a listener) had one join with a step of 58 ms. So the 50 ms of the brief is close, and not safe, on this machine.
+
+Not measured: a browser tab, a real network, Cris's Mac, a document by many writers.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.

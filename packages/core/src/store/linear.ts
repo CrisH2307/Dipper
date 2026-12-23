@@ -1,6 +1,7 @@
 import { idKey } from '../id.ts'
 import type { Id, Item } from '../types.ts'
-import type { ItemStore } from './types.ts'
+import { assertStretch, itemsOf } from './types.ts'
+import type { ItemStore, ItemStretch } from './types.ts'
 
 /**
  * Plain array storage. Every lookup is O(n). Simple enough to trust, so it
@@ -58,6 +59,17 @@ export class LinearStore implements ItemStore {
     this.list.splice(rawIndex, 0, item)
     this.index.set(key, item)
     if (!item.deleted) this.visible++
+  }
+
+  append(stretch: ItemStretch): void {
+    assertStretch(stretch)
+    const items = [...itemsOf(stretch)]
+    for (const item of items) if (this.index.has(idKey(item.id))) throw new Error(`duplicate item ${idKey(item.id)}`)
+    for (const item of items) {
+      this.list.push(item)
+      this.index.set(idKey(item.id), item)
+      if (!item.deleted) this.visible++
+    }
   }
 
   markDeleted(id: Id): boolean {
