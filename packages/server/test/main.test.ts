@@ -131,6 +131,15 @@ describe('the relay as a program', () => {
     expect(r.lines()[2]).toMatchObject({ doc: 'notes', room: 0 })
   })
 
+  it('writes one line for the stop when two kinds of signal ask for it', async () => {
+    const r = await run({})
+    await started(r)
+    r.child.kill('SIGINT')
+    r.child.kill('SIGTERM')
+    expect(await r.exited()).toBe(0)
+    expect(r.lines().map((line) => line.event)).toEqual(['start', 'stop'])
+  })
+
   it('prints the whole error of a broken file on a relay for this machine alone, beside the line', async () => {
     const r = await run({})
     await started(r)

@@ -63,10 +63,13 @@ try {
     limits,
   })
   log({ event: 'start', host, port: server.port, page: staticDir !== undefined, data: dataDir, key: key !== undefined, public: isPublic, origins: origins ?? [], limits })
-  // `once`: a second signal while closing falls through to the default and ends the process.
+  // `once`: a second signal of the same kind while closing falls through to the default and ends the process.
+  // One of each kind can arrive for one stop: Ctrl-C reaches the relay, and the script that started it then
+  // passes its own signal on. So the stop is one line, however many signals asked for it.
+  let closed: Promise<void> | null = null
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
-      server.close().then(
+      closed ??= server.close().then(
         () => log({ event: 'stop' }),
         (error: unknown) => {
           log({ event: 'failure', what: 'server', doc: null, error })
