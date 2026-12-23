@@ -36,8 +36,30 @@ import type { Op, Version } from './types.ts'
  * 6 since a client that was away too long is told to start over: a welcome may carry `startOver`.
  * 7 since ops are sent as runs, and only `hello` and `welcome` name the algorithm.
  * 8 since a large snapshot is sent in parts: a welcome may carry `parts`, and `welcome-part` exists.
+ * 9 since a link can carry a key: a hello may carry `token`, a welcome may say `role`, and the error code `forbidden` exists.
  */
-export const PROTOCOL_VERSION = 8
+export const PROTOCOL_VERSION = 9
+
+/**
+ * What a client may do in a document, when the relay checks links.
+ * `read`: see the text and the carets, and show its own caret.
+ * `write`: also edit and rename.
+ * `owner`: also delete the document.
+ */
+export const ROLES = ['read', 'write', 'owner'] as const
+export type Role = (typeof ROLES)[number]
+
+/** Whether `role` may send ops and rename. No role named means a relay with no check: everyone may. */
+export const mayEdit = (role: Role | undefined): boolean => role !== 'read'
+/** Whether `role` may delete the document. No role named means a relay with no check: everyone may. */
+export const mayDelete = (role: Role | undefined): boolean => role === undefined || role === 'owner'
+
+/**
+ * Longest token a hello may carry, in characters. A real one is about 130
+ * (`packages/server/src/auth.ts`). The bound only keeps a stranger from
+ * making the relay hash megabytes.
+ */
+export const MAX_TOKEN_LENGTH = 1024
 
 /**
  * Most ops the relay reads from one frame of a client. A run is short however
@@ -79,6 +101,7 @@ export type ErrorCode =
   | 'not-ready' // ops sent before the handshake finished
   | 'gap' // ops whose earlier ops or parents the relay never received
   | 'gone' // the document was deleted: nobody can open it, and asking again cannot help
+  | 'forbidden' // the relay checks links, and this client's token does not allow what it asked for
 
 /** Every frame. `algorithm` is on the wire only in `hello` and `welcome`: `encode` leaves it out of every other frame, and `decode` never returns it there. */
 interface Frame {
@@ -97,6 +120,13 @@ export interface HelloMessage extends Envelope {
   readonly agent: string
   /** What the client already has. */
   readonly version: Version
+  /**
+   * The key of the link this client was opened from, when it has one. Text
+   * that only the relay can judge: the protocol checks its length and
+   * nothing else. Sent here and not in the address of the socket, so it is
+   * not written into the logs of a proxy.
+   */
+  readonly token?: string
 }
 
 export interface WelcomeMessage extends Envelope {
@@ -108,6 +138,13 @@ export interface WelcomeMessage extends Envelope {
   readonly ops: readonly Op[]
   /** The document's title as the relay holds it now. */
   readonly meta: DocMeta
+  /**
+   * What this client may do, as its token says. Only a relay that checks
+   * links sends it. Without it the client may do everything, as on one
+   * machine with no key. The page uses it to offer only what will be taken:
+   * the relay refuses the rest whatever a page does.
+   */
+  readonly role?: Role
   /**
    * Sent to a client that said it has nothing, when the relay holds a
    * snapshot: the document up to some point, in place of the ops before it.
@@ -297,6 +334,8 @@ export const welcomeParts = (runs: readonly SnapshotRun[], maxBytes = WELCOME_PA
   return parts.length > 1 ? parts : null
 }
 
+const isToken = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= MAX_TOKEN_LENGTH
+
 /** One frame as text. Ops are packed into runs, and only the handshake names the algorithm. */
 export const encode = (message: Message): string => {
   if (message.t === 'hello') return JSON.stringify(message)
@@ -328,12 +367,13 @@ export const decode = (raw: string, maxOps = Number.POSITIVE_INFINITY): Message 
   }
   const ok =
     m.t === 'hello'
-      ? isValidDocName(m.doc) && isValidAgent(m.agent) && isVersion(m.version)
+      ? isValidDocName(m.doc) && isValidAgent(m.agent) && isVersion(m.version) && (m.token === undefined || isToken(m.token))
       : m.t === 'welcome'
         ? isValidDocName(m.doc) &&
           isVersion(m.version) &&
           isRuns(m.ops, maxOps) &&
           isMeta(m.meta) &&
+          (m.role === undefined || ROLES.includes(m.role as Role)) &&
           (m.snapshot === undefined || isSnapshot(m.snapshot)) &&
           (m.startOver === undefined || (m.startOver === true && m.snapshot !== undefined)) &&
           (m.parts === undefined || (Number.isInteger(m.parts) && (m.parts as number) >= 1 && m.snapshot !== undefined && (m.snapshot as Snapshot).runs.length === 0))

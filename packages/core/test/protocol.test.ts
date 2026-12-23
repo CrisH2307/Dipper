@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, MAX_OPS_PER_FRAME, MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, assertOpShape, cleanTitle, decode, encode, isValidDocName } from '../src/index.ts'
+import { Doc, MAX_OPS_PER_FRAME, MAX_TITLE_LENGTH, MAX_TOKEN_LENGTH, PROTOCOL_VERSION, ProtocolError, ROLES, assertOpShape, cleanTitle, decode, encode, isValidDocName, mayDelete, mayEdit } from '../src/index.ts'
 import type { ErrorCode, Message } from '../src/index.ts'
 import { histories } from './histories.ts'
 
@@ -158,8 +158,46 @@ describe('protocol', () => {
     expect(MAX_OPS_PER_FRAME).toBeGreaterThanOrEqual(500)
   })
 
-  it('is version 8: a number is never used for two forms', () => {
-    expect(PROTOCOL_VERSION).toBe(8)
+  it('is version 9: a number is never used for two forms', () => {
+    expect(PROTOCOL_VERSION).toBe(9)
+  })
+
+  it('carries a token in a hello, as text of a sane length or not at all', () => {
+    const hello = { ...base, t: 'hello', doc: 'notes', agent: 'ann', version: {} }
+    const token = 'eyJkb2MiOiJub3RlcyJ9.c2lnbmF0dXJl'
+    expect(decode(JSON.stringify({ ...hello, token }))).toEqual({ ...hello, token })
+    expect(decode(encode({ ...base, t: 'hello', doc: 'notes', agent: 'ann', version: {}, token }))).toEqual({ ...hello, token })
+    // Without one the field is not there at all.
+    expect(decode(JSON.stringify(hello))).not.toHaveProperty('token')
+    expect(codeOf(JSON.stringify({ ...hello, token: 'x'.repeat(MAX_TOKEN_LENGTH) }))).toBe('ok')
+    for (const bad of ['', 'x'.repeat(MAX_TOKEN_LENGTH + 1), 7, null, ['a.b'], { t: 'a.b' }]) {
+      expect(codeOf(JSON.stringify({ ...hello, token: bad })), JSON.stringify(bad)).toBe('bad-message')
+    }
+    // What a token means is not the protocol's business: any text of the right length passes here.
+    expect(codeOf(JSON.stringify({ ...hello, token: 'not a token at all' }))).toBe('ok')
+  })
+
+  it('says a role in a welcome, one of three or none', () => {
+    const welcome = { ...base, t: 'welcome', doc: 'notes', version: {}, ops: [], meta: { title: null } }
+    for (const role of ROLES) expect(decode(JSON.stringify({ ...welcome, role }))).toEqual({ ...welcome, role })
+    expect(ROLES).toEqual(['read', 'write', 'owner'])
+    expect(decode(JSON.stringify(welcome))).not.toHaveProperty('role')
+    for (const bad of ['admin', 'Read', '', 1, null, ['read']]) {
+      expect(codeOf(JSON.stringify({ ...welcome, role: bad })), JSON.stringify(bad)).toBe('bad-message')
+    }
+  })
+
+  it('knows what each role may do', () => {
+    expect(ROLES.filter(mayEdit)).toEqual(['write', 'owner'])
+    expect(ROLES.filter(mayDelete)).toEqual(['owner'])
+    // No role named: a relay with no check, where everyone may do everything.
+    expect(mayEdit(undefined)).toBe(true)
+    expect(mayDelete(undefined)).toBe(true)
+  })
+
+  it('carries the error forbidden', () => {
+    const error: Message = { ...plain, t: 'error', code: 'forbidden', message: 'this document opens only with a link that carries a key' }
+    expect(decode(encode(error))).toEqual(error)
   })
 
   it('refuses a frame of the version before, whatever it holds', () => {
