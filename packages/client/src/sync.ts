@@ -338,8 +338,8 @@ export class SyncClient {
       this.onClose()
       return
     }
-    // An error is read whatever its tag: the relay tags one with the document's
-    // algorithm, or with a placeholder when it could not read the frame at all.
+    // Only the handshake names the algorithm, so the welcome is where a client
+    // learns that the relay orders this document by another rule.
     if (message.t === 'welcome' && message.algorithm !== this.doc.algorithm) {
       this.refuse(`the relay orders with ${message.algorithm}, this document with ${this.doc.algorithm}`)
       return
