@@ -55,9 +55,10 @@ test('two tabs of the built page, served by the relay, edit one document through
 
   await content(a).pressSequentially('one port ')
   await expect.poll(() => editorText(b)).toBe('one port ')
-  await content(b).pressSequentially('for all')
-  await expect.poll(() => editorText(a)).toContain('for all')
-  expect(await sameText(a, b)).toBe('one port for all')
+  // The caret of the second tab is still at the start, so its text goes in front.
+  await content(b).pressSequentially('for all, ')
+  await expect.poll(() => editorText(a)).toContain('for all, ')
+  expect(await sameText(a, b)).toBe('for all, one port ')
 
   // The address named no relay: each page found it on its own address.
   expect(sockets).toEqual([`ws://127.0.0.1:${server.port}/ws`, `ws://127.0.0.1:${server.port}/ws`])
@@ -72,5 +73,5 @@ test('two tabs of the built page, served by the relay, edit one document through
   // A reload gets the text back from the relay, over the same one address.
   await a.reload()
   await expectLive(a)
-  await expect.poll(() => editorText(a)).toBe('one port for all')
+  await expect.poll(() => editorText(a)).toBe('for all, one port ')
 })
