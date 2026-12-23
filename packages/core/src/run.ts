@@ -298,7 +298,8 @@ export function assertRunShape(run: unknown): asserts run is OpRun {
   }
   let n = 1
   if (insert) {
-    if (typeof r.t !== 'string' || r.t === '' || /\p{Surrogate}/u.test(r.t)) return fail('bad text')
+    // Half of a character pair is an op `assertOpShape` accepts, so it has a form: alone, as a run of one.
+    if (typeof r.t !== 'string' || r.t === '' || (r.t.length > 1 && /\p{Surrogate}/u.test(r.t))) return fail('bad text')
     n = countCodePoints(r.t)
     if (r.ol === undefined) {
       if (s === 0) return fail('the first op of an agent must name its left origin')
