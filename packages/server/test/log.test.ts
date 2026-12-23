@@ -18,12 +18,15 @@ describe('a log line', () => {
   })
 
   it('holds the code of a refusal, and the document when one was named', () => {
-    expect(read({ event: 'refused', step: 'message', code: 'forbidden', doc: 'notes' })).toMatchObject({ event: 'refused', step: 'message', code: 'forbidden', doc: 'notes' })
-    expect(read({ event: 'refused', step: 'connect', code: 'relay-full', doc: null, sockets: 200 })).toMatchObject({ event: 'refused', step: 'connect', code: 'relay-full', doc: null, sockets: 200 })
+    const time = '2026-12-23T19:30:05.120Z'
+    expect(read({ event: 'refused', step: 'message', code: 'forbidden', doc: 'notes' })).toEqual({ time, event: 'refused', step: 'message', code: 'forbidden', doc: 'notes' })
+    expect(read({ event: 'refused', step: 'message', code: 'bad-message', doc: null })).toEqual({ time, event: 'refused', step: 'message', code: 'bad-message', doc: null })
+    expect(read({ event: 'refused', step: 'connect', code: 'relay-full', doc: null, sockets: 200 })).toEqual({ time, event: 'refused', step: 'connect', code: 'relay-full', doc: null, sockets: 200 })
+    expect(read({ event: 'refused', step: 'connect', code: 'wrong-path', doc: null, sockets: 0 })).toEqual({ time, event: 'refused', step: 'connect', code: 'wrong-path', doc: null, sockets: 0 })
   })
 
   it('holds what a delete closed', () => {
-    expect(read({ event: 'delete', doc: 'notes', room: 3 })).toMatchObject({ event: 'delete', doc: 'notes', room: 3 })
+    expect(read({ event: 'delete', doc: 'notes', room: 3 })).toEqual({ time: '2026-12-23T19:30:05.120Z', event: 'delete', doc: 'notes', room: 3 })
   })
 
   it('holds how the relay was started, and says only whether there is a key', () => {
@@ -113,6 +116,12 @@ describe('what a log line says about a failure', () => {
   it('looks at the cause when the error itself has no code', () => {
     const full = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
     expect(failureOf(new Error('no snapshot of notes was saved', { cause: full }))).toEqual({ error: 'Error', code: 'ENOSPC' })
+  })
+
+  it('goes by the code of the error itself when its cause has one too', () => {
+    const cause = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    const outer = Object.assign(new Error('ENOSPC: no space left on device', { cause }), { code: 'ENOSPC' })
+    expect(failureOf(outer)).toEqual({ error: 'Error', code: 'ENOSPC' })
   })
 
   it('takes no code that is not written like a code of the system', () => {
