@@ -28,6 +28,8 @@
     "bench:load": "node packages/server/bench/load.ts",
     "dev:server": "node packages/server/src/main.ts",
     "link": "node scripts/make-link.mjs",
+    "share": "node scripts/share.mjs",
+    "smoke:share": "node scripts/smoke-share.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:client": "vite packages/client",
     "build:client": "vite build packages/client"
