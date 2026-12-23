@@ -58,6 +58,42 @@ describe('RunList', () => {
     expect([...list]).toEqual(packOps(ops))
   })
 
+  it('from(n) gives the ops from number n on, and cuts the run n falls inside', () => {
+    let cut = 0
+    for (const seed of SEEDS.slice(0, 60)) {
+      for (const { applied } of replicas(seed)) {
+        const list = new RunList()
+        for (const op of applied) list.push(op)
+        const all = [...list]
+        for (let n = 0; n <= applied.length; n++) {
+          const runs = [...list.from(n)]
+          for (const run of runs) assertRunShape(run)
+          expect(unpack(runs), `seed ${seed}, from ${n}`).toEqual(applied.slice(n))
+          // Only the first run may differ from the runs of the whole list: it is the rest of a run that was cut.
+          expect(runs.slice(1)).toEqual(all.slice(all.length - runs.length + 1))
+          if (runs.length > 0 && JSON.stringify(runs[0]) !== JSON.stringify(all[all.length - runs.length])) cut++
+        }
+      }
+    }
+    expect(cut).toBeGreaterThan(1000)
+  })
+
+  it('from(n) reads the same while the list grows, and refuses a number that is not there', () => {
+    const doc = new Doc('ann')
+    const ops = [...doc.insert(0, 'abcd'), ...doc.delete(1, 2)]
+    const list = new RunList()
+    for (const op of ops.slice(0, 3)) list.push(op)
+    // Inside the open run.
+    expect([...list.from(1)]).toEqual(packOps(ops.slice(1, 3)))
+    expect([...list.from(3)]).toEqual([])
+    const walk = list.from(2)
+    for (const op of ops.slice(3)) list.push(op)
+    expect([...walk]).toEqual(packOps(ops.slice(2, 3)))
+    expect([...list.from(2)]).toEqual(packOps(ops.slice(2)))
+    expect([...list.from(ops.length)]).toEqual([])
+    for (const n of [-1, 0.5, ops.length + 1, Number.NaN]) expect(() => [...list.from(n)], String(n)).toThrow(RangeError)
+  })
+
   it('is empty before the first op', () => {
     const list = new RunList()
     expect(list.ops).toBe(0)

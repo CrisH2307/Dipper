@@ -1074,6 +1074,30 @@ Cost (`docs/BENCHMARKS.md`, "Measured: the history as runs"):
 
 Tests: `packages/core/test/history.test.ts` (150 seeds of three replicas, with the ops written down as `insert` and `delete` first returned them, so the record does not come from the history it is compared with), `run.test.ts` (the run limit, a run of deletes after a Backspace run), `whole-numbers.test.ts`. 30 faults were planted in the new code: 26 failed a test at once, 2 after two tests were added, and 2 change nothing a caller can see (a field that is only read for the other kind of run).
 
+**Part 3 of 4, second step: the relay's copy of the edits** (`packages/server/src/store/held.ts`, `file.ts`, `memory.ts`, `relay.ts`, `snapshot.ts`, and `RunList.from`, `unpackRun`, `runsNotIn` in the core). No version changes, and no file on disk changes.
+
+What it does:
+
+- **A store holds its ops in memory as runs** (`HeldOps`), where it held one object per op. The runs are joined across batches: five key presses that came in five frames are one run in memory. On disk they are still five lines, until part 4.
+- **A run in memory holds at most 4,096 ops** (`HELD_RUN_OPS`). A read that starts inside a run pays for that run. Without the bound, a paste of 320,000 characters was one run, and every snapshot read all of it again.
+- **`runsFrom(seq)`** is new on the store, next to `readFrom(seq)`: the same ops, as runs. The relay uses it wherever it does not need one object per op:
+  - **A client that comes back** gets what it lacks, picked run by run with `runsNotIn`, the function `Doc.runsSince` also uses. Only what is sent is unpacked. Before, the relay looked at every op of the log for every `hello`.
+  - **A snapshot** is built from ops unpacked one run at a time, so the ops since the last snapshot are never all in memory at once.
+  - **Opening a log** checks its ops one run at a time, the same way.
+- **`unpackRun`** is the plain loop that all of these use. `opsOfRun` is now that loop behind a generator.
+
+Not built from the plan: **the relay's check per run** (`judge`). A frame reaches the relay as ops since part 2, and the check costs little next to the write to disk. It stays one op at a time.
+
+What it guarantees (tests below): `readFrom` and `runsFrom` give exactly the ops that were appended, under the same sequence numbers, through any mix of batches, cuts and reopenings, in both stores. A client that comes back gets exactly the ops it lacks. What the store hands out is made anew, so a caller cannot change what is held.
+
+Cost (`docs/BENCHMARKS.md`, "Measured: the relay's copy as runs"):
+
+- **Memory:** an open log of automerge-paper, 259,778 ops, holds 2.68 MB of heap where it held 90.19 MB.
+- **Time:** a new relay opens a long document in about half the time (90 to 103 ms against 159 to 199 for a paste of 320,000 characters), since a client that holds every op no longer makes the relay look at every op. automerge-paper through the relay is about 1.4 times faster. A paste of 320,000 characters in frames of 500 is about 17 percent slower in the first table of `npm run bench:relay` (1,014 ms against 864, medians of three) and inside the spread in the second. Reading every op of the long log back costs about 90 ms where it cost 1, since the ops are made anew.
+- `readFrom` makes its entries on every call. It is still there for the tests and for a `welcome` with a snapshot, which needs every op after the snapshot.
+
+Tests: `packages/server/test/held.test.ts`, `store-contract.ts` (both stores give the same ops as runs from every sequence number, before and after a cut), `packages/core/test/history.test.ts` (`RunList.from` at every op number of 60 seeds), `run.test.ts` (`unpackRun` with a limit, a list with a bound per run). The relay's own tests cover the rest: they pass unchanged, with the three that watch what the relay reads now watching both calls. 39 faults were planted in the new code: 34 failed a test at once, 8 of them by a test that never finished, 1 after a test was added, and 4 change nothing a caller can see, of which 2 change only speed.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

@@ -2,7 +2,8 @@ import { appendFileSync, closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSy
 import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { assertSnapshotShape, isValidDocName } from '@dipper/core'
-import type { Op } from '@dipper/core'
+import type { Op, OpRun } from '@dipper/core'
+import { HeldOps } from './held.ts'
 import { LineIndex, bytesFrom, linesOf, opsOfLine } from './lines.ts'
 import type { WrittenLine } from './lines.ts'
 import type { DocRecord, LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
@@ -149,20 +150,14 @@ class FileStore implements OpLogStore {
   readonly docName: string
   readonly algorithm: string
   private readonly paths: Paths
-  /** The entries from `first` on: `entries[i]` has the sequence number `first + i`. */
-  private entries: LogEntry[] = []
+  /** The ops from `first` on, kept as runs. The first of them has the sequence number `first`. */
+  private held = new HeldOps()
   /**
    * The lines of the file that hold the entries in memory. The first of them
    * begins below `first` when a cut fell inside it and did not get to write
    * the log again.
    */
   private lines = new LineIndex()
-  /**
-   * Where the log begins. The file may begin earlier, after a cut that did
-   * not get to write the log again: the entries below `first` are then still
-   * in the file, and never in `entries`.
-   */
-  private first = 0
   /**
    * The byte of the log file at which the first line in `lines` begins. With
    * `lines` it says where every line is in the file, so a cut can copy lines
@@ -187,7 +182,16 @@ class FileStore implements OpLogStore {
   }
 
   get size(): number {
-    return this.first + this.entries.length
+    return this.held.size
+  }
+
+  /**
+   * Where the log begins. The file may begin earlier, after a cut that did
+   * not get to write the log again: the entries below `first` are then still
+   * in the file, and never in memory.
+   */
+  private get first(): number {
+    return this.held.first
   }
 
   get base(): number {
@@ -217,7 +221,7 @@ class FileStore implements OpLogStore {
     }
     if (!this.hasHeader) this.start = Buffer.byteLength(header)
     this.hasHeader = true
-    ops.forEach((op, i) => this.entries.push({ seq: first + i, op }))
+    for (const op of ops) this.held.push(op)
     for (const line of lines) this.lines.push(line.seq, Buffer.byteLength(line.text))
     return ops.map((_, i) => first + i)
   }
@@ -231,7 +235,13 @@ class FileStore implements OpLogStore {
   readFrom(seq: number): readonly LogEntry[] {
     this.assertOpen()
     if (!Number.isInteger(seq) || seq < this.first) throw new RangeError(`invalid sequence number ${seq}: the log begins at ${this.first}`)
-    return this.entries.slice(seq - this.first)
+    return this.held.entries(seq)
+  }
+
+  runsFrom(seq: number): readonly OpRun[] {
+    this.assertOpen()
+    if (!Number.isInteger(seq) || seq < this.first) throw new RangeError(`invalid sequence number ${seq}: the log begins at ${this.first}`)
+    return this.held.runs(seq)
   }
 
   saveSnapshot(saved: SavedSnapshot): void {
@@ -314,7 +324,7 @@ class FileStore implements OpLogStore {
 
   /** The ops with the sequence numbers `from` up to, not including, `to`. `from` must not be below `first`. */
   private opsIn(from: number, to: number): Op[] {
-    return this.entries.slice(from - this.first, to - this.first).map((entry) => entry.op)
+    return this.held.ops(from, to)
   }
 
   /**
@@ -323,8 +333,7 @@ class FileStore implements OpLogStore {
    */
   private beginAt(seq: number): void {
     const size = this.size
-    this.entries = this.entries.slice(seq - this.first)
-    this.first = seq
+    this.held.beginAt(seq)
     this.start += this.lines.dropBelow(seq, size)
   }
 
@@ -417,7 +426,7 @@ class FileStore implements OpLogStore {
   private holds(line: { readonly seq: number; readonly ops: readonly Op[] }): boolean {
     return line.ops.every((op, i) => {
       const seq = line.seq + i
-      return seq < this.first || isDeepStrictEqual(op, this.entries[seq - this.first]?.op)
+      return seq < this.first || isDeepStrictEqual(op, this.held.opAt(seq))
     })
   }
 
@@ -644,10 +653,10 @@ class FileStore implements OpLogStore {
     const base = header.version === 1 || header.base === undefined ? 0 : header.base
     if (typeof base !== 'number' || !Number.isInteger(base) || base < 0) return fail(1, 'the header names a base that is not a sequence number')
 
-    const entries: LogEntry[] = []
+    const held = new HeldOps(base)
     const index = new LineIndex()
     for (let i = 1; i < lines.length; i++) {
-      const seq = base + entries.length
+      const seq = held.size
       const line = parseObject(lines[i] ?? '')
       if (line === null) return fail(i + 1, 'not a JSON object')
       if (line.seq !== seq) return fail(i + 1, `expected sequence number ${seq}`)
@@ -657,15 +666,14 @@ class FileStore implements OpLogStore {
       } catch (e) {
         return fail(i + 1, e instanceof TypeError ? e.message : 'malformed line')
       }
-      for (const op of ops) entries.push({ seq: base + entries.length, op })
+      for (const op of ops) held.push(op)
       // The line and the newline after it. Every line read here ends in one.
       index.push(seq, Buffer.byteLength(lines[i]!) + 1)
     }
     // Cut the torn tail only now: a file that failed a check above is left as found.
     if (end < bytes.length) truncate(path, end)
-    this.entries = entries
+    this.held = held
     this.lines = index
-    this.first = base
     this.start = Buffer.byteLength(lines[0]!) + 1
     this.hasHeader = true
     this.headerVersion = header.version as number

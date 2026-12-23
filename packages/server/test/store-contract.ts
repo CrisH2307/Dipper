@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, packOps, runLength } from '@dipper/core'
+import { Doc, packOps, runLength, unpackRun } from '@dipper/core'
 import type { Op } from '@dipper/core'
 import type { DocRecord, LogEntry, OpLogStores, SavedSnapshot } from '../src/store/types.ts'
 
@@ -39,6 +39,42 @@ export const storeContract = (name: string, withStores: (run: (stores: OpLogStor
         expect(log.readFrom(5)).toEqual([])
         expect(() => log.readFrom(-1)).toThrow(RangeError)
         log.close()
+      })
+    })
+
+    it('gives the same ops as runs, from any sequence number, in a log of typing, deletes and two writers', () => {
+      withStores((stores) => {
+        const ann = new Doc('ann')
+        const bob = new Doc('bob')
+        const log = stores.open('notes', 'fuguemax')
+        const all: Op[] = []
+        const add = (ops: Op[]): void => {
+          all.push(...ops)
+          log.append(ops)
+        }
+        // One key press per batch, a pasted word, Backspace, and the other writer in between.
+        for (const ch of 'hello') add(ann.insert(ann.length, ch))
+        add(bob.insert(0, 'x😀y'))
+        for (let n = 0; n < 3; n++) add(ann.delete(ann.length - 1))
+        add(ann.insert(2, ' world'))
+        add(bob.delete(0, 2))
+        for (let seq = 0; seq <= all.length; seq++) {
+          const runs = log.runsFrom(seq)
+          expect(runs.flatMap((run) => unpackRun(run)), `from ${seq}`).toEqual(all.slice(seq))
+          expect(log.readFrom(seq).map((entry) => entry.op)).toEqual(all.slice(seq))
+        }
+        // Five key presses that came in five batches are held as one run.
+        expect(log.runsFrom(0)[0]).toEqual({ a: 'ann', s: 0, l: 1, i: 0, p: [], t: 'hello', ol: null })
+        expect(() => log.runsFrom(-1)).toThrow(RangeError)
+        expect(() => log.runsFrom(0.5)).toThrow(RangeError)
+
+        const upTo7 = new Doc('base')
+        upTo7.applyAll(all.slice(0, 7))
+        log.cutBelow({ seq: 7, snapshot: upTo7.snapshot() })
+        expect(() => log.runsFrom(6)).toThrow(RangeError)
+        for (let seq = 7; seq <= all.length; seq++) expect(log.runsFrom(seq).flatMap((run) => unpackRun(run)), `after the cut, from ${seq}`).toEqual(all.slice(seq))
+        log.close()
+        expect(() => log.runsFrom(7)).toThrow(/closed/)
       })
     })
 

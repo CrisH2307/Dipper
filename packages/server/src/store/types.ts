@@ -1,5 +1,5 @@
 import { cleanTitle } from '@dipper/core'
-import type { Op, Snapshot } from '@dipper/core'
+import type { Op, OpRun, Snapshot } from '@dipper/core'
 
 /** One logged op. `seq` is its position in this document's log, from 0 with no gaps. A cut never changes it. */
 export interface LogEntry {
@@ -61,6 +61,14 @@ export interface OpLogStore {
   append(ops: readonly Op[]): number[]
   /** Entries with a server sequence number of `seq` or higher, in log order. `seq` must not be below `base`. */
   readFrom(seq: number): readonly LogEntry[]
+  /**
+   * What `readFrom(seq)` gives, as runs: the first op of the first run has
+   * the sequence number `seq`, and each op after it the next one. For a
+   * caller that can do without one object per op, such as picking what a
+   * client lacks. How the ops are split into runs is the store's business
+   * and may differ from one call to the next.
+   */
+  runsFrom(seq: number): readonly OpRun[]
   /**
    * How many bytes the entries with a server sequence number of `seq` or
    * higher take in the log, as UTF-8. 0 for `seq` equal to `size`. The relay

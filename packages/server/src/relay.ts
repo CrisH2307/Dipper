@@ -1,4 +1,4 @@
-import { MAX_OPS_PER_FRAME, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq } from '@dipper/core'
+import { MAX_OPS_PER_FRAME, PROTOCOL_VERSION, ProtocolError, cleanTitle, decode, encode, nextSeq, runsNotIn, unpackRun } from '@dipper/core'
 import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, Version } from '@dipper/core'
 import { judge, loggedFromSnapshot, record, sameVersion, sizeOf, versionOf } from './logged.ts'
 import type { Logged } from './logged.ts'
@@ -245,9 +245,11 @@ export class Relay {
     if ((empty || behind) && room.log.size - (room.snapshot?.seq ?? 0) >= this.snapshotEvery) this.takeSnapshot(room)
     // The snapshot of a log that was cut holds every op below the base, so it serves a client that is behind too.
     const saved = empty || behind ? room.snapshot : null
-    const after = room.log.readFrom(saved?.seq ?? room.log.base).map((entry) => entry.op)
+    const after = room.log.runsFrom(saved?.seq ?? room.log.base)
     // With a snapshot the client builds on it, so it needs every op after it, also those it already holds.
-    const ops = saved !== null ? after : after.filter((op) => op.id.seq >= nextSeq(hello.version, op.id.agent))
+    // Without one it gets what it lacks, picked run by run: a client that holds nearly all costs nearly nothing.
+    const ops: Op[] = []
+    for (const run of saved !== null ? after : runsNotIn(after, hello.version)) unpackRun(run, ops)
     const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops, meta: { title: room.record?.title ?? null } }
     this.send(session, saved === null ? welcome : behind ? { ...welcome, snapshot: saved.snapshot, startOver: true } : { ...welcome, snapshot: saved.snapshot }, algorithm)
     for (const other of [...room.sessions.values()]) {
@@ -554,10 +556,15 @@ const replayOnto = (log: OpLogStore, logged: Logged, from: number): { logged: Lo
   const check = (seq: number): void => {
     if (snapshot !== null && snapshot.seq === seq && !sameVersion(snapshot.snapshot.version, versionOf(logged))) snapshot = null
   }
-  for (const { seq, op } of log.readFrom(from)) {
-    check(seq)
-    if (judge(logged, op) !== 'new') throw new Error(`log of ${log.docName} is not in causal order at sequence number ${seq}`)
-    record(logged, op)
+  let seq = from
+  // One run at a time, so that the ops of a long log are never all in memory at once.
+  for (const run of log.runsFrom(from)) {
+    for (const op of unpackRun(run)) {
+      check(seq)
+      if (judge(logged, op) !== 'new') throw new Error(`log of ${log.docName} is not in causal order at sequence number ${seq}`)
+      record(logged, op)
+      seq++
+    }
   }
   check(log.size)
   return { logged, snapshot }
@@ -580,9 +587,11 @@ const fromSnapshot = (log: OpLogStore): Rebuilt | null => {
   }
   // A log holds one op per seq of every agent, so the snapshot must cover as many ops as it says.
   if (sizeOf(logged) !== snapshot.seq) return null
-  for (const { op } of log.readFrom(snapshot.seq)) {
-    if (judge(logged, op) !== 'new') return null
-    record(logged, op)
+  for (const run of log.runsFrom(snapshot.seq)) {
+    for (const op of unpackRun(run)) {
+      if (judge(logged, op) !== 'new') return null
+      record(logged, op)
+    }
   }
   // Only the version of the base is needed here: the snapshot holds every op below it.
   return { logged, snapshot, base: log.base > 0 ? (log.loadBase()?.snapshot.version ?? null) : null }

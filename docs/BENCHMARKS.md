@@ -879,6 +879,49 @@ Reading it:
   2. "Store alone" read 6.6 MB where the same store with the same content had read 5.6. The content was checked to be the same byte for byte. The cause was one line in `opsOfRun`, there since part 1: a Backspace run's first target was written as `seq + 0 * -1`. That product is -0, the engine keeps -0 as a boxed number, and after one boxed number has been stored in the `seq` of an ID, the engine boxes that field in every ID it makes, 16 bytes each. No value was wrong. Everything that held IDs got larger and slower, the text structure included. A page reaches that line since the wire step, each time it receives a Backspace run. `whole-numbers.test.ts` now asks the engine directly.
 - **Not measured:** a browser tab. These are Node numbers, same engine as Chrome, other allocator settings. Cris's Mac. A document with many writers typing at the same moment, where almost every op is a run of its own and the history is one small object per op again.
 
+### Measured: the relay's copy as runs
+
+Added with the second step of part 3 of B34 (2026-12-23): a store holds the ops of its log in memory as runs (`docs/DESIGN.md`, "Built so far"). Same machine. "Before" is the commit from before part 3 (`b68fa9e`), checked out beside it. The two were run in turns, three times each.
+
+Memory of an open log. A script that is not in the repo wrote automerge-paper, 259,778 ops, to a file store in frames of 500, opened it in a new process and measured the heap after GC, before and after the open:
+
+| | Before | Now |
+| --- | --- | --- |
+| Heap held by the open log | 90.19 MB | 2.68 MB |
+| Time to open the store | 146 to 175 ms | 81 to 100 ms |
+| `readFrom(0)`, every op, after a few calls | 1 ms | 84 to 147 ms |
+| `readFrom`, the last 1,000 ops | 0.02 ms | 0.7 ms |
+
+`npm run bench:relay`, first table, 500 ops per frame, ms for the run, three runs each:
+
+| ops | Before | Now |
+| --- | --- | --- |
+| 20,000 | 71, 53, 58 | 58, 52, 68 |
+| 80,000 | 234, 153, 150 | 165, 140, 168 |
+| 320,000 | 864, 757, 974 | 1,052, 1,014, 999 |
+| 320,000, no snapshots | 278, 350, 308 | 163, 196, 260 |
+
+Second table, the same three runs:
+
+| workload | log | Run ms, before | Run ms, now | Open ms, before | Open ms, now |
+| --- | --- | --- | --- | --- | --- |
+| paste, 320,000 ops | whole | 944, 726, 995 | 834, 789, 720 | 198, 159, 199 | 90, 98, 103 |
+| paste, 320,000 ops | cut | 849, 863, 866 | 769, 900, 946 | 97, 98, 124 | 50, 63, 62 |
+| automerge-paper | whole | 970, 1,012, 957 | 652, 676, 663 | 227, 156, 220 | 126, 108, 142 |
+| automerge-paper | cut | 657, 1,091, 1,024 | 890, 669, 821 | 86, 152, 145 | 111, 75, 103 |
+
+The sizes on disk are the same as before to the kilobyte: this step changes no file.
+
+Reading it:
+
+- **Memory is the gain: 34 times less for an open log.** The relay keeps the log of every open document in memory, so this is per document.
+- **Opening is about twice as fast.** The benchmark opens with a client that already holds every op. Before, the relay looked at each op of the log to find none to send. Now it looks at each run.
+- **The large paste with snapshots is about 17 percent slower in the first table** (medians 1,014 against 864 ms) **and not slower in the second**, which runs the same paste with other options. Why the two differ was not found. What is known: without snapshots the run got faster, and each snapshot now makes the ops since the last one anew, 0.3 to 0.6 millionths of a second an op, where it had them ready.
+- **Reading the whole log back is the price:** 84 to 147 ms for 259,778 ops, since each op is made from its run. The relay does that only for a `welcome` with no snapshot to build on.
+- Two things were found by measuring and fixed before this was written. With no bound on a run, the first table read 1,067 to 1,273 ms for the 320,000 ops: a paste of 320,000 characters was one run in memory, and every snapshot read all of it. Runs in memory now hold at most 4,096 ops. And a client that came back made the relay unpack every op of the log to send none, which made opening take 298 to 390 ms, twice what it took before, until the relay picked by run.
+- Unpacking with a plain loop takes 21 to 22 ms for the 259,778 ops of automerge-paper, against 36 to 49 ms through the generator it replaced (medians of 25 runs in one process, twice).
+- **Not measured:** many documents open at once. A relay under many writers. Cris's Mac.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.

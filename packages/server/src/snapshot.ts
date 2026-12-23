@@ -1,5 +1,5 @@
-import { Doc, fugueMaxIntegrate, rgaIntegrate } from '@dipper/core'
-import type { Integrate } from '@dipper/core'
+import { Doc, fugueMaxIntegrate, rgaIntegrate, unpackRun } from '@dipper/core'
+import type { Integrate, Op, OpRun } from '@dipper/core'
 import type { OpLogStore, SavedSnapshot } from './store/types.ts'
 
 /** The shortest stretch of logged ops between two snapshots. See docs/DESIGN.md, section M6. */
@@ -62,6 +62,11 @@ const REPLICA = 'relay'
 
 const INTEGRATES: readonly Integrate[] = [rgaIntegrate, fugueMaxIntegrate]
 
+/** The ops of `runs`, made one run at a time as they are asked for, so that they are never all in memory at once. */
+function* opsOf(runs: readonly OpRun[]): Generator<Op> {
+  for (const run of runs) yield* unpackRun(run)
+}
+
 /**
  * A snapshot of the whole log: `previous`, if given, plus the ops logged after
  * it. Returns `previous` itself when nothing was logged since, and null when
@@ -85,7 +90,7 @@ export const buildSnapshot = (log: OpLogStore, previous: SavedSnapshot | null): 
   const replay = (from: SavedSnapshot | null): Doc | null => {
     const doc = new Doc(REPLICA, { integrate })
     if (from !== null) doc.loadSnapshot(from.snapshot)
-    doc.applyAll(log.readFrom(from?.seq ?? 0).map((entry) => entry.op))
+    doc.applyAll(opsOf(log.runsFrom(from?.seq ?? 0)))
     // An op still waiting means `from` and the log do not belong together.
     return doc.pendingCount === 0 ? doc : null
   }

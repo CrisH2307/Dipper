@@ -78,6 +78,7 @@ export const passOn = (log: OpLogStore, replace: Partial<OpLogStore> = {}): OpLo
     },
     append: (ops) => log.append(ops),
     readFrom: (seq) => log.readFrom(seq),
+    runsFrom: (seq) => log.runsFrom(seq),
     bytesFrom: (seq) => log.bytesFrom(seq),
     saveSnapshot: (saved) => log.saveSnapshot(saved),
     loadSnapshot: () => log.loadSnapshot(),

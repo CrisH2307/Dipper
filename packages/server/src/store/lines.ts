@@ -1,4 +1,4 @@
-import { assertOpShape, assertRunShape, opsOfRun, packOps, runLength } from '@dipper/core'
+import { assertOpShape, assertRunShape, packOps, runLength, unpackRun } from '@dipper/core'
 import type { Op } from '@dipper/core'
 
 /**
@@ -59,7 +59,7 @@ export const opsOfLine = (line: Record<string, unknown>): Op[] => {
   } catch {
     throw new TypeError('malformed run')
   }
-  return [...opsOfRun(line.run)]
+  return unpackRun(line.run)
 }
 
 /**
