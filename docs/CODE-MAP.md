@@ -7,7 +7,7 @@ Where things are, in names and paths. The reasons are in [DESIGN.md](DESIGN.md) 
 | Package | Owns | May import |
 | --- | --- | --- |
 | `packages/core` | The document (`doc.ts`), the two orderings (`integrate/`), the two stores (`store/`), snapshots, presence, undo, the wire messages (`protocol.ts`), the simulated network and fuzzer (`sim/`) | Only its own files |
-| `packages/server` | The relay (`relay.ts`), its check of an op before it is logged (`logged.ts`), the WebSocket server (`server.ts`, `main.ts`), when a snapshot is taken (`snapshot.ts`), the files on disk (`store/file.ts`) | `@dipper/core`, `ws`, `node:` |
+| `packages/server` | The relay (`relay.ts`), its check of an op before it is logged (`logged.ts`), the WebSocket server (`server.ts`, `main.ts`), when a snapshot is taken (`snapshot.ts`), the files on disk (`store/file.ts`) and the lines of a log (`store/lines.ts`) | `@dipper/core`, `ws`, `node:` |
 | `packages/client` | The editor page (`main.ts`), the two editors, the connection (`sync.ts`), the offline queue, the start page, and the learning pages (`pages/`, served by `npm run dev` only) | `@dipper/core`, `@codemirror/*` |
 | `packages/yardstick` | Not shipped. A script that measures Dipper next to Yjs and Loro (`run.ts`, `libraries.ts`). Nothing imports it | `@dipper/core`, `packages/core/bench/trace.ts`, `yjs`, `loro-crdt`, `node:` |
 
@@ -57,7 +57,7 @@ The requirements are in [SYSTEM-DESIGN.md](SYSTEM-DESIGN.md), section 2. Paths a
 4. `client/src/history.ts` records the ops for undo. `client/src/offline-queue.ts` saves them in IndexedDB.
 5. `client/src/sync.ts`: `SyncClient` sends them in an `ops` message, written by `core/src/protocol.ts`, which packs them into runs (`core/src/run.ts`) and unpacks them on the other side.
 6. `server/src/server.ts` reads the frame and calls `Relay.receive` in `server/src/relay.ts`.
-7. `server/src/relay.ts`, `onOps`: drops ops it already has, appends the rest to the log (`store/file.ts`), answers
+7. `server/src/relay.ts`, `onOps`: drops ops it already has, appends the rest to the log (`store/file.ts`, one line per run), answers
    `ack`, and sends `ops` to the others in the document. `snapshot.ts` says whether a snapshot is due.
 8. The sender's `sync.ts` reads the `ack`, and the queue removes the ops from IndexedDB.
 9. Each other client's `sync.ts` calls `Doc.applyAll`. `doc.ts` holds an op back until what it depends on is there,
