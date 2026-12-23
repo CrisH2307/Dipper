@@ -133,57 +133,101 @@ const runOfOp = (op: Op): OpRun => {
 }
 
 /**
+ * Runs that grow one op at a time. `push` joins an op to the last run when
+ * the run rule holds, and starts a new run when it does not. A document keeps
+ * its history this way, and `packOps` is a `RunList` filled in one go, so the
+ * two can never pack the same ops differently.
+ */
+export class RunList {
+  /** The runs no op can join any more. They are never changed. */
+  private readonly closed: OpRun[] = []
+  // The run still open at the end: its first op, its last op, its count, and
+  // for deletes the direction once it is known. `first` is null when there is none.
+  private first: Op | null = null
+  private last: Op | null = null
+  private len = 0
+  private step: 1 | -1 | 0 = 0
+  // For an open insert run: where its stretch begins, and the content of each
+  // op. The contents are joined once, when the run closes. Adding to a string
+  // per op instead cost a short-lived object per op and left the text of a
+  // closed run as a chain of small pieces (docs/BENCHMARKS.md).
+  private start: StretchStart | null = null
+  private parts: string[] = []
+  private count = 0
+
+  /** How many ops the runs stand for. */
+  get ops(): number {
+    return this.count
+  }
+
+  /** Add `op` after the ops so far. */
+  push(op: Op): void {
+    this.count++
+    const first = this.first
+    if (first !== null && this.len < MAX_RUN_OPS && extendsRun(first, this.start, this.last!, this.len, this.step, op)) {
+      if (op.kind === 'ins') this.parts.push(op.content)
+      else if (this.len === 1) this.step = op.target.seq > (this.last as DeleteOp).target.seq ? 1 : -1
+      this.last = op
+      this.len++
+      return
+    }
+    const open = this.open()
+    if (open !== null) this.closed.push(open)
+    this.first = op
+    this.last = op
+    this.len = 1
+    this.step = 0
+    if (op.kind === 'ins') {
+      this.start = { agent: op.id.agent, seq: op.id.seq, lamport: op.lamport, originRight: op.originRight }
+      this.parts = [op.content]
+    } else {
+      this.start = null
+      this.parts = []
+    }
+  }
+
+  /** The run still open at the end, as it stands now, or null. A new object each time, so a caller may keep it. */
+  private open(): OpRun | null {
+    if (this.first === null) return null
+    const run = runOfOp(this.first)
+    if (this.len === 1) return run
+    if (this.first.kind === 'ins') return { ...(run as InsertRun), t: this.parts.join('') }
+    return { ...(run as DeleteRun), n: this.len, ...(this.step === -1 ? { back: true as const } : {}) }
+  }
+
+  /** The runs in order. None of them changes later: the last one is a copy of the run that is still open. */
+  *[Symbol.iterator](): Generator<OpRun> {
+    // By index, so that ops pushed while a caller reads do not break the walk.
+    const closed = this.closed.length
+    const open = this.open()
+    for (let i = 0; i < closed; i++) yield this.closed[i]!
+    if (open !== null) yield open
+  }
+}
+
+/**
  * Pack ops into runs. The ops keep their order, and `opsOfRun` over the
  * result gives them back field by field. Two ops next to each other share a
  * run only under the run rule, so packing never changes what an op says.
  */
 export const packOps = (ops: Iterable<Op>): OpRun[] => {
-  const runs: OpRun[] = []
-  // The run being built, as the first op, the last op and the count, and for deletes the direction once it is known.
-  let first: Op | null = null
-  let last: Op | null = null
-  let len = 0
-  let text = ''
-  let step: 1 | -1 | 0 = 0
-  const close = (): void => {
-    if (first === null) return
-    const run = runOfOp(first)
-    if (len === 1) runs.push(run)
-    else if (first.kind === 'ins') runs.push({ ...(run as InsertRun), t: text })
-    else runs.push({ ...(run as DeleteRun), n: len, ...(step === -1 ? { back: true as const } : {}) })
-    first = null
-  }
-  for (const op of ops) {
-    if (first !== null && last !== null && len < MAX_RUN_OPS && extendsRun(first, last, len, step, op)) {
-      if (op.kind === 'ins') text += op.content
-      else if (len === 1) step = (op as DeleteOp).target.seq > (last as DeleteOp).target.seq ? 1 : -1
-      last = op
-      len++
-      continue
-    }
-    close()
-    first = op
-    last = op
-    len = 1
-    step = 0
-    text = op.kind === 'ins' ? op.content : ''
-  }
-  close()
-  return runs
+  const list = new RunList()
+  for (const op of ops) list.push(op)
+  return [...list]
 }
 
-/** The run rule for ops: may `op` be the next op of the run that began at `first`, ends at `last` and holds `len` ops? */
-const extendsRun = (first: Op, last: Op, len: number, step: 1 | -1 | 0, op: Op): boolean => {
+/**
+ * The run rule for ops: may `op` be the next op of the run that began at
+ * `first`, ends at `last` and holds `len` ops? `start` is where the stretch
+ * of an insert run begins, and null for a delete run.
+ */
+const extendsRun = (first: Op, start: StretchStart | null, last: Op, len: number, step: 1 | -1 | 0, op: Op): boolean => {
   const { agent, seq } = op.id
   if (op.kind !== first.kind || op.parents.length !== 1 || !isPrev(op.parents[0]!, agent, seq)) return false
   if (op.kind === 'ins') {
-    const start = first as InsertOp
     // Half of a character pair stays an op by itself: next to its other half it would read back as one character.
-    if (isLoneSurrogate(op.content) || isLoneSurrogate((last as InsertOp).content)) return false
-    return (
-      op.pos === last.pos + 1 &&
-      continuesStretch({ agent: start.id.agent, seq: start.id.seq, lamport: start.lamport, originRight: start.originRight }, len, agent, seq, op.lamport, op.originLeft, op.originRight)
-    )
+    if (start === null || isLoneSurrogate(op.content) || isLoneSurrogate((last as InsertOp).content)) return false
+    return op.pos === last.pos + 1 && continuesStretch(start, len, agent, seq, op.lamport, op.originLeft, op.originRight)
   }
   const before = (last as DeleteOp).target
   if (agent !== first.id.agent || seq !== first.id.seq + len || op.lamport !== first.lamport + len || op.target.agent !== before.agent) return false

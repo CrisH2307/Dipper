@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_RUN_OPS, TreeStore, assertOpShape, assertRunShape, encodeRuns, isInsertRun, mulberry32, opsOfRun, packOps, randInt, runLength, splitRun } from '../src/index.ts'
+import { MAX_RUN_OPS, RunList, TreeStore, assertOpShape, assertRunShape, encodeRuns, isInsertRun, mulberry32, opsOfRun, packOps, randInt, runLength, splitRun } from '../src/index.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, OpRun } from '../src/index.ts'
 import { histories } from './histories.ts'
 
@@ -125,6 +125,24 @@ describe('packOps and opsOfRun', () => {
       expect(unpack(runs)).toEqual(ops)
     })
   }
+
+  it('lets a run of deletes after a Backspace run count up again', () => {
+    const back = [erased('ann', 5, id('bob', 4), 9), erased('ann', 6, id('bob', 3), 8)]
+    const up = [erased('ann', 7, id('cy', 7), 2), erased('ann', 8, id('cy', 8), 2)]
+    expect(packOps([...back, ...up])).toEqual([
+      { a: 'ann', s: 5, l: 6, i: 9, d: ['bob', 4], n: 2, back: true },
+      { a: 'ann', s: 7, l: 8, i: 2, d: ['cy', 7], n: 2 },
+    ])
+  })
+
+  it('starts a new run when a run holds as many ops as a run may', () => {
+    const list = new RunList()
+    for (let k = 0; k <= MAX_RUN_OPS; k++) list.push(typed('ann', k, 'x'))
+    const runs = [...list]
+    expect(runs.map(runLength)).toEqual([MAX_RUN_OPS, 1])
+    for (const run of runs) assertRunShape(run)
+    expect(list.ops).toBe(MAX_RUN_OPS + 1)
+  })
 
   it('does not turn a run of deletes around', () => {
     const ops = [erased('ann', 5, id('bob', 4), 9), erased('ann', 6, id('bob', 3), 8), erased('ann', 7, id('bob', 4), 8)]
