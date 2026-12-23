@@ -164,7 +164,8 @@ describe('protocol', () => {
 
   it('carries a token in a hello, as text of a sane length or not at all', () => {
     const hello = { ...base, t: 'hello', doc: 'notes', agent: 'ann', version: {} }
-    const token = 'eyJkb2MiOiJub3RlcyJ9.c2lnbmF0dXJl'
+    // Any text will do here. A real token is made and checked by the relay (`packages/server/src/auth.ts`).
+    const token = 'first-part.second-part'
     expect(decode(JSON.stringify({ ...hello, token }))).toEqual({ ...hello, token })
     expect(decode(encode({ ...base, t: 'hello', doc: 'notes', agent: 'ann', version: {}, token }))).toEqual({ ...hello, token })
     // Without one the field is not there at all.
