@@ -41,7 +41,8 @@ The requirements are in [SYSTEM-DESIGN.md](SYSTEM-DESIGN.md), section 2. Paths a
 | FR6 | One ordering per document | `core/src/integrate/`, `client/src/orderings.ts`, `server/src/relay.ts` (`algorithm-mismatch`) |
 | FR7 | Connection state and unsent edits | `client/src/sync.ts` (`status`, `pending`), `client/src/status.ts` |
 | FR8 | Compare page and fault lab, not in the product | `client/src/pages/`, `core/src/sim/`, `core/src/scenarios.ts`, `client/src/product.ts` |
-| FR10 | A client that was away too long starts over | `core/src/doc.ts` (`startOver`), `core/src/protocol.ts` (`startOver` in `welcome`), `server/src/relay.ts` (`onHello`, `baseOf`), `client/src/sync.ts` |
+| FR10 | A client that was away too long starts over | `core/src/doc.ts` (`startOver`), `core/src/protocol.ts` (`startOver` in `welcome`), `server/src/relay.ts` (`onHello`, `Room.base`), `client/src/sync.ts` |
+| NFR7, FR12 | The log is cut at a snapshot, and old ops are kept in an archive | `server/src/store/types.ts` (`cutBelow`, `loadBase`), `server/src/store/file.ts`, `server/src/relay.ts` (`cut`, `fromBase`), `server/src/snapshot.ts` (`buildSnapshot`) |
 | FR11 | Undo and redo | `core/src/undo.ts`, `client/src/history.ts`, both editors |
 | FR21 | Titles | `core/src/protocol.ts` (`meta`, `cleanTitle`), `server/src/relay.ts` (`onMeta`), `client/src/title.ts` |
 | FR22 | Start page | `client/src/start-page.ts`, `client/src/doc-list.ts`, `client/src/indexeddb-storage.ts` |
@@ -78,4 +79,5 @@ it. "None" means the note does not say it yet.
 | Carets as character IDs | `presence.ts` | M6, Presence | "Why carets are character IDs and not indexes" | None | None |
 | Undo and redo | `undo.ts` | Undo | "What it guarantees" | "Cost" | "Tests" |
 | Start over from a snapshot | `doc.ts` (`startOver`) | Start over | "What it guarantees" | "Cost" | "Tests" |
+| Cutting the log (in `server/src`, not the core) | `store/file.ts` (`cutBelow`), `relay.ts` (`cut`, `fromBase`) | The cut | "What it guarantees" | "Cost" | "Tests" |
 | Fuzzer and shrinker | `sim/` | M2 | "What a run checks" | "Measured cost" | "The fuzzer is tested against planted bugs" |
