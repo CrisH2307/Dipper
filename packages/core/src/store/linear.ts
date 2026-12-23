@@ -72,4 +72,10 @@ export class LinearStore implements ItemStore {
   items(): Iterable<Item> {
     return this.list
   }
+
+  text(): string {
+    let out = ''
+    for (const item of this.list) if (!item.deleted) out += item.content
+    return out
+  }
 }

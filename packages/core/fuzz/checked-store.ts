@@ -94,6 +94,13 @@ export class CheckedStore implements ItemStore {
     return changed
   }
 
+  text(): string {
+    const actual = this.subject.text()
+    const expected = this.oracle.text()
+    if (actual !== expected) throw new StoreMismatch(`checked store: text() holds ${actual.length} units, the oracle ${expected.length}, and they differ`)
+    return actual
+  }
+
   items(): Item[] {
     const expected = [...this.oracle.items()]
     const actual = [...this.subject.items()]

@@ -837,3 +837,27 @@ Changed from the plan: a first build unpacked every edit and packed it again at 
 
 B34 is complete with this part: six PRs where the plan said four.
 
+## A large document in parts, step 1: the core, B29 (2026-12-23)
+
+What changes for a person using Dipper: nothing yet. This step is the part of the core that the next step needs.
+
+What it is for: a new client gets a document as one large message and loads it in one go. For a large document the page can draw nothing while that happens. The plan is to send and load it in parts. This step lets a document load a snapshot a part at a time.
+
+What was built:
+
+- `Doc.beginLoad`: a snapshot goes in some runs at a time. Until the last part is in, the document takes no edit. A wrong part ends the load and leaves the document empty.
+- The check of a snapshot works a part at a time too, and is about three times faster.
+- `Doc.startOverFrom`: the page will fill a new document in parts and then let the shown one take it over, so a half loaded text is never on screen.
+- Reading the text of a document is about ten times faster (one string per run, not one object per character).
+- A script that makes a large document from a fixed seed, for the measurements of this brief.
+
+A correction to an earlier number: the 5.92 MB of tab memory reported for smaller edits was true only after the text had been read once. A document that nobody had read held 7.10 MB. The cause is how the engine keeps a text that grows one character at a time. Fixed in the store in this step: 5.99 MB now, read or not. The target of at most 3 times Yjs (3.67 MB) is met either way.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: a snapshot in parts, step 1"): on a made up document of 200,000 characters, the check takes 15 to 23 ms (was 49 to 73), the load 317 to 419 ms (was 450 to 593), reading the text 3 to 9 ms (was 67 to 79).
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 42 faults planted: 39 caught at once, 2 after tests were added, 1 changes nothing that can be seen.
+
+Not checked: a browser tab. Cris's Mac. No test checks the memory fix itself: `npm run bench:yardstick` shows it.
+
+Changed from the plan: B29 is three PRs (the core, then the wire with the relay and the page, then the measurement with 1,000,000 characters).
+

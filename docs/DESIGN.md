@@ -1129,6 +1129,44 @@ Tests: `packages/server/test/lines.test.ts` (one line per held run, any part of 
 
 **B9's rule by bytes, measured again** (`docs/BENCHMARKS.md`, "Snapshot by bytes, measured again"). It is still off, as Cris decided. With smaller edits it no longer costs time: it takes 3 to 6 snapshots where today's rule takes 13 or 14. But today's rule now meets what the rule by bytes was for: the log after the last snapshot ends at 0.2 and 0.4 times the snapshot, where it was 36 and 13 times. And the rule by bytes bounds bytes, not ops, so with small ops it leaves many more ops to apply when a document is opened. Recommendation for Cris: leave it off.
 
+## A snapshot in parts (B29)
+
+**The problem.** A client that joins with nothing gets the snapshot in one `welcome` frame, and loads it in one go. For a document made by a script (`packages/core/bench/generated.ts`: one writer types and deletes bursts at random places) with 200,000 characters and 1,052,994 ops, that frame is 10.3 MB. The page parses it in 43 to 56 ms, checks it in 49 to 73 ms, loads it in 450 to 590 ms and reads the text in 67 to 79 ms, each as one step in which it can draw nothing. NFR24 asks for 1,000,000 characters.
+
+Built in three steps, each its own PR:
+
+1. The core loads a snapshot a part at a time. Nothing uses it yet.
+2. Protocol 8: the relay sends a large snapshot in parts, the page collects them.
+3. The measurement with 1,000,000 characters.
+
+### Part 1 of 3: the core (`packages/core/src/doc.ts`, `snapshot.ts`, `store/`)
+
+- **`Doc.beginLoad(head)` gives a load with `add(runs)` and `finish()`.** `head` is the snapshot without its runs. The runs come in any number of calls, in document order. `loadSnapshot` is the same code with one `add`.
+- **Until `finish` the document takes no edit and no op, and makes no snapshot.** Those calls throw. Its listeners hear one `load` change, at `finish`, with the whole text. Why: a document that holds a part of the text and no version is not a replica yet, and nothing may build on it.
+- **A part that is wrong ends the load and leaves the document empty and usable.** The check of a call runs before any of its runs goes in. What earlier calls put in is thrown away with the store.
+- **The check works one batch of runs at a time** (`RunCheck`). It was one pass over all runs, with a sort at the end to find an item that is there twice. A sort of every run is one long step at the end of a load in parts. Now each agent has a set of the seqs seen (`SeqSet`: bits in blocks of 32,768 seqs, made when first touched), and a run is checked against it as it comes.
+- **`Doc.startOverFrom(fresh)`**: the second half of `startOver`, for a document that already loaded the relay's snapshot and applied the relay's ops. `startOver(snapshot, ops)` makes that document and calls it.
+- **A store hands out its visible text** (`ItemStore.text()`). The tree store joins one string per run that is not deleted. `Doc.text()` made one object per character before.
+- **The tree store keeps the text of a run in one piece** (`inOnePiece` in `store/tree.ts`). V8 holds a text that grows by one character at a time as a chain of small objects until a character is read out of it. Reading the whole text item by item did that as a side effect, and the new `text()` does not. So a typed document that nobody had read held 7.10 MB for automerge-paper, where 6.04 MB was measured before, after a read. The store now reads one character of a run each time it has grown by 16. This changes memory only.
+
+Why a fresh document and not the one the editor shows: the page will fill a new document part by part and let the shown one start over from it at the end (step 2). A half loaded text is then never on screen, and what was typed in the meantime is kept by the code that start over already has. The other way, loading the parts into the shown document, needs the editor locked for the whole load.
+
+What it guarantees (tests below): a snapshot loaded in k parts gives the same document as loaded whole, for every k from 1 to its number of runs, and the two go on alike. A malformed snapshot is refused with the same errors as before, whichever part carries the fault. `startOverFrom` ends as `startOver` does.
+
+Cost, on the 200,000 character document (three runs each, `Intel(R) Xeon(R) Processor @ 2.10GHz`, Node v22.24.0):
+
+| Step | Before | Now |
+| --- | --- | --- |
+| Check the snapshot | 49 to 73 ms | 15 to 23 ms |
+| `loadSnapshot`, which checks too | 450 to 593 ms | 317 to 419 ms |
+| `text()` | 67 to 79 ms | 6 to 9 ms |
+
+Memory of the automerge-paper document after all edits (`npm run bench:yardstick`): 5.99 MB, with or without a read of the text. On qa it is 6.04 MB after a read and 7.10 MB without one. Typing the whole trace takes 316 to 408 ms against 336 to 359 ms on qa (medians of three runs each, in turns): no difference that this machine can show.
+
+Not changed by this step: how long a join takes on a page. Nothing calls the new code but `loadSnapshot` and `startOver`.
+
+Tests: `packages/core/test/load-in-parts.test.ts` (12 seeds of fuzz made documents in every number of parts, one `load` change, the guards, waiting ops, the head as it was at the start, seven kinds of wrong part, `startOverFrom` against `startOver` on 10 seeds, the set of seqs against a plain set), `store-text.test.ts` (both stores, with emoji and tombstones). The fuzzer reads `text()` through the checked store, which compares the tree store with the plain one. 42 faults planted: 39 caught at once, 2 after tests were added, 1 changes nothing that can be seen.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
