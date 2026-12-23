@@ -18,6 +18,11 @@
  * under today's snapshot rule and under the rule by bytes, once for each
  * factor, and prints how many snapshots were taken and how the log after the
  * last one compares with it (docs/BENCHMARKS.md, "Snapshot by bytes").
+ *
+ * With --edits it also sends the automerge-paper trace one edit per frame, as
+ * its writer typed it, and prints how many bytes per op the log and the
+ * archive take on disk (docs/BENCHMARKS.md, "Measured: the log on disk").
+ * Every frame is synced to disk by itself, so this takes about a minute.
  */
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,6 +43,7 @@ const option = (name: string, fallback: string): string => {
 const sizes = option('--sizes', '20000,80000,320000').split(',').map(Number)
 const rounds = Number(option('--rounds', '3'))
 const factors = option('--factors', '').split(',').filter((f) => f !== '').map(Number)
+const perEdit = process.argv.includes('--edits')
 
 /** The batch size of the sync client. */
 const BATCH = 500
@@ -219,6 +225,45 @@ for (const size of sizes) {
       const r = median(() => store(ops, algorithm, options))
       const kb = (bytes: number): string => cell(bytes / 1024)
       console.log(`${name.padEnd(30)} ${label.padStart(8)} ${cell(r.ms)} ${kb(r.log)} ${kb(r.snapshot)} ${kb(r.base)} ${kb(r.log + r.snapshot + r.base)} ${kb(r.archive)} ${cell(r.openMs)}`)
+    }
+  }
+}
+
+if (perEdit) {
+  // A replica name as long as the ones a page makes, because the name is in every line.
+  const agent = 'd1bbe5c0a9f2'
+  const doc = new Doc(agent)
+  const edits: Op[][] = []
+  for (const txn of loadSequentialTrace('automerge-paper').txns) {
+    for (const [pos, del, ins] of txn.patches) {
+      if (del > 0) edits.push(doc.delete(pos, del))
+      if (ins !== '') edits.push(doc.insert(pos, ins))
+    }
+  }
+  const total = edits.reduce((sum, ops) => sum + ops.length, 0)
+  const algorithm = doc.algorithm
+  console.log(`\nThe log on disk: automerge-paper sent one edit per frame, ${edits.length.toLocaleString('en-US')} frames, ${total.toLocaleString('en-US')} ops. One run each.`)
+  console.log(`${'log'.padStart(8)} ${'ms'.padStart(12)} ${'log KB'.padStart(12)} ${'archive KB'.padStart(12)} ${'bytes per op'.padStart(12)}`)
+  for (const { label, options } of [
+    { label: 'whole', options: { cutLog: false } },
+    { label: 'cut', options: {} },
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'dipper-bench-'))
+    try {
+      const relay = new Relay(new FileStores(dir), options)
+      const sender = peer()
+      relay.receive(sender, encode({ v: PROTOCOL_VERSION, algorithm, t: 'hello', doc: DOC, agent, version: {} }))
+      const frames = edits.map((ops) => encode({ v: PROTOCOL_VERSION, algorithm, t: 'ops', ops }))
+      const start = performance.now()
+      for (const frame of frames) relay.receive(sender, frame)
+      const ms = performance.now() - start
+      if (sender.frames !== frames.length + 1) throw new Error('the relay did not take every edit')
+      relay.close()
+      const bytes = (name: string): number => statSync(join(dir, `${DOC}.${name}`), { throwIfNoEntry: false })?.size ?? 0
+      const [log, archive] = [bytes('jsonl'), bytes('archive.jsonl')]
+      console.log(`${label.padStart(8)} ${cell(ms)} ${cell(log / 1024)} ${cell(archive / 1024)} ${((log + archive) / total).toFixed(1).padStart(12)}`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   }
 }
