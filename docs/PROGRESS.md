@@ -694,3 +694,21 @@ Also in this PR: Cris's Mac numbers for the cut (B5), in `docs/BENCHMARKS.md`, "
 Checked: `npm run build`, `npm run typecheck`, `npm test`. No code changed, so the fuzzer was not run again.
 
 Not checked: every number of the plan against real code. A trace with several writers. How close the log gets to its best case when the relay cuts.
+
+## Smaller edits, part 1 of 4: the run in the core, B34 (2026-12-22)
+
+What changes for a person using Dipper: nothing yet. This part adds the new form and its tests. Nothing sends or stores it until part 2.
+
+What it is for: Cris said yes to the plan of B8. A typed stretch is to be written once, as a run. This part is the run itself: how ops become runs, how runs become ops again, and how a run is cut in two.
+
+What was built:
+
+- `packages/core/src/run.ts`: `packOps`, `opsOfRun`, `splitRun`, and `assertRunShape`, the check for a run that comes from outside.
+- One rule for what counts as typed in one go, `continuesStretch`. The tree store and the snapshot each had their own copy of it. Both now call the one.
+- The code brief B34 in `docs/BRIEFS.md`, written from the plan, with the four parts.
+
+Three things the plan did not spell out are in `docs/DESIGN.md`, "Ops as runs", "Built so far": half of a character pair is never joined into a run, a position is never negative, and a run holds at most 1,048,576 edits.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (56 files, 902 tests, 64 of them new), `npm run fuzz` (10,000 seeds for each ordering). 55 faults were planted in the new file one at a time: 50 caught at once, 4 after tests were added, and 1 changes nothing that can be seen. `npm run bench` before and after: no difference this machine can show.
+
+Not checked: nothing uses a run yet, so no byte on the wire or on disk has changed and no target was measured. That starts with part 2.
