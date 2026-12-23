@@ -1229,10 +1229,52 @@ What the numbers say for 1,000,000 characters, on this machine: the longest step
 
 What is left, in the order the numbers give:
 
-1. **The store takes a loaded snapshot one item at a time.** About 3 s of the client's work for 1,000,000 characters. A snapshot already groups items into runs, and the tree store keeps runs. Handing it whole runs is the next step.
+1. **The store takes a loaded snapshot one item at a time.** About 3 s of the client's work for 1,000,000 characters. A snapshot already groups items into runs, and the tree store keeps runs. Handing it whole runs is the next step. Built right after: "A load by runs" below.
 2. **The snapshot form is 51.9 bytes per character.** Short names and no text for deleted characters would cut the transfer and the 0.4 to 0.5 s of `JSON.parse`. It changes a stored format (the snapshot file, the base, the offline copy in the browser), so it needs its own brief.
 3. **The relay reads the whole snapshot and base to open a document:** 1.1 to 1.5 s for this one. Only the first client after the document was closed pays it.
 4. **The last step of a join gives the editor the whole text at once:** 42 to 47 ms here. It cannot be cut while the editor takes its text in one transaction.
+
+### A load by runs (`store/types.ts`, `store/tree.ts`, `snapshot.ts`, `doc.ts`)
+
+Not in the brief. The measurement above showed where the time of a load goes, and this takes most of it away.
+
+**The problem.** A load put every item of a snapshot into the store by itself: `insertAt` walks down the tree for each one, makes an item object, tries to join it to the run before, and `markDeleted` then looks a deleted one up again and cuts it out. For 1,000,000 characters that is about 3,100,000 items and about 3 s.
+
+**The store takes a stretch whole** (`ItemStore.append`). A stretch is what one agent typed in one go and what stands together in the document, all deleted or all visible: an agent, the first seq and Lamport time, the two origins, a text of one code point per item, a length. `append` puts its items at the end, and must end exactly as `insertAt(size, item)` for each of them would.
+
+- **The linear store** does it item by item. It is the oracle, so it stays simple.
+- **The tree store** cuts the stretch into runs of at most `maxRunLength` items (64) and pushes them onto the last leaf. No walk down the tree: the store keeps a pointer to the last leaf. No item object is made: a run of the store is the same thing as a part of a stretch. The counts go up the tree once per run, and a full leaf is split as always.
+- **A snapshot run is cut where its deleted flag changes** (`stretchesOf` in `snapshot.ts`). A run with nothing deleted is one stretch, and its text is used as it is.
+
+**Both stores refuse the same things, before they change anything.** A text that does not hold exactly `len` whole code points (`assertStretch`), and a stretch with an ID that is already there. For the second the tree asks its index whether any run of that agent holds a seq of the range (`RunIndex.holdsAny`): the run that holds the first seq, or a run that starts inside the range. Why a check at all, when the snapshot check already refuses an item that is there twice: `insertAt` refuses a duplicate, and a store that takes more on trust through one door than through the other is a trap for the next caller.
+
+**A stretch is not joined to the run before it.** The runs of a snapshot are already as long as the rule allows (`continuesStretch`), and two parts of one run differ in their deleted flag. So there is nothing to join, and no time is spent looking.
+
+**The text of a load is put together only when someone listens.** `finish` built the whole text for its `load` change in every case. A page loads a large document into one that nobody listens to (part 2), and the take over builds the text once more. Now `finish` asks the store for the text only if the document has a listener.
+
+What it guarantees (tests below): for both stores, `append` ends with the same items, counts and lookups as `insertAt` at the end for each item, also with emoji, with deleted stretches, and mixed with edits before and after. A document loaded from a snapshot is the same document as before this change.
+
+Cost (`docs/BENCHMARKS.md`, "Measured: a load by runs"), same machine:
+
+| | Before | Now |
+| --- | --- | --- |
+| `loadSnapshot`, 1,000,000 characters | 2,655 to 3,017 ms | 483 to 518 ms |
+| `loadSnapshot`, 200,000 characters | 424 to 547 ms | 86 to 193 ms |
+| automerge-paper, load from the saved form (`npm run bench:yardstick`) | 99 to 108 ms | 24 to 29 ms |
+| automerge-paper, heap after load | 5.06 to 5.07 MB | 4.69 to 4.71 MB |
+| A join to 1,000,000 characters in parts, all steps of the client | 2,622 to 3,429 ms | 896 to 1,051 ms |
+| The same, client and relay together, document open at the relay | 2,806 to 3,688 ms | 1,099 to 1,301 ms |
+| The same, document closed at the relay | 4,128 to 4,932 ms | 2,231 to 2,496 ms |
+
+With the document open at the relay, a join to 1,000,000 characters is now under the 2 s of NFR24 on this machine. With the document closed it is not, because the relay needs 1.2 to 1.4 s to open it.
+
+What it does not do:
+
+- It does not speed up ops. A replica that is sent a long log of ops still applies them one by one.
+- It does not fill the leaves. After a load a leaf is about half full, as after typing at the end: a leaf is split in the middle when it is full.
+- It does not make the relay open a document faster.
+
+Tests: `packages/core/test/store-append.test.ts` (both stores against item by item, duplicates at nine places, nine kinds of wrong text, the tree's own rules at four sizes, 20 seeds of appends mixed with typing and deletes against the linear store, one stretch of 200,000 items with emoji), `snapshot.test.ts`, "a run as stretches" (every run of 100 random histories gives the items `decodeRuns` gives), `load-in-parts.test.ts` (a listener added during the load, no text built when nobody listens, a store that refuses a run). The tests of part 1 and of snapshots, which compare a loaded document with one that replayed every op, all run on the new path.
 
 ## Tooling
 
