@@ -260,7 +260,7 @@ export function* opsOfRun(run: OpRun): Generator<Op> {
     return
   }
   const target = toId(agent, run.d)
-  const step = run.back === true ? -1 : 1
+  const back = run.back === true
   const n = run.n ?? 1
   for (let k = 0; k < n; k++) {
     const seq = run.s + k
@@ -269,8 +269,10 @@ export function* opsOfRun(run: OpRun): Generator<Op> {
       id: { agent, seq },
       parents: k === 0 ? firstParents() : [{ agent, seq: seq - 1 }],
       lamport: run.l + k,
-      pos: step === -1 ? run.i - k : run.i,
-      target: { agent: target.agent, seq: target.seq + k * step },
+      pos: back ? run.i - k : run.i,
+      // Not `target.seq + k * step` with a step of -1: for k = 0 that product is -0, which the engine keeps as a
+      // boxed number, and every number it then meets in the same field becomes boxed too (docs/BENCHMARKS.md).
+      target: { agent: target.agent, seq: back ? target.seq - k : target.seq + k },
     }
   }
 }
