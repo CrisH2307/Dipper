@@ -1,5 +1,5 @@
-import { assertOpShape, assertRunShape, packOps, runLength, unpackRun } from '@dipper/core'
-import type { Op } from '@dipper/core'
+import { RunList, assertOpShape, assertRunShape, runLength, splitRun, unpackRun } from '@dipper/core'
+import type { Op, OpRun } from '@dipper/core'
 
 /**
  * A line of a log or an archive holds one run: a stretch of ops written as
@@ -22,16 +22,56 @@ export interface WrittenLine {
   readonly text: string
 }
 
-/** The lines that hold `ops`, one per run. The first op gets the sequence number `seq`. Throws on an op no run can hold. */
-export const linesOf = (seq: number, ops: Iterable<Op>): WrittenLine[] => {
+/** The lines that hold `runs`, one each. The first op of the first run gets the sequence number `seq`. Throws on a run that could not be read back. */
+const linesOfRuns = (seq: number, runs: Iterable<OpRun>): WrittenLine[] => {
   const lines: WrittenLine[] = []
   let at = seq
-  for (const run of packOps(ops)) {
+  for (const run of runs) {
     // Never write a line that could not be read back.
     assertRunShape(run)
     const count = runLength(run)
     lines.push({ seq: at, ops: count, text: `${JSON.stringify({ seq: at, run })}\n` })
     at += count
+  }
+  return lines
+}
+
+/** The lines that hold `ops`, one per run. The first op gets the sequence number `seq`. Throws on an op no run can hold. */
+export const linesOf = (seq: number, ops: Iterable<Op>): WrittenLine[] => {
+  const packer = new RunList()
+  for (const op of ops) packer.push(op)
+  return linesOfRuns(seq, packer)
+}
+
+/**
+ * The lines a cut writes for the ops with the sequence numbers `from` up to,
+ * not including, `to`: one line for each run that `runsFrom(seq)` gives, the
+ * ops from `seq` on as the store holds them. A store joins ops into runs as
+ * they arrive, whatever batches they came in, so this is where a log of key
+ * presses gets small.
+ *
+ * No line crosses `mark`, when that lies inside the range. The relay cuts at
+ * a snapshot, so a line that ends at the newest snapshot can move to the
+ * archive whole at the next cut.
+ *
+ * No op is made here: a run is written as it is held, and cut only where
+ * the range or the mark falls inside it.
+ */
+export const packedLines = (runsFrom: (seq: number) => Iterable<OpRun>, from: number, to: number, mark: number | null): WrittenLine[] => {
+  const lines: WrittenLine[] = []
+  const stops = mark !== null && mark > from && mark < to ? [from, mark, to] : [from, to]
+  for (let i = 0; i + 1 < stops.length; i++) {
+    const begin = stops[i]!
+    let left = stops[i + 1]! - begin
+    const runs: OpRun[] = []
+    for (const run of runsFrom(begin)) {
+      if (left <= 0) break
+      const n = runLength(run)
+      runs.push(n > left ? splitRun(run, left)[0] : run)
+      left -= Math.min(n, left)
+    }
+    if (left !== 0) throw new Error(`the ops from ${begin} to ${stops[i + 1]} are not all held`)
+    lines.push(...linesOfRuns(begin, runs))
   }
   return lines
 }
