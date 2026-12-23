@@ -100,6 +100,16 @@ const isId = (v: unknown): v is Id =>
 
 const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0
 
+/** How many code points `text` holds. Only for text with no lone surrogate. */
+const codePoints = (text: string): number => {
+  let n = text.length
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit >= 0xd800 && unit <= 0xdbff) n--
+  }
+  return n
+}
+
 const isRun = (v: unknown): v is SnapshotRun => {
   const r = v as Record<string, unknown> | null
   if (typeof r !== 'object' || r === null) return false
@@ -108,20 +118,18 @@ const isRun = (v: unknown): v is SnapshotRun => {
   if (typeof r.text !== 'string' || r.text === '' || /\p{Surrogate}/u.test(r.text)) return false
   if (!(r.originLeft === null || isId(r.originLeft)) || !(r.originRight === null || isId(r.originRight))) return false
   if (!Array.isArray(r.deleted) || !r.deleted.every(isCount)) return false
-  const length = [...r.text].length
-  return r.deleted.length === 0 || (r.deleted as number[]).reduce((a, b) => a + b, 0) === length
+  return r.deleted.length === 0 || (r.deleted as number[]).reduce((a, b) => a + b, 0) === codePoints(r.text)
 }
 
-/**
- * Check the shape of a snapshot that came from outside, and that it agrees
- * with itself: no item beyond the version vector, no item twice, every head
- * inside the version. Whether the item order is the right one cannot be
- * checked without the ops, which is the point of not having them.
- */
-export function assertSnapshotShape(value: unknown): asserts value is Snapshot {
-  const fail = (why: string): never => {
-    throw new TypeError(`malformed snapshot: ${why}`)
-  }
+/** A snapshot without its runs: what a loader needs before the first run arrives. */
+export type SnapshotHead = Omit<Snapshot, 'runs'>
+
+const fail = (why: string): never => {
+  throw new TypeError(`malformed snapshot: ${why}`)
+}
+
+/** Check the shape of the part of a snapshot that is not its runs. Extra fields, such as the runs, are not looked at. */
+export function assertSnapshotHeadShape(value: unknown): asserts value is SnapshotHead {
   const s = value as Record<string, unknown> | null
   if (typeof s !== 'object' || s === null) return fail('not an object')
   if (s.format !== SNAPSHOT_FORMAT) return fail(`expected format ${SNAPSHOT_FORMAT}`)
@@ -132,19 +140,77 @@ export function assertSnapshotShape(value: unknown): asserts value is Snapshot {
   if (!Array.isArray(s.heads) || !s.heads.every(isId)) return fail('bad heads')
   for (const head of s.heads as Id[]) if (head.seq >= nextSeq(version, head.agent)) return fail('a head is ahead of the version')
   if (!isCount(s.maxLamport)) return fail('bad maxLamport')
-  if (!Array.isArray(s.runs) || !s.runs.every(isRun)) return fail('bad run')
-  // Per agent, the seq ranges the runs cover must not overlap and must stay inside the version.
-  const ranges = new Map<string, [number, number][]>()
-  for (const run of s.runs as SnapshotRun[]) {
-    const end = run.seq + [...run.text].length
-    if (end > nextSeq(version, run.agent)) return fail('an item is ahead of the version')
-    if (run.lamport + (end - run.seq) - 1 > (s.maxLamport as number)) return fail('an item is ahead of maxLamport')
-    const list = ranges.get(run.agent) ?? []
-    list.push([run.seq, end])
-    ranges.set(run.agent, list)
+}
+
+const WORDS = 1024
+
+/**
+ * A set of whole numbers that are added as ranges, kept as bits in blocks
+ * that are made when first touched. It answers one question while it grows:
+ * was any number of this range added before. The check of a snapshot needs
+ * that for the seqs of each agent, one run at a time, without sorting all
+ * runs at the end.
+ */
+export class SeqSet {
+  private blocks = new Map<number, Uint32Array>()
+
+  /** Add the numbers `from` up to, not including, `to`. False when one of them was in the set already. The set is then of no more use. */
+  add(from: number, to: number): boolean {
+    let seq = from
+    while (seq < to) {
+      const word = Math.floor(seq / 32)
+      const bit = seq % 32
+      const n = Math.min(32 - bit, to - seq)
+      const mask = n === 32 ? -1 : ((1 << n) - 1) << bit
+      const key = Math.floor(word / WORDS)
+      let block = this.blocks.get(key)
+      if (block === undefined) this.blocks.set(key, (block = new Uint32Array(WORDS)))
+      const i = word % WORDS
+      const held = block[i]!
+      if ((held & mask) !== 0) return false
+      block[i] = held | mask
+      seq += n
+    }
+    return true
   }
-  for (const list of ranges.values()) {
-    list.sort((a, b) => a[0] - b[0])
-    for (let i = 1; i < list.length; i++) if ((list[i]?.[0] ?? 0) < (list[i - 1]?.[1] ?? 0)) return fail('an item appears twice')
+}
+
+/**
+ * Checks the runs of a snapshot as they come, in any number of calls: the
+ * shape of each run, no item beyond the version or `maxLamport` of the head,
+ * and no item twice.
+ */
+export class RunCheck {
+  private readonly head: SnapshotHead
+  private readonly seen = new Map<string, SeqSet>()
+
+  constructor(head: SnapshotHead) {
+    this.head = head
   }
+
+  /** Check the next runs. Throws a TypeError for the first that is wrong. */
+  add(runs: unknown): asserts runs is SnapshotRun[] {
+    if (!Array.isArray(runs)) return fail('bad run')
+    for (const run of runs as unknown[]) {
+      if (!isRun(run)) return fail('bad run')
+      const end = run.seq + (run.deleted.length === 0 ? codePoints(run.text) : run.deleted.reduce((a, b) => a + b, 0))
+      if (end > nextSeq(this.head.version, run.agent)) return fail('an item is ahead of the version')
+      if (run.lamport + (end - run.seq) - 1 > this.head.maxLamport) return fail('an item is ahead of maxLamport')
+      let set = this.seen.get(run.agent)
+      if (set === undefined) this.seen.set(run.agent, (set = new SeqSet()))
+      if (!set.add(run.seq, end)) return fail('an item appears twice')
+    }
+  }
+}
+
+/**
+ * Check the shape of a snapshot that came from outside, and that it agrees
+ * with itself: no item beyond the version vector, no item twice, every head
+ * inside the version. Whether the item order is the right one cannot be
+ * checked without the ops, which is the point of not having them.
+ */
+export function assertSnapshotShape(value: unknown): asserts value is Snapshot {
+  assertSnapshotHeadShape(value)
+  const check: RunCheck = new RunCheck(value)
+  check.add((value as { runs?: unknown }).runs)
 }
