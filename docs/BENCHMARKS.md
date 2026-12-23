@@ -981,6 +981,36 @@ node packages/server/bench/bulk.ts --rounds 3 --factors 2,4,8
 
 What this does not show: one edit per frame under each rule. There an appended line takes 89 bytes per op until the next cut, so the log after a snapshot is larger in bytes than in this table. One machine, one sender, no sockets.
 
+### Measured: a snapshot in parts, step 1 (the core)
+
+Added with B29, step 1 (2026-12-23). `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, a virtual machine, Node v22.24.0.
+
+**A document made by a script** (`packages/core/bench/generated.ts`, seed 1): one writer types bursts of 1 to 40 characters and deletes bursts of 1 to 33, each at a random place. 200,000 characters of text, 1,052,994 ops, 58,290 runs in the snapshot. The snapshot as JSON: 10,281,563 bytes, 51.4 bytes per character of text. A one-off script, three runs each:
+
+| Step | qa | Now |
+| --- | --- | --- |
+| `JSON.parse` of the snapshot | 53 to 62 ms | 43 to 58 ms, not changed by this step |
+| `assertSnapshotShape` | 49 to 73 ms | 15 to 23 ms |
+| `loadSnapshot`, which checks too | 450 to 593 ms | 317 to 419 ms |
+| `text()` | 67 to 79 ms | 3 to 9 ms |
+
+- The check no longer sorts every run at the end. It keeps a set of seqs per agent as bits.
+- `text()` joins one string per run. It made one object per character.
+- The load itself, one item at a time into the store, is what is left: about 0.5 millionths of a second an item.
+
+**A correction to "Measured: the history as runs".** That section gave 5.92 MB of heap for automerge-paper after all edits, and qa measures 6.04 MB the same way (0.12 MB came with the relay's copy as runs, which gave every list of runs an index). Both numbers hold only after the text was read once: the benchmark compares the text with the trace before it measures, and reading the text item by item made V8 turn each run's text into one piece. A document that nobody read held 7.10 MB. Found here, because the new `text()` does not have that side effect. The tree store now keeps a run's text in one piece itself:
+
+| automerge-paper, Dipper (`npm run bench:yardstick`) | qa, text read before the measurement | This branch before the fix in the store | Now |
+| --- | --- | --- | --- |
+| Heap after all edits | 6.04 MB | 7.10 MB | 5.99 MB |
+| Heap after load | 4.89 MB | not measured | 4.93 MB |
+
+friendsforever, heap after load: 1.23 MB now, 1.07 MB on qa after a read. A loaded run keeps a chain of up to 15 pieces until it grows again or is read.
+
+Typing the whole automerge-paper trace into a document (a one-off script, 10 measured runs a process, three processes each in turns): medians 316, 342 and 408 ms now, 336, 342 and 359 ms on qa. The runs spread more than the two differ.
+
+Not measured: a browser tab. Cris's Mac. The memory of a document under many writers.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.
