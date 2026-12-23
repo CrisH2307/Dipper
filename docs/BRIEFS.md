@@ -176,7 +176,10 @@ Start no brief before Cris approves it.
 Moved into phase 3 (`docs/DEPLOYMENT.md`, section 7, decided 2026-12-21): Dipper goes on the internet, and the relay
 must not listen on a public address without it. Build it after B13.
 
-- **Branch:** `feat/join-token`
+- **Branch:** `feat/join-token`. Built in three parts, each on the one before. Part 1, `feat/join-token`: the
+  token, the roles and the relay's check, with nothing switched on yet. The design as built is `docs/DESIGN.md`,
+  "Links that carry a key (B6)". As built, the end of a token (`exp`) is in seconds, and a token that ran out is
+  reported as such (its signature was right, so that gives nothing away).
 - **Goal:** nobody without a link can read or write a document (NFR9). Needed before the relay listens on anything
   but `127.0.0.1`.
 - **Design:** `docs/SYSTEM-DESIGN.md`, section 6.5. Token is `payload.signature`, both base64url, payload

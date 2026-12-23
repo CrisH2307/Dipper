@@ -1,5 +1,5 @@
-import { MAX_OPS_PER_FRAME, PROTOCOL_VERSION, ProtocolError, WELCOME_PART_BYTES, cleanTitle, decode, encode, nextSeq, runsNotIn, unpackRun, welcomeParts } from '@dipper/core'
-import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, ServerMessage, SnapshotRun, Version } from '@dipper/core'
+import { MAX_OPS_PER_FRAME, PROTOCOL_VERSION, ProtocolError, WELCOME_PART_BYTES, cleanTitle, decode, encode, mayDelete, mayEdit, nextSeq, runsNotIn, unpackRun, welcomeParts } from '@dipper/core'
+import type { ErrorCode, HelloMessage, Id, Message, MetaMessage, Op, OpsMessage, PresenceMessage, PresenceState, Role, ServerMessage, SnapshotRun, Version } from '@dipper/core'
 import { judge, loggedFromSnapshot, record, sameVersion, sizeOf, versionOf } from './logged.ts'
 import type { Logged } from './logged.ts'
 import { SNAPSHOT_EVERY, buildSnapshot, snapshotBytes, snapshotDue, snapshotDueByBytes, snapshotRetryWait } from './snapshot.ts'
@@ -14,6 +14,20 @@ export interface Connection {
   isOpen(): boolean
 }
 
+/**
+ * What the check of a hello says: the role its token gives, or why it is
+ * refused. `missing`: no token. `expired`: a good token that ran out.
+ * `invalid`: anything else, with no word on what exactly.
+ */
+export type AccessVerdict = { readonly role: Role } | { readonly refused: 'missing' | 'invalid' | 'expired' }
+
+/**
+ * Judges a hello: may this token open this document, and as what. The relay
+ * holds no key and no clock for it. `auth.ts` makes one from a key
+ * (`accessWith`), and tests hand in their own.
+ */
+export type Access = (doc: string, token: string | undefined) => AccessVerdict
+
 /** Tag on an error for a frame that could not be read, before any document is known. */
 export const NO_ALGORITHM = 'unknown'
 
@@ -26,6 +40,8 @@ interface Session {
   ended: boolean
   /** Where this client last said its caret is. Kept only to tell clients that join later. */
   presence: PresenceState | null
+  /** What the token of its hello allows. Undefined on a relay that checks no links: everything. */
+  role: Role | undefined
   /**
    * Set while the parts of a large snapshot are on their way to this client:
    * the parts still to send, and every other frame for it, held back in order
@@ -72,6 +88,12 @@ export interface RelayOptions {
    * `Infinity` sends every snapshot whole. See docs/DESIGN.md, "A snapshot in parts".
    */
   readonly welcomePartBytes?: number
+  /**
+   * Check the token of every hello. Not set by default: the relay then
+   * opens every document for everyone, which is right on one machine and
+   * nowhere else. See docs/DESIGN.md, "Links that carry a key".
+   */
+  readonly access?: Access
   /**
    * Run `step` soon, after other work that is waiting. The relay sends the
    * parts of a large snapshot one per step, so that frames from other
@@ -146,6 +168,7 @@ export class Relay {
   private readonly onCutError: (docName: string, error: unknown) => void
   private readonly welcomePartBytes: number
   private readonly defer: (step: () => void) => void
+  private readonly access: Access | null
 
   constructor(stores: OpLogStores, options: RelayOptions = {}) {
     this.stores = stores
@@ -161,13 +184,14 @@ export class Relay {
     this.welcomePartBytes = options.welcomePartBytes ?? WELCOME_PART_BYTES
     if (!(this.welcomePartBytes > 0)) throw new RangeError(`welcomePartBytes must be above 0, got ${this.welcomePartBytes}`)
     this.defer = options.defer ?? ((step) => void setImmediate(step))
+    this.access = options.access ?? null
   }
 
   /** Handle one frame. Throws only when the store fails: the caller should then drop the connection. */
   receive(conn: Connection, raw: string): void {
     let session = this.sessions.get(conn)
     if (session === undefined) {
-      session = { conn, room: null, agent: '', ended: false, presence: null, joining: null }
+      session = { conn, room: null, agent: '', ended: false, presence: null, role: undefined, joining: null }
       this.sessions.set(conn, session)
     }
     if (session.ended) return
@@ -195,14 +219,18 @@ export class Relay {
       this.fail(session, 'bad-message', `a client cannot send ${message.t}`, room?.log.algorithm ?? NO_ALGORITHM)
     } else if (room === null) {
       this.fail(session, 'not-ready', 'the first message must be hello', NO_ALGORITHM)
+    } else if (message.t === 'presence') {
+      // Every role may show where its caret is.
+      this.onPresence(session, room, message)
+    } else if (message.t === 'delete' ? !mayDelete(session.role) : !mayEdit(session.role)) {
+      // Before anything is read or logged. The page of such a client never sends this, so it is no slip to forgive.
+      this.fail(session, 'forbidden', forbiddenText[message.t], room.log.algorithm)
     } else if (message.t === 'ops') {
       this.onOps(session, room, message)
     } else if (message.t === 'meta') {
       this.onMeta(session, room, message)
-    } else if (message.t === 'delete') {
-      this.onDelete(room)
     } else {
-      this.onPresence(session, room, message)
+      this.onDelete(room)
     }
   }
 
@@ -229,6 +257,16 @@ export class Relay {
   }
 
   private onHello(session: Session, hello: HelloMessage): void {
+    // First of all, before the document is looked up or read from disk: a stranger learns nothing about a
+    // document, not even that it was deleted, and costs the relay no work.
+    if (this.access !== null) {
+      const verdict = this.access(hello.doc, hello.token)
+      if ('refused' in verdict) {
+        this.fail(session, 'forbidden', refusedText[verdict.refused], NO_ALGORITHM)
+        return
+      }
+      session.role = verdict.role
+    }
     const room = this.rooms.get(hello.doc) ?? this.load(hello.doc, hello.algorithm)
     const algorithm = room.log.algorithm
     // Checked first: a deleted document is gone whatever else the hello got wrong.
@@ -275,7 +313,8 @@ export class Relay {
     // Without one it gets what it lacks, picked run by run: a client that holds nearly all costs nearly nothing.
     const ops: Op[] = []
     for (const run of saved !== null ? after : runsNotIn(after, hello.version)) unpackRun(run, ops)
-    const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops, meta: { title: room.record?.title ?? null } }
+    const meta = { title: room.record?.title ?? null }
+    const welcome: Body = { t: 'welcome', doc: room.name, version: versionOf(room.logged), ops, meta, ...(session.role === undefined ? {} : { role: session.role }) }
     const parts = saved === null ? null : welcomeParts(saved.snapshot.runs, this.welcomePartBytes)
     if (saved === null) {
       this.send(session, welcome, algorithm)
@@ -581,6 +620,19 @@ type Body = DistributiveOmit<ServerMessage, 'v' | 'algorithm'>
 const envelope = (body: Body, algorithm: string): string => encode({ v: PROTOCOL_VERSION, algorithm, ...body } as ServerMessage)
 
 const goneText = (name: string): string => `document ${name} was deleted`
+
+/** Why a hello was refused. No text names the document: the client knows which one it asked for. */
+const refusedText = {
+  missing: 'this document opens only with a link that carries a key',
+  invalid: 'the key in this link is not valid for this document',
+  expired: 'this link ran out. Ask for a new one',
+} as const
+
+const forbiddenText = {
+  ops: 'this link may read the document, not change it',
+  meta: 'this link may read the document, not rename it',
+  delete: 'only a link of the owner may delete the document',
+} as const
 
 /** True when `version` lacks an op that is below `base`, for any agent. */
 const isBehind = (version: Version, base: Version): boolean => Object.entries(base).some(([agent, seq]) => nextSeq(version, agent) < seq)

@@ -26,7 +26,7 @@ export { replay } from './sim/replay.ts'
 export type { Replay, ReplayFrame } from './sim/replay.ts'
 export { playScenario, scenarioText, scenarios } from './scenarios.ts'
 export type { Scenario, ScenarioEdit } from './scenarios.ts'
-export { MAX_OPS_PER_FRAME, MAX_TITLE_LENGTH, PROTOCOL_VERSION, ProtocolError, WELCOME_PART_BYTES, cleanTitle, decode, encode, isValidDocName, welcomeParts } from './protocol.ts'
+export { MAX_OPS_PER_FRAME, MAX_TITLE_LENGTH, MAX_TOKEN_LENGTH, PROTOCOL_VERSION, ProtocolError, ROLES, WELCOME_PART_BYTES, cleanTitle, decode, encode, isValidDocName, mayDelete, mayEdit, welcomeParts } from './protocol.ts'
 export type {
   AckMessage,
   ClientMessage,
@@ -41,6 +41,7 @@ export type {
   PingMessage,
   PongMessage,
   PresenceMessage,
+  Role,
   ServerMessage,
   WelcomeMessage,
   WelcomePartMessage,
