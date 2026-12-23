@@ -667,3 +667,30 @@ Three things to know:
 Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. The random network test runs its 300 seeds five times now, three of them with cuts: 1,967 cuts and 941 start overs in one run, and all clients ended equal each time. 37 faults were planted in the new code: 33 were caught at once, a test was added or made stricter for three, and one is in a line that cannot be reached.
 
 Not checked here: a real crash or power loss. The tests put back the files a crash would leave, they do not kill a process in the middle of a write. Windows. A start over in a real browser. Any other machine.
+
+## A plan for smaller edits, B8, design only (2026-12-23)
+
+What changes for a person using Dipper: nothing. This is a written plan and no code. It waits for Cris's yes.
+
+What it is for: Dipper writes every typed character as its own record of about 230 bytes, on the wire, on disk and in the memory of a tab. That is the largest gap to Yjs that B28 measured. The plan writes a typed stretch once, as where it begins and its text. That is called a run.
+
+What the plan says (`docs/DESIGN.md`, "Ops as runs"):
+
+- The part that merges edits stays as it is, one character at a time. Runs are made and taken apart where edits are sent, stored and kept.
+- One form for a run, read by itself, with short names. The rule for what may be one run is the rule the snapshot and the tree store already use, moved into one place.
+- The wire goes to protocol 7 and the log to header 3. Old logs and the archive are still read. A relay that goes back to older code cannot open a new log, the same one way step as B5.
+- The code would come as four PRs, each working by itself.
+
+What it is estimated to give, on automerge-paper (`docs/BENCHMARKS.md`, "What the B8 design is estimated to reach"):
+
+- One typed character on the wire: about 94 to 111 bytes, was 279. Yjs sends 24.
+- The log on disk: 18 MB as sent, was 60 MB, and at best 1.2 MB once the relay joins runs.
+- Memory of a tab: about 10 MB, was 75 MB. Yjs holds about 4 MB.
+
+These are estimates from a script that is not in the repo. Nothing was built, so nothing was measured.
+
+Also in this PR: Cris's Mac numbers for the cut (B5), in `docs/BENCHMARKS.md`, "The cut", "On Cris's Mac". Opening is 2.1 to 2.6 times faster there too. A cut costs about 35 ms on his Mac against 10 to 14 ms on the cloud machine.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`. No code changed, so the fuzzer was not run again.
+
+Not checked: every number of the plan against real code. A trace with several writers. How close the log gets to its best case when the relay cuts.
