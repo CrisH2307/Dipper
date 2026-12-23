@@ -5,7 +5,7 @@ import { TreeStore } from './store/tree.ts'
 import type { ItemStore } from './store/types.ts'
 import { RunList, runsNotIn, unpackRun } from './run.ts'
 import type { OpRun } from './run.ts'
-import { RunCheck, SNAPSHOT_FORMAT, assertSnapshotHeadShape, decodeRuns, encodeRuns } from './snapshot.ts'
+import { RunCheck, SNAPSHOT_FORMAT, assertSnapshotHeadShape, encodeRuns, stretchesOf } from './snapshot.ts'
 import type { Snapshot, SnapshotHead, SnapshotRun } from './snapshot.ts'
 import type { DeleteOp, Id, InsertOp, Item, Op, Version } from './types.ts'
 
@@ -221,8 +221,8 @@ export class Doc {
       maxLamport: head.maxLamport,
     }
     const check: RunCheck = new RunCheck(own)
-    const texts: string[] = []
-    let raw = 0
+    /** Whether anything loaded so far is visible text. */
+    let visible = false
     let open = true
     this.loading = true
     const giveUp = (): void => {
@@ -239,17 +239,18 @@ export class Doc {
           giveUp()
           throw e
         }
-        for (const run of runs) {
-          // A run with nothing deleted is its own visible text. Otherwise the visible items are picked out one by one.
-          let visible = run.deleted.length === 0 ? run.text : ''
-          for (const item of decodeRuns([run])) {
-            const deleted = item.deleted
-            item.deleted = false
-            this.store.insertAt(raw++, item)
-            if (deleted) this.store.markDeleted(item.id)
-            else if (run.deleted.length > 0) visible += item.content
+        // The store takes each run as stretches: its parts that are all visible or all deleted. No item is made.
+        try {
+          for (const run of runs) {
+            for (const stretch of stretchesOf(run)) {
+              this.store.append(stretch)
+              if (!stretch.deleted) visible = true
+            }
           }
-          if (visible !== '') texts.push(visible)
+        } catch (e) {
+          // The check lets nothing through that a store refuses. If one does refuse, the load ends as for a wrong part.
+          giveUp()
+          throw e
         }
       },
       finish: () => {
@@ -264,9 +265,10 @@ export class Doc {
           this.base = this.version()
           // Ops the snapshot already covers may sit in the buffer. They will never be ready, so drop them.
           for (const [key, op] of this.pending) if (this.hasSeen(op.id)) this.pending.delete(key)
-          if (texts.length > 0) {
+          if (visible) {
             this.unsettled = true
-            this.emit({ kind: 'load', text: texts.join(''), local: false })
+            // The text is put together only when someone listens. A page loads a large document into one that nobody listens to.
+            if (this.listeners.size > 0) this.emit({ kind: 'load', text: this.store.text(), local: false })
           }
           return this.refile()
         } finally {

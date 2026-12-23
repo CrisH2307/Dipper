@@ -66,6 +66,72 @@ describe('a snapshot loaded in parts', () => {
     expect(doc.length).toBe(source.length)
   })
 
+  it('tells a listener that was added during the load too, and builds no text when nobody listens', () => {
+    const source = new Doc('writer')
+    source.insert(0, 'hello world')
+    source.delete(2, 3)
+    const snapshot = source.snapshot()
+    const doc = new Doc('reader')
+    const load = doc.beginLoad(snapshot)
+    load.add(snapshot.runs)
+    const heard: TextChange[] = []
+    doc.onChange((change) => heard.push(change))
+    load.finish()
+    expect(heard).toEqual([{ kind: 'load', text: 'he world', local: false }])
+    // Nobody listens: the store is never asked for its text.
+    let asked = 0
+    const quiet = new Doc('reader', {
+      store: () => {
+        const store = new LinearStore()
+        const text = store.text.bind(store)
+        store.text = () => {
+          asked++
+          return text()
+        }
+        return store
+      },
+    })
+    quiet.loadSnapshot(snapshot)
+    expect(asked).toBe(0)
+    expect(quiet.text()).toBe('he world')
+    expect(asked).toBe(1)
+    // A snapshot in which everything is deleted changes no text, so no listener hears of it.
+    source.delete(0, source.length)
+    const gone = new Doc('reader')
+    const silent: TextChange[] = []
+    gone.onChange((change) => silent.push(change))
+    gone.loadSnapshot(source.snapshot())
+    expect(silent).toEqual([])
+    expect(gone.text()).toBe('')
+  })
+
+  it('ends the load and leaves the document empty and usable when the store refuses a run', () => {
+    const source = new Doc('writer')
+    source.insert(0, 'abc')
+    source.insert(0, 'xyz')
+    const snapshot = source.snapshot()
+    expect(snapshot.runs).toHaveLength(2)
+    let stores = 0
+    const doc = new Doc('reader', {
+      store: () => {
+        const store = new LinearStore()
+        // Only the first store of this document is broken: it takes one stretch and refuses the next.
+        if (stores++ > 0) return store
+        const append = store.append.bind(store)
+        let calls = 0
+        store.append = (stretch) => {
+          if (calls++ > 0) throw new Error('the store is full')
+          append(stretch)
+        }
+        return store
+      },
+    })
+    expect(() => doc.loadSnapshot(snapshot)).toThrow('the store is full')
+    expect([doc.text(), doc.version(), stores]).toEqual(['', {}, 2])
+    doc.loadSnapshot(snapshot)
+    expect(doc.text()).toBe(source.text())
+  })
+
   it('takes no edit, no op and makes no snapshot until it is finished', () => {
     const source = new Doc('ann')
     const ops = source.insert(0, 'abc')
