@@ -1,4 +1,4 @@
-import { isValidDocName } from '@dipper/core'
+import { MAX_TOKEN_LENGTH, isValidDocName } from '@dipper/core'
 import type { EditorKind } from './editor.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
 import type { Ordering } from './orderings.ts'
@@ -9,6 +9,16 @@ export interface PageConfig {
   readonly ordering: Ordering
   readonly relayUrl: string
   readonly editor: EditorKind
+  /** The key of the link the page was opened from, or null when its address carries none. */
+  readonly token: string | null
+}
+
+/** What `readConfig` needs to know of the page's address besides its query. `location` fits. */
+export interface PageAddress {
+  readonly protocol: string
+  readonly hostname: string
+  readonly host?: string
+  readonly hash?: string
 }
 
 export type ConfigResult =
@@ -43,7 +53,15 @@ export const startAddress = (href: string): string => {
 }
 
 /**
- * Read `?doc=`, `?algorithm=`, `?relay=` and `?editor=`. A value that is
+ * The key a link carries, from the part of the address after `#`: `#t=...`.
+ * Null when there is none. The fragment and not the query, because a browser
+ * never sends the fragment to a server: the key stays out of the logs of the
+ * relay and of every proxy in front of it, and out of the `Referer` header.
+ */
+export const tokenOf = (hash: string): string | null => new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash).get('t')
+
+/**
+ * Read `?doc=`, `?algorithm=`, `?relay=`, `?editor=` and the key in `#t=`. A value that is
  * present but wrong is reported, not replaced by the default: opening the
  * wrong document or the wrong ordering without noticing is worse than an
  * error message.
@@ -59,7 +77,7 @@ export const startAddress = (href: string): string => {
  */
 export const readConfig = (
   search: string,
-  page: { readonly protocol: string; readonly hostname: string; readonly host?: string },
+  page: PageAddress,
   defaultRelay: DefaultRelay = RELAY_PORT,
   allowed: readonly Ordering[] = orderings,
 ): ConfigResult => {
@@ -84,11 +102,16 @@ export const readConfig = (
     else problems.push(`"${relay}" is not a relay address. Use one like "${relayUrl}".`)
   }
 
+  const token = tokenOf(page.hash ?? '')
+  // The relay would refuse such a hello as malformed, which tells the reader nothing. The key itself is not repeated.
+  if (token !== null && (token.length === 0 || token.length > MAX_TOKEN_LENGTH))
+    problems.push('The key in this link (the part after "#t=") is empty or too long. Check that the whole link was copied.')
+
   if (problems.length > 0 || ordering === undefined) return { ok: false, problems }
-  return { ok: true, config: { docName, ordering, relayUrl, editor: editorParam as EditorKind } }
+  return { ok: true, config: { docName, ordering, relayUrl, editor: editorParam as EditorKind, token } }
 }
 
-const defaultRelayUrl = (page: { readonly protocol: string; readonly hostname: string; readonly host?: string }, defaultRelay: DefaultRelay): string => {
+const defaultRelayUrl = (page: PageAddress, defaultRelay: DefaultRelay): string => {
   // A secure page may only open secure sockets.
   const scheme = page.protocol === 'https:' ? 'wss' : 'ws'
   // `host` is the name with the port: the page and the socket are one server. A page opened as a file has none.

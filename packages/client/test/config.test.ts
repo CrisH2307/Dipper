@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Doc, isValidAgent } from '@dipper/core'
+import { Doc, MAX_TOKEN_LENGTH, isValidAgent } from '@dipper/core'
 import { OWN_ORIGIN, isStartPage, newReplicaId, readConfig, startAddress } from '../src/config.ts'
 import { defaultOrdering } from '../src/orderings.ts'
 
@@ -82,6 +82,30 @@ describe('page config', () => {
     const devPage = { protocol: 'http:', hostname: 'localhost', host: 'localhost:5173' }
     expect(read('', devPage)).toMatchObject({ config: { relayUrl: 'ws://localhost:8787' } })
     expect(read('', devPage, 8788)).toMatchObject({ config: { relayUrl: 'ws://localhost:8788' } })
+  })
+
+  it('reads the key of a link from the fragment, and has none when the address carries none', () => {
+    const withHash = (hash: string): ReturnType<typeof readConfig> => read('', { ...page, hash })
+    expect(withHash('#t=abc.def')).toMatchObject({ ok: true, config: { token: 'abc.def' } })
+    expect(withHash('#x=1&t=abc.def')).toMatchObject({ ok: true, config: { token: 'abc.def' } })
+    expect(withHash('')).toMatchObject({ ok: true, config: { token: null } })
+    expect(withHash('#')).toMatchObject({ ok: true, config: { token: null } })
+    expect(withHash('#section')).toMatchObject({ ok: true, config: { token: null } })
+    expect(read('', page)).toMatchObject({ ok: true, config: { token: null } })
+    // Never from the query: that part of an address is sent to servers and written into their logs.
+    expect(read('?t=abc.def', { ...page, hash: '' })).toMatchObject({ ok: true, config: { token: null } })
+  })
+
+  it('reports a key that is empty or too long to be one', () => {
+    const problems = (hash: string): readonly string[] => {
+      const result = read('', { ...page, hash })
+      return result.ok ? [] : result.problems
+    }
+    expect(problems('#t=')).toHaveLength(1)
+    expect(problems(`#t=${'x'.repeat(MAX_TOKEN_LENGTH + 1)}`)).toHaveLength(1)
+    expect(problems(`#t=${'x'.repeat(MAX_TOKEN_LENGTH)}`)).toHaveLength(0)
+    // The message does not repeat the key.
+    expect(problems(`#t=${'x'.repeat(MAX_TOKEN_LENGTH + 1)}`)[0]).not.toContain('xxxx')
   })
 
   it('reports a bad value instead of falling back to the default', () => {
