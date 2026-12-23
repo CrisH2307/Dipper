@@ -1,13 +1,22 @@
 import { appendFileSync, closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { assertOpShape, assertSnapshotShape, isValidDocName } from '@dipper/core'
+import { isDeepStrictEqual } from 'node:util'
+import { assertSnapshotShape, isValidDocName } from '@dipper/core'
 import type { Op } from '@dipper/core'
+import { LineIndex, bytesFrom, linesOf, opsOfLine } from './lines.ts'
+import type { WrittenLine } from './lines.ts'
 import type { DocRecord, LogEntry, OpLogStore, OpLogStores, SavedSnapshot } from './types.ts'
 import { assertCut, assertFits, assertRecord } from './types.ts'
 
 const FORMAT = 'dipper-oplog'
-/** Version 2 added `base` to the header. A version 1 log has none and begins at 0. */
-const FORMAT_VERSION = 2
+/**
+ * Version 2 added `base` to the header. A version 1 log has none and begins
+ * at 0. Version 3 says that a line may hold a run of several ops, which code
+ * before runs cannot read: it refuses the file by this number.
+ */
+const FORMAT_VERSION = 3
+/** The versions this code reads. It writes only the newest. */
+const READABLE_VERSIONS: readonly unknown[] = [1, 2, FORMAT_VERSION]
 const BASE_FORMAT = 'dipper-base'
 const BASE_FORMAT_VERSION = 1
 const ARCHIVE_FORMAT = 'dipper-archive'
@@ -21,16 +30,21 @@ const SNAPSHOT_FORMAT_VERSION = 1
 const RECORD_FORMAT = 'dipper-meta'
 const RECORD_FORMAT_VERSION = 1
 const NEWLINE = 0x0a
-const NO_LINE = Buffer.alloc(0)
 
 /**
  * One JSON Lines file per document: `<dataDir>/<docName>.jsonl`.
  *
- *   line 1      {"format":"dipper-oplog","version":2,"doc":"notes","algorithm":"fuguemax","base":0}
- *   line 2...   {"seq":0,"op":{...}}
+ *   line 1      {"format":"dipper-oplog","version":3,"doc":"notes","algorithm":"fuguemax","base":0}
+ *   line 2...   {"seq":0,"run":{...}}
  *
  * `base` is the sequence number of the first entry. It is 0 until the log is
- * cut, see below.
+ * cut, see below. A line holds one run, a stretch of ops written as one
+ * object (`lines.ts`), and `seq` is the sequence number of its first op. A
+ * batch is written as the runs it packs into, and a run never joins ops of
+ * two batches. A log from before runs has one op per line, as
+ * `{"seq":0,"op":{...}}`, under a header of version 1 or 2. Such lines are
+ * read for good. Before the first run is added to such a log, the log is
+ * written again under a version 3 header, with its lines copied as they are.
  *
  * A batch is one write followed by fsync, so `append` returns only when the
  * ops are on disk. A crash in the middle of a write leaves a prefix of the
@@ -76,6 +90,12 @@ const NO_LINE = Buffer.alloc(0)
  *      Entries the archive already has are skipped, so none is there twice.
  *   2. Put the new base in place of the old one (temporary file, sync, rename).
  *   3. Write the log again from the new base on (temporary file, sync, rename).
+ *
+ * Whole lines move from file to file as bytes. A cut may fall inside a line,
+ * between two ops of one run. That line is then written as two: its ops below
+ * the base as the last line of the archive, the rest as the first line of the
+ * log. The relay cuts at a snapshot, and a snapshot is taken after a whole
+ * batch, so its cuts fall between lines.
  *
  * After a crash between 1 and 2 the archive is ahead of the log, which harms
  * nothing. After a crash between 2 and 3 the base is ahead of the log's
@@ -131,8 +151,12 @@ class FileStore implements OpLogStore {
   private readonly paths: Paths
   /** The entries from `first` on: `entries[i]` has the sequence number `first + i`. */
   private entries: LogEntry[] = []
-  /** `ends[i]` is how many bytes the lines of `entries[0]` to `entries[i]` take together. One number per entry, next to the entry itself. */
-  private ends: number[] = []
+  /**
+   * The lines of the file that hold the entries in memory. The first of them
+   * begins below `first` when a cut fell inside it and did not get to write
+   * the log again.
+   */
+  private lines = new LineIndex()
   /**
    * Where the log begins. The file may begin earlier, after a cut that did
    * not get to write the log again: the entries below `first` are then still
@@ -140,11 +164,13 @@ class FileStore implements OpLogStore {
    */
   private first = 0
   /**
-   * The byte of the log file at which the line of entry `first` begins. With
-   * `ends` it says where every entry in memory is in the file, so a cut can
-   * copy lines from file to file as bytes and need not write them out again.
+   * The byte of the log file at which the first line in `lines` begins. With
+   * `lines` it says where every line is in the file, so a cut can copy lines
+   * from file to file as bytes and need not write them out again.
    */
   private start = 0
+  /** The version in the header of the file. A file of an older version is written again before a run is added to it. */
+  private headerVersion = FORMAT_VERSION
   /** The base as read when the log was opened, kept for the first `loadBase` so that a base is not read twice in a row. */
   private baseAtOpen: SavedSnapshot | null = null
   private readonly onClose: () => void
@@ -172,17 +198,15 @@ class FileStore implements OpLogStore {
     this.assertOpen()
     if (ops.length === 0) return []
     const first = this.size
-    const header = this.hasHeader ? '' : this.headerLine(this.first)
-    let data = header
-    const sizes: number[] = []
-    for (const [i, op] of ops.entries()) {
-      const line = `${JSON.stringify({ seq: first + i, op })}\n`
-      sizes.push(Buffer.byteLength(line))
-      data += line
-    }
+    let header = ''
+    let lines: WrittenLine[]
     try {
+      lines = linesOf(first, ops)
+      // A file from before runs gets the header that says it may hold them, before it holds one.
+      if (this.hasHeader && this.headerVersion !== FORMAT_VERSION) this.rewrite()
+      if (!this.hasHeader) header = this.headerLine(this.first)
       this.fd ??= openSync(this.paths.log, 'a')
-      appendFileSync(this.fd, data)
+      appendFileSync(this.fd, header + lines.map((line) => line.text).join(''))
       fsyncSync(this.fd)
       if (!this.hasHeader) syncDir(dirname(this.paths.log))
     } catch (e) {
@@ -193,14 +217,15 @@ class FileStore implements OpLogStore {
     }
     if (!this.hasHeader) this.start = Buffer.byteLength(header)
     this.hasHeader = true
-    ops.forEach((op, i) => this.push({ seq: first + i, op }, sizes[i]!))
+    ops.forEach((op, i) => this.entries.push({ seq: first + i, op }))
+    for (const line of lines) this.lines.push(line.seq, Buffer.byteLength(line.text))
     return ops.map((_, i) => first + i)
   }
 
   bytesFrom(seq: number): number {
     this.assertOpen()
     if (!Number.isInteger(seq) || seq < this.first || seq > this.size) throw new RangeError(`invalid sequence number ${seq}: the log holds ${this.first} to ${this.size}`)
-    return (this.ends.at(-1) ?? 0) - this.endOf(seq)
+    return bytesFrom(this.lines, seq, this.size, (from, to) => this.opsIn(from, to))
   }
 
   readFrom(seq: number): readonly LogEntry[] {
@@ -252,17 +277,14 @@ class FileStore implements OpLogStore {
     this.assertOpen()
     assertCut(base, this.algorithm, this.size, this.first)
     this.baseAtOpen = null
+    // Before anything is written: the file must be the one this store knows line by line.
+    this.assertFile()
     // 1. The archive first: from here on it holds every entry below the new base.
     this.archive(base.seq)
     // 2. The new base in place of the old one. A failure before the rename leaves the old base, and nothing has changed.
     renameInto(this.paths.base, JSON.stringify({ format: BASE_FORMAT, version: BASE_FORMAT_VERSION, doc: this.docName, seq: base.seq, snapshot: base.snapshot }))
     // The base file is the new one now, so the log begins there, whatever happens below.
-    const cut = base.seq - this.first
-    const gone = this.endOf(base.seq)
-    this.entries = this.entries.slice(cut)
-    this.ends = this.ends.slice(cut).map((end) => end - gone)
-    this.first = base.seq
-    this.start += gone
+    this.beginAt(base.seq)
     // The rename of the base must be on disk before the log loses its first
     // entries. If this fails the log file is left as it is.
     syncDir(dirname(this.paths.base))
@@ -290,24 +312,79 @@ class FileStore implements OpLogStore {
     if (this.closed) throw new Error(`log ${this.docName} is closed`)
   }
 
-  /** Keep one more entry, whose line in the file takes `bytes`. */
-  private push(entry: LogEntry, bytes: number): void {
-    this.entries.push(entry)
-    this.ends.push((this.ends.at(-1) ?? 0) + bytes)
+  /** The ops with the sequence numbers `from` up to, not including, `to`. `from` must not be below `first`. */
+  private opsIn(from: number, to: number): Op[] {
+    return this.entries.slice(from - this.first, to - this.first).map((entry) => entry.op)
   }
 
-  /** How many bytes the lines of the entries from `first` up to, not including, `seq` take. */
-  private endOf(seq: number): number {
-    return seq === this.first ? 0 : this.ends[seq - this.first - 1]!
+  /**
+   * Let the log begin at `seq` in memory: forget the entries below it, and
+   * the lines that hold none of the others. The file is not touched.
+   */
+  private beginAt(seq: number): void {
+    const size = this.size
+    this.entries = this.entries.slice(seq - this.first)
+    this.first = seq
+    this.start += this.lines.dropBelow(seq, size)
   }
 
   private headerLine(base: number): string {
     return `${JSON.stringify({ format: FORMAT, version: FORMAT_VERSION, doc: this.docName, algorithm: this.algorithm, base })}\n`
   }
 
-  /** The byte of the log file at which the line of entry `seq` begins, or the file ends for `seq` equal to `size`. */
-  private offsetOf(seq: number): number {
-    return this.start + this.endOf(seq)
+  /**
+   * Throws unless the log file is as long as the lines this store knows of,
+   * with a line break before the first and at the end of the last. A cut
+   * checks this before it writes anything, so a log that changed on disk
+   * under this store is never cut.
+   */
+  private assertFile(): void {
+    const path = this.paths.log
+    const end = this.start + this.lines.bytes
+    const fd = openSync(path, 'r')
+    try {
+      const edge = Buffer.alloc(1)
+      for (const at of [this.start - 1, end - 1]) {
+        if (at < 0 || readSync(fd, edge, 0, 1, at) !== 1 || edge[0] !== NEWLINE) throw new Error(`log ${path} has no line that ends at byte ${at}: it is not the file this store wrote`)
+      }
+      const size = fstatSync(fd).size
+      if (size !== end) throw new Error(`log ${path} is ${size} bytes long, and this store wrote ${end}: it is not the file this store wrote`)
+    } finally {
+      closeSync(fd)
+    }
+  }
+
+  /**
+   * Write the lines that hold the ops `from` up to, not including, `to` to
+   * the end of the open file `out`, and return where each line written
+   * begins and how long it is. Lines that lie whole inside the range are
+   * copied from the log file as bytes. A line that the range takes only a
+   * part of is written anew, as the run of that part.
+   */
+  private writeRange(out: number, from: number, to: number): Array<readonly [seq: number, bytes: number]> {
+    const written: Array<readonly [number, number]> = []
+    const size = this.size
+    let at = from
+    while (at < to) {
+      const i = this.lines.at(at)
+      if (this.lines.seqOf(i) === at && this.lines.nextOf(i, size) <= to) {
+        // Every whole line from here on that the range holds, in one copy.
+        let last = i
+        while (last + 1 < this.lines.count && this.lines.nextOf(last + 1, size) <= to) last++
+        this.copyLines(out, this.start + this.lines.startOf(i), this.start + this.lines.startOf(last + 1))
+        for (let line = i; line <= last; line++) written.push([this.lines.seqOf(line), this.lines.startOf(line + 1) - this.lines.startOf(line)])
+        at = this.lines.nextOf(last, size)
+      } else {
+        const end = Math.min(this.lines.nextOf(i, size), to)
+        for (const line of linesOf(at, this.opsIn(at, end))) {
+          const bytes = Buffer.from(line.text)
+          writeAll(out, bytes)
+          written.push([line.seq, bytes.length])
+        }
+        at = end
+      }
+    }
+    return written
   }
 
   /**
@@ -316,19 +393,19 @@ class FileStore implements OpLogStore {
    */
   private archive(upTo: number): void {
     const path = this.paths.archive
-    const { end, hasHeader, lastLine } = this.archiveEnd()
+    const { end, hasHeader, last } = this.archiveEnd()
     // The archive may be ahead of the log, after a cut that stopped halfway. It must never be behind it.
     if (end < this.first) throw new Error(`archive ${path} ends at sequence number ${end}, but the log begins at ${this.first}: entries are missing`)
-    // An archive that is ahead got its last line from this log. If the log does not hold that very line, the
+    // An archive that is ahead got its last line from this log. If the log does not hold the ops of that line, the
     // archive is of some other log of the same name, and entries must not leave this log on the strength of it.
-    if (end > this.first && (end > this.size || !this.lineOf(end - 1).equals(lastLine))) {
+    if (end > this.first && (end > this.size || last === null || !this.holds(last))) {
       throw new Error(`archive ${path} ends in an entry that the log does not hold: it is not the archive of this log`)
     }
     if (end >= upTo) return
     const fd = openSync(path, 'a')
     try {
       if (!hasHeader) writeAll(fd, Buffer.from(`${JSON.stringify({ format: ARCHIVE_FORMAT, version: ARCHIVE_FORMAT_VERSION, doc: this.docName, algorithm: this.algorithm })}\n`))
-      this.copyLines(fd, this.offsetOf(end), this.offsetOf(upTo))
+      this.writeRange(fd, end, upTo)
       fsyncSync(fd)
     } finally {
       closeSync(fd)
@@ -336,17 +413,12 @@ class FileStore implements OpLogStore {
     if (!hasHeader) syncDir(dirname(path))
   }
 
-  /** The line of entry `seq` as it is in the log file, with its newline. */
-  private lineOf(seq: number): Buffer {
-    const from = this.offsetOf(seq)
-    const line = Buffer.alloc(this.offsetOf(seq + 1) - from)
-    const fd = openSync(this.paths.log, 'r')
-    try {
-      readSync(fd, line, 0, line.length, from)
-    } finally {
-      closeSync(fd)
-    }
-    return line
+  /** Does the log hold the ops of `line` under the same sequence numbers? Ops below `first` are not in memory and are not compared. */
+  private holds(line: { readonly seq: number; readonly ops: readonly Op[] }): boolean {
+    return line.ops.every((op, i) => {
+      const seq = line.seq + i
+      return seq < this.first || isDeepStrictEqual(op, this.entries[seq - this.first]?.op)
+    })
   }
 
   /**
@@ -382,15 +454,15 @@ class FileStore implements OpLogStore {
    * has its header. Reads only the two ends of the file, so it costs the same
    * however long the archive is. A last line that a crash cut short is cut
    * from the file: nothing was taken out of the log on the strength of it.
-   * `lastLine` is the last entry as it is in the file, with its newline.
+   * `last` is the last line, read: its sequence number and its ops.
    */
-  private archiveEnd(): { end: number; hasHeader: boolean; lastLine: Buffer } {
+  private archiveEnd(): { end: number; hasHeader: boolean; last: { seq: number; ops: Op[] } | null } {
     const path = this.paths.archive
     let fd: number
     try {
       fd = openSync(path, 'r+')
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { end: 0, hasHeader: false, lastLine: NO_LINE }
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { end: 0, hasHeader: false, last: null }
       throw e
     }
     const fail = (why: string): never => {
@@ -416,7 +488,7 @@ class FileStore implements OpLogStore {
             ftruncateSync(fd, 0)
             fsyncSync(fd)
           }
-          return { end: 0, hasHeader: false, lastLine: NO_LINE }
+          return { end: 0, hasHeader: false, last: null }
         }
         if (start + lastBreak + 1 < size) {
           ftruncateSync(fd, start + lastBreak + 1)
@@ -427,25 +499,36 @@ class FileStore implements OpLogStore {
         if (header === null || header.format !== ARCHIVE_FORMAT || header.version !== ARCHIVE_FORMAT_VERSION) return fail(`expected format ${ARCHIVE_FORMAT} version ${ARCHIVE_FORMAT_VERSION}`)
         if (header.doc !== this.docName) return fail(`this is the archive of ${JSON.stringify(header.doc)}, not of ${JSON.stringify(this.docName)}`)
         // Only the header is there.
-        if (start === 0 && lineStart === -1) return { end: 0, hasHeader: true, lastLine: NO_LINE }
-        const last = parseObject(tail.subarray(lineStart + 1, lastBreak).toString('utf8'))
-        if (last === null || typeof last.seq !== 'number' || !Number.isInteger(last.seq) || last.seq < 0) return fail('the last line is not a logged op')
-        return { end: last.seq + 1, hasHeader: true, lastLine: tail.subarray(lineStart + 1, lastBreak + 1) }
+        if (start === 0 && lineStart === -1) return { end: 0, hasHeader: true, last: null }
+        const line = parseObject(tail.subarray(lineStart + 1, lastBreak).toString('utf8'))
+        if (line === null || typeof line.seq !== 'number' || !Number.isInteger(line.seq) || line.seq < 0) return fail('the last line is not a logged op')
+        let ops: Op[]
+        try {
+          ops = opsOfLine(line)
+        } catch {
+          return fail('the last line is not a logged op')
+        }
+        return { end: line.seq + ops.length, hasHeader: true, last: { seq: line.seq, ops } }
       }
     } finally {
       closeSync(fd)
     }
   }
 
-  /** Write the log file again so that it begins at `first`: a new header, then the lines of the entries in memory, copied from the old file. */
+  /**
+   * Write the log file again so that it begins at `first`: a header of the
+   * newest version, then the lines of the entries in memory, copied from the
+   * old file. A failure before the rename leaves the old file as it was.
+   */
   private rewrite(): void {
     const path = this.paths.log
     const header = Buffer.from(this.headerLine(this.first))
     const temp = `${path}.tmp`
     const out = openSync(temp, 'w')
+    let written: Array<readonly [number, number]>
     try {
       writeAll(out, header)
-      this.copyLines(out, this.offsetOf(this.first), this.offsetOf(this.size))
+      written = this.writeRange(out, this.first, this.size)
       fsyncSync(out)
     } finally {
       closeSync(out)
@@ -454,8 +537,12 @@ class FileStore implements OpLogStore {
     if (this.fd !== null) closeSync(this.fd)
     this.fd = null
     renameSync(temp, path)
+    const lines = new LineIndex()
+    for (const [seq, bytes] of written) lines.push(seq, bytes)
+    this.lines = lines
     this.start = header.length
     this.hasHeader = true
+    this.headerVersion = FORMAT_VERSION
     syncDir(dirname(path))
   }
 
@@ -502,12 +589,7 @@ class FileStore implements OpLogStore {
     if (base.seq > fileBase) {
       // A cut put the base in place and did not get to write the log again.
       // The entries below the base are in the archive: leave them out here.
-      const cut = base.seq - fileBase
-      const gone = this.ends[cut - 1]!
-      this.entries = this.entries.slice(cut)
-      this.ends = this.ends.slice(cut).map((end) => end - gone)
-      this.first = base.seq
-      this.start += gone
+      this.beginAt(base.seq)
     }
     this.baseAtOpen = base
     return algorithm
@@ -554,7 +636,7 @@ class FileStore implements OpLogStore {
 
     const header = parseObject(lines[0] ?? '')
     if (header === null) return fail(1, 'the header is not a JSON object')
-    if (header.format !== FORMAT || (header.version !== 1 && header.version !== FORMAT_VERSION)) return fail(1, `expected format ${FORMAT} version 1 or ${FORMAT_VERSION}`)
+    if (header.format !== FORMAT || !READABLE_VERSIONS.includes(header.version)) return fail(1, `expected format ${FORMAT} version ${READABLE_VERSIONS.join(', ').replace(/, (\d+)$/, ' or $1')}`)
     // Also catches two names that differ only by case on a file system that folds case.
     if (header.doc !== this.docName) return fail(1, `this is the log of ${JSON.stringify(header.doc)}, not of ${JSON.stringify(this.docName)}`)
     if (typeof header.algorithm !== 'string' || header.algorithm === '') return fail(1, 'the header names no algorithm')
@@ -563,28 +645,30 @@ class FileStore implements OpLogStore {
     if (typeof base !== 'number' || !Number.isInteger(base) || base < 0) return fail(1, 'the header names a base that is not a sequence number')
 
     const entries: LogEntry[] = []
-    const ends: number[] = []
+    const index = new LineIndex()
     for (let i = 1; i < lines.length; i++) {
-      const seq = base + i - 1
-      const entry = parseObject(lines[i] ?? '')
-      if (entry === null) return fail(i + 1, 'not a JSON object')
-      if (entry.seq !== seq) return fail(i + 1, `expected sequence number ${seq}`)
+      const seq = base + entries.length
+      const line = parseObject(lines[i] ?? '')
+      if (line === null) return fail(i + 1, 'not a JSON object')
+      if (line.seq !== seq) return fail(i + 1, `expected sequence number ${seq}`)
+      let ops: Op[]
       try {
-        assertOpShape(entry.op)
-      } catch {
-        return fail(i + 1, 'malformed op')
+        ops = opsOfLine(line)
+      } catch (e) {
+        return fail(i + 1, e instanceof TypeError ? e.message : 'malformed line')
       }
-      entries.push({ seq, op: entry.op })
+      for (const op of ops) entries.push({ seq: base + entries.length, op })
       // The line and the newline after it. Every line read here ends in one.
-      ends.push((ends.at(-1) ?? 0) + Buffer.byteLength(lines[i]!) + 1)
+      index.push(seq, Buffer.byteLength(lines[i]!) + 1)
     }
     // Cut the torn tail only now: a file that failed a check above is left as found.
     if (end < bytes.length) truncate(path, end)
     this.entries = entries
-    this.ends = ends
+    this.lines = index
     this.first = base
     this.start = Buffer.byteLength(lines[0]!) + 1
     this.hasHeader = true
+    this.headerVersion = header.version as number
     return header.algorithm
   }
 }
