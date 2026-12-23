@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, isValidAgent } from '@dipper/core'
-import { isStartPage, newReplicaId, readConfig, startAddress } from '../src/config.ts'
+import { OWN_ORIGIN, isStartPage, newReplicaId, readConfig, startAddress } from '../src/config.ts'
 import { defaultOrdering } from '../src/orderings.ts'
 
 const page = { protocol: 'http:', hostname: 'localhost' }
@@ -56,6 +56,32 @@ describe('page config', () => {
     expect(read('?relay=ws://localhost:9000', page, 8788)).toMatchObject({ config: { relayUrl: 'ws://localhost:9000' } })
     const bad = read('?relay=nope', page, 8788)
     expect(!bad.ok && bad.problems[0]).toContain('ws://localhost:8788')
+  })
+
+  it('finds the relay on the page\'s own address, at /ws, when the page is not the dev server', () => {
+    const own = (protocol: string, host: string, search = ''): unknown => read(search, { protocol, hostname: host.replace(/:\d+$/, ''), host }, OWN_ORIGIN)
+    expect(own('https:', 'dipper.example.com')).toMatchObject({ ok: true, config: { relayUrl: 'wss://dipper.example.com/ws' } })
+    // The port of the page is the port of the relay: they are one server.
+    expect(own('http:', 'localhost:8787')).toMatchObject({ config: { relayUrl: 'ws://localhost:8787/ws' } })
+    expect(own('https:', 'mac.tailnet.ts.net:8443')).toMatchObject({ config: { relayUrl: 'wss://mac.tailnet.ts.net:8443/ws' } })
+    expect(own('http:', '[::1]:8787')).toMatchObject({ config: { relayUrl: 'ws://[::1]:8787/ws' } })
+    // An address that names a relay still wins.
+    expect(own('https:', 'dipper.example.com', '?relay=wss://other.example/ws')).toMatchObject({ config: { relayUrl: 'wss://other.example/ws' } })
+    const bad = own('https:', 'dipper.example.com', '?relay=nope') as { ok: boolean; problems?: string[] }
+    expect(bad.ok).toBe(false)
+    expect(bad.problems?.[0]).toContain('wss://dipper.example.com/ws')
+  })
+
+  it('falls back to the relay port on this machine when a built page has no address of its own', () => {
+    // A built page opened as a file has no host to ask.
+    expect(read('', { protocol: 'file:', hostname: '', host: '' }, OWN_ORIGIN)).toMatchObject({ config: { relayUrl: 'ws://localhost:8787' } })
+    expect(read('', { protocol: 'file:', hostname: '' }, OWN_ORIGIN)).toMatchObject({ config: { relayUrl: 'ws://localhost:8787' } })
+  })
+
+  it('keeps the relay on a port of its own for the dev server, whatever the page\'s host says', () => {
+    const devPage = { protocol: 'http:', hostname: 'localhost', host: 'localhost:5173' }
+    expect(read('', devPage)).toMatchObject({ config: { relayUrl: 'ws://localhost:8787' } })
+    expect(read('', devPage, 8788)).toMatchObject({ config: { relayUrl: 'ws://localhost:8788' } })
   })
 
   it('reports a bad value instead of falling back to the default', () => {

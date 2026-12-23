@@ -1,6 +1,6 @@
 import { Doc } from '@dipper/core'
 import type { PresenceState } from '@dipper/core'
-import { RELAY_PORT, isStartPage, newReplicaId, readConfig, startAddress } from './config.ts'
+import { OWN_ORIGIN, RELAY_PORT, isStartPage, newReplicaId, readConfig, startAddress } from './config.ts'
 import { Cursors, colorOf, shortName } from './cursors.ts'
 import { byId, el, findId } from './dom.ts'
 import { createCodeMirrorEditor } from './editor-cm.ts'
@@ -21,10 +21,13 @@ import type { SyncStatus } from './sync.ts'
 const env = (import.meta as { env?: { readonly DEV?: boolean; readonly VITE_RELAY_PORT?: string } }).env
 // `npm run dev` moves the relay to another port when 8787 is taken, and tells the pages which one through Vite.
 const devRelayPort = Number(env?.VITE_RELAY_PORT)
-const relayPort = Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPort : RELAY_PORT
+const devRelay = Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPort : RELAY_PORT
+// The built page comes from the relay itself (`STATIC_DIR`), so its relay is its own address. The dev pages come
+// from Vite, with the relay on a port next to them.
+const defaultRelay = env?.DEV === true ? devRelay : OWN_ORIGIN
 // The product runs one ordering. The second one is for study, with `npm run dev`.
 const allowed = env?.DEV === true ? orderings : [defaultOrdering]
-const result = readConfig(location.search, location, relayPort, allowed)
+const result = readConfig(location.search, location, defaultRelay, allowed)
 
 // The documents opened on this device, for the start page. Kept in this browser. Without IndexedDB there is no
 // list, and everything else works.
@@ -40,7 +43,7 @@ if (isStartPage(location.search)) {
   // No document named: show the list, start no editor and no connection. A delete from a row opens one short
   // connection of its own, to the relay and under the ordering that the row's address names.
   showStartPage(docList, location, (row) => {
-    const found = readConfig(new URL(rowAddress(row, location.href)).search, location, relayPort, allowed)
+    const found = readConfig(new URL(rowAddress(row, location.href)).search, location, defaultRelay, allowed)
     if (!found.ok) return Promise.resolve({ ok: false, why: 'refused', detail: found.problems.join(' ') })
     return deleteOnRelay({ url: found.config.relayUrl, docName: row.id, algorithm: found.config.ordering.id, agent: newReplicaId() })
   })

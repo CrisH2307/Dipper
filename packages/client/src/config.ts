@@ -18,6 +18,17 @@ export type ConfigResult =
 export const RELAY_PORT = 8787
 
 /**
+ * Where the relay is when the address names none. A port number: next to the
+ * page, on a port of its own, as under `npm run dev`. `OWN_ORIGIN`: on the
+ * page's own address at `/ws`, because the relay served the page.
+ */
+export const OWN_ORIGIN = 'own-origin'
+export type DefaultRelay = number | typeof OWN_ORIGIN
+
+/** The path of the WebSocket on a relay that also serves the page. The relay's `WS_PATH` is the same text. */
+export const RELAY_PATH = '/ws'
+
+/**
  * An address with no `?doc=` names no document: the page then shows the start
  * page, the list of documents opened on this device, and not an editor.
  */
@@ -37,16 +48,19 @@ export const startAddress = (href: string): string => {
  * wrong document or the wrong ordering without noticing is worse than an
  * error message.
  *
- * `relayPort` is the port of the relay next to the pages. `npm run dev`
- * names another one when 8787 was taken.
+ * `defaultRelay` is where the relay is when the address names none. Under
+ * `npm run dev` it is a port next to the pages, and another one than 8787
+ * when that was taken. The built page gets `OWN_ORIGIN`: the relay that
+ * served it also takes its socket, so a deployed Dipper is one address with
+ * nothing to set.
  *
  * `allowed` is the orderings this page may run. The product build passes the
  * default alone: a second ordering is there to study, not to ship.
  */
 export const readConfig = (
   search: string,
-  page: { readonly protocol: string; readonly hostname: string },
-  relayPort: number = RELAY_PORT,
+  page: { readonly protocol: string; readonly hostname: string; readonly host?: string },
+  defaultRelay: DefaultRelay = RELAY_PORT,
   allowed: readonly Ordering[] = orderings,
 ): ConfigResult => {
   const params = new URLSearchParams(search)
@@ -63,16 +77,24 @@ export const readConfig = (
   const editorParam = params.get('editor') ?? 'codemirror'
   if (editorParam !== 'codemirror' && editorParam !== 'textarea') problems.push(`"${editorParam}" is not an editor. Use "codemirror" or "textarea".`)
 
-  // The relay runs next to the dev server, so the page host is the best guess. A secure page may only open secure sockets.
-  let relayUrl = `${page.protocol === 'https:' ? 'wss' : 'ws'}://${page.hostname || 'localhost'}:${relayPort}`
+  let relayUrl = defaultRelayUrl(page, defaultRelay)
   const relay = params.get('relay')
   if (relay !== null) {
     if (isWebSocketUrl(relay)) relayUrl = relay
-    else problems.push(`"${relay}" is not a relay address. Use one like "ws://localhost:${relayPort}".`)
+    else problems.push(`"${relay}" is not a relay address. Use one like "${relayUrl}".`)
   }
 
   if (problems.length > 0 || ordering === undefined) return { ok: false, problems }
   return { ok: true, config: { docName, ordering, relayUrl, editor: editorParam as EditorKind } }
+}
+
+const defaultRelayUrl = (page: { readonly protocol: string; readonly hostname: string; readonly host?: string }, defaultRelay: DefaultRelay): string => {
+  // A secure page may only open secure sockets.
+  const scheme = page.protocol === 'https:' ? 'wss' : 'ws'
+  // `host` is the name with the port: the page and the socket are one server. A page opened as a file has none.
+  if (defaultRelay === OWN_ORIGIN && page.host !== undefined && page.host !== '') return `${scheme}://${page.host}${RELAY_PATH}`
+  // The relay runs next to the dev server, so the page's host name is the best guess.
+  return `${scheme}://${page.hostname || 'localhost'}:${defaultRelay === OWN_ORIGIN ? RELAY_PORT : defaultRelay}`
 }
 
 const isWebSocketUrl = (value: string): boolean => {
