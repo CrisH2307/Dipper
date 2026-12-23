@@ -1408,6 +1408,53 @@ The key is read from the environment and from nowhere else. `--key` is refused w
 
 **Tests.** `packages/server/test/server-access.test.ts` (13 tests, real sockets): a relay with a key refuses a hello with no token, a wrong one and one for another document, and welcomes a good one with its role. The end of a token is judged by the clock the server was given. A short key stops the start and is not in the error. No key: no start on `0.0.0.0`, `::`, a LAN address or a name. The list of pages: on it, not on it (six near misses), no `Origin`, no list, and the list together with a token. `packages/server/test/link.test.ts` (7 tests): the link's form, its token checked with `checkToken`, the arguments. The command itself was run by hand.
 
+### Part 3 of 3: the page (`client/src/config.ts`, `sync.ts`, `rights.ts`, `binding.ts`, `history.ts`, `delete-doc.ts`, `status.ts`, `main.ts`)
+
+The page reads the key from its link, sends it, and offers only what the relay said the link may do. The relay is what enforces a role (part 1). The page's part is not to offer what would be refused: the relay answers a refused edit by ending the connection.
+
+**The key is read from the fragment only** (`tokenOf`, `#t=`), never from the query. A key that is empty or longer than `MAX_TOKEN_LENGTH` is reported on the page, in words that do not repeat it: the relay would call such a hello malformed, which tells the reader nothing.
+
+**The sync client** sends the token in every hello, also after a drop. It keeps the role of the last welcome (`SyncClient.role`) and tells the page (`onRole`). As a reader it sends no ops, no rename and no delete. As a writer it sends no delete. What a reader's document holds that the relay lacks stays there and is counted as pending.
+
+**What the page offers** is one small function, `pageRights` in `rights.ts`:
+
+| The page knows | Text and title | Delete button |
+| --- | --- | --- |
+| No key in the link, no answer yet | open | shown, as before |
+| A key in the link, no answer yet | closed | hidden |
+| Answer with no role (the relay has no key) | open | shown |
+| Answer `read` | closed | hidden |
+| Answer `write` | open | hidden |
+| Answer `owner` | open | shown |
+
+**Why a page with a key waits for the answer before it takes edits.** Until the relay answers, the page cannot know whether its link may write. The options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| Take edits at once, as a page without a key does | A writer can type with no connection right after a reload | What a reader types before the answer stays in that browser for good. It is restored on every visit and shown as part of a document nobody else has |
+| Take none until the first answer (chosen) | A reader's page never shows text of its own | A writer who loads the page with no connection cannot type until the relay is reached |
+| Remember the role of the last visit in the browser | Both of the above | One more stored fact that can be wrong: a link can be swapped for one with another role |
+
+After the first answer the role is kept across a dropped connection, so a writer who goes offline while the page is open edits as before. A page without a key is as it always was.
+
+**A read only editor has two locks.** `EditorState.readOnly` makes CodeMirror ignore typing, paste and cut and put the drawn text back. A transaction filter (`noLocalEdits` in `binding.ts`) drops any other local change of the text. Changes from the document are not held back by either: the first is only a flag that commands read, and the binding sends its changes past all filters. So a reader goes on seeing what the others write, and the text can still be selected and copied. Both sit in one `Compartment`, so they are switched while the editor runs (`setReadOnly`). The textarea editor sets its `readOnly` attribute.
+
+**Undo and redo are locked too** (`History.lock`). An undo does not pass through the editor: it changes the document by ID and the editor then shows the result. A read only editor alone would not stop it. The list of steps is kept, so they are there again if the lock is taken off.
+
+**A reader is told so**, in a line above the editor for as long as the page is live: "Your link can read this document. It cannot change it." If edits made in that browser earlier were not sent (an earlier visit with a better link), the line gives their count and says they stay in this browser. The line about sending restored edits is not shown to a reader, because it would not be true.
+
+**A refusal is said in plain words** (`refusalText`): the document opens only from a link, the link ran out, or the key is not valid for this document. The three are told apart by words of the relay's answer. An answer in other words is shown as the relay wrote it.
+
+**A link with another key for the same document** changes only the part after `#`, and a browser does not load a page again for that. The page listens for `hashchange` and loads again when the key differs, because the key is read once at load.
+
+**The start page** keeps each row's link as it was opened, with its key: a row must open its document again, and the link is in the browser's history anyway. "Delete for everyone" on a row sends that row's key (`deleteOnRelay`, `token`). If the welcome names a role that may not delete, no delete is sent and the row says why.
+
+**"New document" on a relay with a key** opens a document that no link was made for, and the page then says it opens only from a link. That is step 1 of the plan: the holder of the key makes documents, with `npm run link -- --new`.
+
+**Limits, said plainly.** A reader's page receives the whole document, deleted text included (part 1). A role is read at the handshake: a connection that is open when its link runs out stays open until it drops. The page cannot tell a relay with a key from one without before it connects, so "New document" is offered on both.
+
+**Tests.** `packages/client/test/sync-access.test.ts` (9 tests): the token in the hello and after a drop, the role of every welcome, what a reader, a writer and an owner send, and that `forbidden` ends in `refused` with no retry. `rights.test.ts` (4): the table above. `binding.test.ts` (4 new): a read only editor drops local changes, shows remote ones, moves the selection, and takes edits again. `history.test.ts` (1 new): the lock. `config.test.ts` (2 new), `status.test.ts` (2 new), `delete-doc.test.ts` (3 new). In a browser, on GitHub only: `e2e/one-port.e2e.ts` starts a relay with a key made for the run and opens the built page with an owner's, a writer's and a reader's link, with no key, and with the key of another document.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

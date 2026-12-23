@@ -1010,3 +1010,29 @@ By hand, with a key made up for the run: the relay refuses to start on `0.0.0.0`
 Not checked: a browser, your Mac, a real `https` address.
 
 One thing found on the way, not new: with no key and no list of sites, a page of any site that is open in a browser on the same machine can open a socket to a relay on `localhost`. Setting `DIPPER_ORIGINS` closes it.
+
+## B6, part 3: the page uses the key of its link (2026-12-23)
+
+The last of three parts. On top of part 2. With it, a relay with a key can be used from the page.
+
+What changes for a person using Dipper: nothing, as long as no key is set. With a key:
+
+- A link from `npm run link` opens its document in the page.
+- A `read` link shows the text and says that it cannot change it. Typing, paste, cut, undo, the title and Delete are off.
+- A `write` link edits and renames. It has no Delete button.
+- An `owner` link is the page as it always was.
+- An address with no key, an old key or a key for another document says so in plain words.
+
+What was built:
+
+- The page reads the key from the part of the address after `#t=` and sends it in every hello.
+- The sync client keeps the role of the relay's answer and sends nothing the role does not allow.
+- `pageRights`: one function that says what the page offers. A page with a key takes no edits until the relay has answered once.
+- A read only switch for both editors, and a lock for undo and redo.
+- "Delete for everyone" on the start page sends the key of the row's link.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (73 files, 1,147 tests passed, 1 skipped as before), `npm run fuzz`. 60 faults planted in the new page code: 58 caught. One miss led to a new test (a writer sends the edits kept from an earlier visit). The other showed a check that could never fire, which was taken out.
+
+Not checked here: anything in a browser. This machine has none, so the new browser test in `e2e/one-port.e2e.ts` runs on GitHub only. Not checked anywhere: a phone, where a reader's tap on the text may still bring up the keyboard, and a real `https` address.
+
+What comes next: limits on connections and messages (B14), then dropping connections that went silent (B15).

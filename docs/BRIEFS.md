@@ -183,6 +183,9 @@ must not listen on a public address without it. Build it after B13.
   Part 2, `feat/join-token-relay`: `DIPPER_KEY`, `DIPPER_ORIGINS`, the rule that a relay without a key starts only
   on this machine's own address, and `scripts/make-link.mjs` (`npm run link`). As built, a socket that names no
   `Origin` is taken (it is a program, which can name any), and the start rule is inside `startServer`.
+  Part 3, `feat/join-token-page`: the page reads the key from `#t=`, sends it in every hello, and offers only what
+  the welcome's role allows (`client/src/rights.ts`). As built, a page with a key in its link takes no edits until
+  the relay has answered once, and the start page's delete sends the key of the row's own link.
 - **Goal:** nobody without a link can read or write a document (NFR9). Needed before the relay listens on anything
   but `127.0.0.1`.
 - **Design:** `docs/SYSTEM-DESIGN.md`, section 6.5. Token is `payload.signature`, both base64url, payload
