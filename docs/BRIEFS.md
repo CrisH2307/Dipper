@@ -485,6 +485,11 @@ above moves from future into phase 3, after B13. The relay must never listen on 
 ## B16. Share from Cris's Mac, with logs and a runbook
 
 - **Branch:** `chore/share-from-mac`
+- **Built (2026-12-23), the part in the repo.** `npm run share`, the `DIPPER_PUBLIC` rule, the log, the smoke script
+  (also in CI) and the runbook. Three additions: a `delete` line in the log, a `leave` line for every session the
+  relay ends when it stops, and the limit per address off under `npm run share`. One limit: a failure is logged
+  without its message, because a message can quote a file. Still open, and Cris's to do: every step on the Mac, and
+  the phone check. `docs/DESIGN.md`, "Logs and the share start (B16)".
 - **Goal:** step 1 of the free plan (`docs/DEPLOYMENT.md`, 3.5). One command builds the page and starts the relay on
   Cris's Mac, Tailscale Funnel puts it at a fixed `https://` name, and Cris sees what it does in its logs (FR14,
   NFR19, NFR22). The agent writes the files and checks them locally; Cris turns Funnel on with his own account.

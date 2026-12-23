@@ -128,8 +128,12 @@ Other commands:
 | `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
 | `npm run link -- <id>` | Prints a link that opens one document, for a relay that has a key. Needs `DIPPER_KEY`. |
+| `npm run share` | Builds the editor and starts the relay with it on `127.0.0.1:8787`, as a relay that a tunnel puts on the internet. Needs `DIPPER_KEY` and `DIPPER_ORIGINS`. The steps are in [docs/DEPLOY-MAC.md](docs/DEPLOY-MAC.md). |
+| `npm run smoke:share` | Tries `npm run share` from end to end on this machine, with a folder and a key of its own: the page, a link, typed text, a restart, and a log with no text, token or key in it. A few seconds. |
 
-The relay reads `PORT` (default 8787), `HOST` (default `127.0.0.1`, this machine only), `DATA_DIR` (default `data`), `STATIC_DIR` (not set by default: the folder of the built page, which the relay then serves too), `DIPPER_KEY` (not set by default: the key links are signed with) and `DIPPER_ORIGINS` (not set by default: the sites whose pages may connect, separated by commas). Without `DIPPER_KEY` the relay starts only on this machine's own address.
+The relay reads `PORT` (default 8787), `HOST` (default `127.0.0.1`, this machine only), `DATA_DIR` (default `data`), `STATIC_DIR` (not set by default: the folder of the built page, which the relay then serves too), `DIPPER_KEY` (not set by default: the key links are signed with) and `DIPPER_ORIGINS` (not set by default: the sites whose pages may connect, separated by commas). Without `DIPPER_KEY` the relay starts only on this machine's own address. `DIPPER_PUBLIC=1` says that the relay can be reached from the internet although it listens on this machine alone, as behind a tunnel: it then starts only with `DIPPER_KEY` and `DIPPER_ORIGINS`. `npm run share` sets it.
+
+The relay prints one line of JSON for each thing that happens: `start`, `join`, `leave`, `delete`, `refused`, `failure`, `stop`. A line holds the name of a document, counts and codes. It never holds text, a title, a link or the key. The fields are listed in [docs/DEPLOY-MAC.md](docs/DEPLOY-MAC.md), "Read the log".
 
 The relay also limits what one visitor can use. Each of these is a whole number, and 0 switches the limit off:
 
@@ -207,9 +211,10 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 
 ## What is not proven and not done
 
-- The pages are tested in headless Chromium only, and only in CI (17 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
+- The pages are tested in headless Chromium only, and only in CI (19 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
 - The tree store and the FugueMax list form are tested against simpler versions (10,000 seeds per ordering, a real trace), not proven equal to them.
-- No auth, no Origin check, no back pressure and no rate limits on the relay. It is a demo relay for a trusted network.
+- There are no accounts. With a key set, a document opens only from a link, and whoever has the link has its role until it runs out. One link cannot be taken back. With no key set, the relay opens every document for everyone who can reach it, and so starts only on this machine's own address.
+- Sharing from a Mac through Tailscale Funnel ([docs/DEPLOY-MAC.md](docs/DEPLOY-MAC.md)) was written and its start was tried on Linux with sockets. No step of it was run on a Mac, with Tailscale, in a browser or on a phone yet.
 - The relay cuts old edits out of its op log into an archive file, and never deletes them. With today's snapshot rule that halves what it reads to open a document, no more. Tombstones are never collected.
 - Undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, Cmd on a Mac) take back and put back your own edits only. The undo list lives in the tab and is gone after a reload. There is no undo button on the page.
 
@@ -221,5 +226,7 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 - [docs/DESIGN.md](docs/DESIGN.md): the why of each design decision.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): method and full results.
 - [docs/PROGRESS.md](docs/PROGRESS.md): done, checked, not done, per milestone.
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): the plan for putting Dipper online for free.
+- [docs/DEPLOY-MAC.md](docs/DEPLOY-MAC.md): the steps for sharing Dipper from a Mac.
 
 The editing traces in `packages/core/bench/traces/` come from josephg/editing-traces under CC BY 4.0. See `ATTRIBUTION.md` there.
