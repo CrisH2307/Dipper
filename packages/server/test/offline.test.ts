@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
-import type { Op, Version } from '@dipper/core'
+import type { Op } from '@dipper/core'
 import { MemoryQueueStorage, OfflineQueue } from '../../client/src/offline-queue.ts'
 import { SyncClient } from '../../client/src/sync.ts'
 import type { SocketHandlers } from '../../client/src/sync.ts'
@@ -16,9 +16,7 @@ import { Conn, frame } from './helpers.ts'
  */
 const world = () => {
   const stores = new MemoryStores()
-  /** Where the relay is told the log of `notes` begins. Null: the whole log is there, as it is until logs are cut. */
-  const base: { version: Version | null } = { version: null }
-  const relay = new Relay(stores, { baseOf: () => base.version })
+  const relay = new Relay(stores)
   const inFlight: (() => void)[] = []
   const run = (): void => {
     while (inFlight.length > 0) inFlight.shift()!()
@@ -91,32 +89,19 @@ const world = () => {
     }
   }
 
-  /** The relay's whole log, read as ops by a client that asks for no snapshot. */
-  const log = (): Op[] => {
-    const conn = new Conn()
-    relay.receive(conn, frame({ t: 'hello', doc: 'notes', agent: 'log-reader', version: { 'log-reader': 0 } }))
-    const [welcome] = conn.take()
-    relay.disconnect(conn)
-    if (welcome?.t !== 'welcome') throw new Error('no welcome')
-    return [...welcome.ops]
-  }
+  /**
+   * Every op the relay ever logged, in log order: the archive, then the log.
+   * Read from the store and not through the relay, which no longer sends the
+   * ops below the base of a log that was cut.
+   */
+  const log = (): Op[] => stores.historyOf('notes').map((entry) => entry.op)
   /** Every op of the log applies exactly once, front to back, and gives this text. */
   const replayed = (): string => {
     const replica = new Doc('replica')
     for (const op of log()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
     return replica.text()
   }
-  /** The whole log also when a base is set: read with the base lifted, or the reader would be told to start over. */
-  const stored = (): Op[] => {
-    const kept = base.version
-    base.version = null
-    try {
-      return log()
-    } finally {
-      base.version = kept
-    }
-  }
-  return { relay, stores, base, open, run, log, replayed, stored }
+  return { relay, stores, open, run, log, replayed }
 }
 
 describe('a document deleted while a tab was away', () => {
@@ -280,8 +265,23 @@ describe('offline edits', () => {
 })
 
 describe('a client that was away too long', () => {
+  type Page = Awaited<ReturnType<ReturnType<typeof world>['open']>>
+  /**
+   * The page leaves and comes back. When it was the last one in the document,
+   * the relay saves a snapshot as it leaves. The second such snapshot cuts
+   * the log below the first.
+   */
+  const comeAndGo = async (page: Page): Promise<void> => {
+    page.client.setOnline(false)
+    await page.settle()
+    page.client.setOnline(true)
+    await page.settle()
+  }
+  /** Where the log of `notes` begins, as the store has it. */
+  const cutAt = (stores: MemoryStores): number => stores.archiveOf('notes').length
+
   it('starts over from the snapshot, keeps its offline edits and empties its queue', async () => {
-    const { base, open, stored } = world()
+    const { stores, open, log } = world()
     const storage = new MemoryQueueStorage()
     const [a, b] = [await open('ann', storage), await open('bob', new MemoryQueueStorage())]
     a.doc.insert(0, 'shared text')
@@ -296,12 +296,17 @@ describe('a client that was away too long', () => {
     await a.settle()
     expect(a.queue.size).toBe(9)
 
-    // Bob keeps typing. Then the relay's log begins past everything Ann has seen.
+    // Bob keeps typing, and leaves and comes back twice. The second snapshot cuts
+    // the log below the first, which is past everything Ann has seen.
     b.doc.insert(6, ' more')
+    await b.settle()
+    await comeAndGo(b)
+    expect(cutAt(stores)).toBe(0)
     b.doc.delete(b.doc.length - 4, 4)
     await b.settle()
+    await comeAndGo(b)
     expect(b.doc.text()).toBe('shared more ')
-    base.version = b.doc.version()
+    expect(cutAt(stores)).toBe(16)
 
     a.client.setOnline(true)
     await a.settle()
@@ -317,7 +322,7 @@ describe('a client that was away too long', () => {
     expect([a.client.pending, a.queue.size, storage.size]).toEqual([0, 0, 0])
     // The relay holds every op once, and they replay to the same document.
     const replica = new Doc('replica')
-    for (const op of stored()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
+    for (const op of log()) expect(replica.apply(op), `${op.id.agent}:${op.id.seq}`).toBe(1)
     expect(replica.itemIds()).toEqual(a.doc.itemIds())
 
     // Ann keeps editing under the same replica ID, and no ID is used twice.
@@ -325,11 +330,11 @@ describe('a client that was away too long', () => {
     await a.settle()
     await b.settle()
     expect(b.doc.text()).toBe('>Shared more  by ann')
-    expect(stored()).toHaveLength(Object.values(b.doc.version()).reduce((sum, seq) => sum + seq, 0))
+    expect(log()).toHaveLength(Object.values(b.doc.version()).reduce((sum, seq) => sum + seq, 0))
   })
 
   it('starts over with nothing unsent and ends equal', async () => {
-    const { base, open } = world()
+    const { stores, open } = world()
     const [a, b] = [await open('ann', new MemoryQueueStorage()), await open('bob', new MemoryQueueStorage())]
     a.doc.insert(0, 'one two three')
     await a.settle()
@@ -337,9 +342,12 @@ describe('a client that was away too long', () => {
 
     a.client.setOnline(false)
     b.doc.delete(4, 4)
+    await b.settle()
+    await comeAndGo(b)
     b.doc.insert(b.doc.length, ' four')
     await b.settle()
-    base.version = b.doc.version()
+    await comeAndGo(b)
+    expect(cutAt(stores)).toBe(17)
 
     a.client.setOnline(true)
     await a.settle()
@@ -351,16 +359,20 @@ describe('a client that was away too long', () => {
   })
 
   it('does not start over a client that has everything below the base', async () => {
-    const { base, open } = world()
+    const { stores, open } = world()
     const [a, b] = [await open('ann', new MemoryQueueStorage()), await open('bob', new MemoryQueueStorage())]
     a.doc.insert(0, 'abc')
     await a.settle()
     await b.settle()
-    base.version = b.doc.version()
 
+    // The first snapshot holds exactly what Ann has seen. The second one cuts the log there.
     a.client.setOnline(false)
+    await a.settle()
+    await comeAndGo(b)
     b.doc.insert(3, 'def')
     await b.settle()
+    await comeAndGo(b)
+    expect(cutAt(stores)).toBe(3)
     a.client.setOnline(true)
     await a.settle()
     expect(a.startedOver.times).toBe(0)

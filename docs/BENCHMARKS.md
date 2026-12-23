@@ -324,6 +324,48 @@ Same benchmark as above, on two documents: the paste of 320,000 characters, and 
 
 What this does not show: one machine, one sender, no sockets. Whether the slower relay would be felt by people typing was not measured: these are long runs sent as fast as the relay takes them, and one person types a few ops per second.
 
+## The cut
+
+Added with brief B5 (2026-12-22). Run with `npm run bench:relay`, which prints this as its second table. The same ops go through the relay twice: once with a log that is never cut (`cutLog: false`, what the relay did until now), and once with the cut the relay makes by default. One client sends, 500 ops per frame, into a real file store in a temporary folder. The sizes are what is on disk when the run ends, with the sender still connected. "Read on open" is the log, the snapshot and the base together: what a relay reads to open the document. "Open" is the time a new relay on the same folder takes to answer a client that lacks nothing, so the welcome carries no ops and the time is the opening alone, median of three. Snapshots are taken by today's rule by ops. Machine: `Intel(R) Xeon(R) Processor @ 2.10GHz`, 4 cores, a virtual machine, Linux 6.18.44, Node v22.24.0. KB is 1,024 bytes.
+
+Sizes. They are the same in every run, to the byte:
+
+| Workload | Log | Log KB | Snapshot KB | Base KB | Read on open KB | Archive KB |
+| --- | --- | --- | --- | --- | --- | --- |
+| Paste, 20,000 ops | whole | 4,017 | 16 | 0 | 4,033 | 0 |
+| Paste, 20,000 ops | cut | 1,939 | 16 | 11 | 1,966 | 2,078 |
+| Paste, 80,000 ops | whole | 16,264 | 54 | 0 | 16,318 | 0 |
+| Paste, 80,000 ops | cut | 8,981 | 54 | 36 | 9,071 | 7,283 |
+| Paste, 320,000 ops | whole | 66,540 | 271 | 0 | 66,812 | 0 |
+| Paste, 320,000 ops | cut | 28,871 | 271 | 181 | 29,323 | 37,669 |
+| automerge-paper, 259,778 ops | whole | 55,022 | 1,218 | 0 | 56,240 | 0 |
+| automerge-paper, 259,778 ops | cut | 28,943 | 1,218 | 911 | 31,073 | 26,078 |
+
+Times, three runs of the script, each row the median of 3, in ms:
+
+| Workload | Log | Run 1 | Run 2 | Run 3 | Open, run 1 | Run 2 | Run 3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Paste, 20,000 ops | whole | 171 | 190 | 174 | 75 | 76 | 75 |
+| Paste, 20,000 ops | cut | 188 | 208 | 174 | 25 | 26 | 34 |
+| Paste, 80,000 ops | whole | 622 | 655 | 586 | 285 | 302 | 263 |
+| Paste, 80,000 ops | cut | 656 | 775 | 587 | 138 | 159 | 113 |
+| Paste, 320,000 ops | whole | 2,661 | 3,058 | 2,368 | 1,245 | 1,564 | 1,326 |
+| Paste, 320,000 ops | cut | 2,827 | 3,188 | 2,548 | 445 | 566 | 424 |
+| automerge-paper, 259,778 ops | whole | 2,261 | 2,377 | 2,019 | 1,138 | 1,055 | 915 |
+| automerge-paper, 259,778 ops | cut | 2,414 | 2,664 | 2,461 | 485 | 529 | 630 |
+
+Reading it:
+
+- **What the relay reads is cut to about half, not to a few snapshots.** 44 percent of what it was for the 320,000 op paste (29,323 of 66,812 KB), 55 percent for automerge-paper. The log that is left is still more than 100 times the snapshot for the paste and 24 times for automerge-paper. That is what the plan said for today's snapshot rule (`docs/SYSTEM-DESIGN.md`, 6.2). The rule by bytes would bring it down to a few snapshots, and it is switched off ("Snapshot by bytes" above).
+- **Opening is 1.5 to 3 times faster.** 1,245 to 1,564 ms without the cut and 424 to 566 ms with it for the large paste. For automerge-paper 915 to 1,138 ms against 485 to 630 ms.
+- **Disk in total goes up a little, it does not go down.** Log plus archive is 66,540 KB with the cut, the same as the whole log without it, because lines are moved as they are. On top come the base (181 KB) and two header lines. Nothing is deleted.
+- **The run itself gets a little slower.** 4 to 8 percent in three runs for the large paste, 7 to 22 percent for automerge-paper, and between 0 and 18 percent for the two small pastes. The runs differ by up to 30 percent among themselves on this machine, so the small rows cannot be told apart.
+- **The first version of the cut cost far more.** It wrote every entry out again as JSON: 3,669 ms against 2,665 ms for the large paste in one run, 38 percent more. Copying the lines as bytes brought that to the numbers above (`docs/DESIGN.md`, "The cut").
+
+The first table of `npm run bench:relay` now runs with the cut, because that is the relay's default. `qa` before this change and this branch, run in turns for the 320,000 op paste: 2,579 and 2,511 ms on `qa`, 3,104 and 2,589 ms on the branch. The same machine gave 1,991 ms for `qa` earlier the same day ("The relay under one long run of ops"), so it was slower in the evening, and only runs made in turns compare.
+
+What this does not show: one machine, one sender, and a disk that is virtual. The longest single stop of the relay during one cut was not measured, only the total. A document that many people open and leave is cut on other points than a single long run. Cris's Mac.
+
 ## Start over
 
 Added with brief B4 (2026-12-22). Run with `npm run bench:start-over`. How long `Doc.startOver` takes: a client saw the first half of automerge-paper (129,889 of 259,778 ops), typed some characters of its own while away, and starts over from a snapshot of the whole trace (1,922,978 bytes of JSON, 104,852 characters shown). A change listener is attached, as an editor has one. Median of 5 per row, in ms, three runs of the script, same machine as the yardstick section, Node v22.24.0.

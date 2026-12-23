@@ -370,7 +370,7 @@ Building is synchronous, so it blocks the relay's event loop for that long: 33 m
 
 - A replica loaded from a snapshot does not hold the ops before it. `opsSince` throws below that base, so such a client cannot serve the full history to someone else. With a healthy relay it never has to.
 - If the relay loses its log, a client that holds the whole history fills it in again on its next handshake, as in M5. A client that began as a snapshot cannot. It keeps retrying and says why, and goes live once another client has restored the log. If no client with the whole history comes back, the history before the snapshot is gone and that client never syncs again. The sync fuzz test loses the log on purpose and found this case: the first version refused such a client for good.
-- Opening a document still reads the whole log, to rebuild the relay's logged flags. The log is not truncated. Truncating it is possible once snapshots are trusted, and is the first step toward bounded storage.
+- Until brief B5, opening a document read the whole log, and the log only grew. Now the relay cuts the log at a snapshot and reads only what is left (section "The cut"). Nothing is deleted: the old ops move to an archive file. Two more files per document must be backed up with the log from then on, the base (`<doc>.base.json`) and the archive (`<doc>.archive.jsonl`). The base is not a cache: without it a cut log cannot be opened.
 - A document with an ordering the server does not know gets no snapshot.
 - The `welcome` is still one frame.
 
@@ -612,7 +612,7 @@ Why this and not a saved copy of the flags (option A under "Snapshots" above): t
 
 **What it does not guarantee.** It trusts the snapshot for the ops the snapshot covers. Reading the whole log checks each of those ops again, and this way cannot. It refuses a snapshot only for what can be seen without those ops: an item its version does not cover, the same item twice, a count of ops that differs from the number the snapshot says it covers, or a logged op after it that does not follow from it. In each of these cases the relay reads the whole log, as it does when there is no snapshot. A snapshot that passes all four and is still not of this log would give wrong flags. Today the snapshot file is written only by the relay, from the log, so this needs a damaged or swapped file.
 
-**Why it is off by default.** Nothing is cut yet, so the whole log is there, and reading it is the stronger check. The option `flagsFromSnapshot` of the relay exists for the tests. B5 turns it on together with the cut, because from then on the old ops are gone.
+**Why it is off by default.** On a log that was never cut the whole log is there, and reading it is the stronger check. The option `flagsFromSnapshot` of the relay exists for the tests. The plan was that B5 turns it on together with the cut. B5 did something stronger instead: a relay opens a cut log from its base with the same `loggedFromSnapshot`, and then checks every op that is still in the log, not only those after the newest snapshot (section "The cut", "Opening a cut log"). So the option stays off, and stays an option.
 
 **Cost.** One pass over the items of the snapshot, plus one check per op logged after it, in place of one check per op of the whole log. One flag per op is kept in memory either way. No time was measured: on a log that is still whole this saves reading ops that are already in memory, and the real saving comes with B5.
 
@@ -670,7 +670,7 @@ Brief B9. Nothing changes for a person using Dipper: the relay takes its snapsho
 
 ## Start over
 
-Brief B4. Nothing changes for a person using Dipper yet: no log is cut, so no document has a base and no client is told to start over. B5 turns this on.
+Brief B4. When this was written no log was cut, so no document had a base and no client was told to start over. Brief B5 turned it on: the relay now cuts logs (section "The cut"), and the base is where the store says the log begins.
 
 **The problem.** B5 will cut old ops out of the relay's log. The log then begins at a base: a version below which the ops exist only inside a snapshot. A client that comes back with a version below the base, for any agent, lacks ops that the relay can no longer send one by one. And a snapshot cannot simply be merged into a document that already holds something. A snapshot has no delete ops, only the marks they left, so a document cannot count them into its version.
 
@@ -695,7 +695,7 @@ Brief B4. Nothing changes for a person using Dipper yet: no log is cut, so no do
 
 **Known limit: after a start over, a client cannot fill a lost log in again.** A document that started over holds every op below the snapshot only as a snapshot, its own ops too. Before, a client that never loaded a snapshot held every op one by one and could give them all back to a relay that had lost its whole log. If a relay loses its whole log after its clients have started over, there may be no client left that can, and they wait: each keeps its text and its unsent edits, but the document does not come back together through the relay. The same was already true for every tab that opened a document from a snapshot, which is every tab that opened a document someone else had written in. What protects a document is the relay's disk and its backup, not the clients. The random test below therefore restarts the relay with a moving base, but does not lose its log in those runs.
 
-**The relay's side.** The relay has a new option `baseOf(docName)`, which answers where the log of a document begins, or null. Nothing cuts a log yet, so by default the answer is always null. It is the test hook the brief asked for, and B5 replaces it with the base it keeps on disk. A `hello` that is not empty and is below the base for any agent gets a `welcome` with `startOver: true`, the newest snapshot, and every op after it. Not only the ops the client lacks: the client builds on the snapshot, so it needs all of them, also those it said it holds. If the newest snapshot does not hold everything below the base, the relay takes one first. If it has none and cannot take one, it sends ops as for any other client. That is correct today because the whole log is still there. B5 must change that last step: after a cut, the base snapshot on disk is what it falls back to. A client that says it has nothing still gets a plain snapshot, as before.
+**The relay's side.** The relay knows where the log of a document begins: the version of its base, which it reads from the store when it opens the document and moves at each cut. (B4 had a test hook for this, `baseOf`. B5 took it out again.) A `hello` that is not empty and is below the base for any agent gets a `welcome` with `startOver: true`, the newest snapshot, and every op after it. Not only the ops the client lacks: the client builds on the snapshot, so it needs all of them, also those it said it holds. The newest snapshot of a cut log always holds everything below the base, because the base is an older snapshot of the same log. When the snapshot file is lost, the base itself is the snapshot. A client that says it has nothing still gets a plain snapshot, as before.
 
 **Protocol.** Version 6. A `welcome` may carry `startOver: true`, and only together with a snapshot.
 
@@ -706,14 +706,96 @@ Brief B4. Nothing changes for a person using Dipper yet: no log is cut, so no do
 **Tests.**
 
 - `packages/core/test/start-over.test.ts`, 14 tests, most of them written before the code. The document ends equal to a replica that applied the ops of both sides, on 300 random histories under each ordering. The agent goes on with its next seq and a clock past every op. Listeners hear one `load` change, or nothing when the text stays the same. Waiting ops are kept. A caret kept by ID is on the same character afterwards. The undo list still works. A refusal, and a snapshot of another ordering, change nothing.
-- `packages/server/test/start-over.test.ts`, 8 tests on the relay: who is told to start over and who is not, that the welcome holds the whole document, that a snapshot is taken when none reaches the base, and the two cases where it sends ops as before.
-- `packages/server/test/offline.test.ts`, the two tests the brief names, written first, and one for a client that is exactly at the base. They run the real relay, sync client and offline queue.
+- `packages/server/test/start-over.test.ts`, 9 tests on the relay: who is told to start over and who is not, down to one missing op, that the welcome holds the whole document, that the snapshot is brought up to date first, and the cases with no base. Since B5 the base in these tests comes from real cuts.
+- `packages/server/test/offline.test.ts`, the two tests the brief names, written first, and one for a client that is exactly at the base. They run the real relay, sync client and offline queue. Since B5 the log is cut in them the way it is in use: the last person leaves the document twice.
 - `packages/client/test/sync.test.ts`, 6 tests on the sync client, with the wait when it cannot start over and the known limit above.
 - `packages/client/test/history-editors.test.ts`: both editor bindings show the new text, undo and redo still work, and typing goes on.
-- `packages/server/test/sync-fuzz.test.ts` runs its 300 seeds two more times with a base that moves at random points to the newest snapshot the relay saved. In one run the base moved 1,776 times and 1,554 clients started over, and every run ended with all clients equal to each other and to the log.
+- `packages/server/test/sync-fuzz.test.ts` ran its 300 seeds two more times with a base that moved at random points to the newest snapshot the relay saved. In one run the base moved 1,776 times and 1,554 clients started over, and every run ended with all clients equal to each other and to the log. B5 replaced the moved base with real cuts (section "The cut", Tests).
 - Ten faults were planted in the new code, one at a time. The tests caught nine. For the tenth, a clock that stays behind after a start over, a test was added, and it catches it now.
 
-**Not checked.** The caret and the editor after a start over in a real browser. The browser tests cannot make a relay with a base until B5 cuts a log for real.
+**Not checked.** The caret and the editor after a start over in a real browser. Since B5 a relay does cut logs, so a browser test could now be written for it. None is yet.
+
+## The cut
+
+Brief B5. For a person using Dipper: a large document opens faster on the relay, and a tab that was away for a long time may be told to start over (B4). Nothing else changes, and nothing is deleted.
+
+**The problem.** The log of a document only grew, and the relay read all of it to open the document. On automerge-paper that is 53 MB of log for a document whose snapshot takes 1.9 MB. What the relay reads should grow with the document, not with its history (NFR7). The history must stay on disk, because version history is a future requirement (FR12).
+
+**What a cut is.** The relay keeps two snapshots of a document. The newest is the cache it always had. The one before it becomes the **base**: the document as it was after the first `base.seq` logged ops. The log then begins at `base.seq`. The ops below it move to the end of an **archive** file. An entry keeps its sequence number for good, so nothing else in the relay has to know that a log was cut.
+
+Per document there are now up to five files:
+
+| File | Holds | If it is lost |
+| --- | --- | --- |
+| `<doc>.jsonl` | The log, from the base on | The ops in it are lost |
+| `<doc>.base.json` | The base | The document cannot be opened. It can be built again by hand from the archive, which holds every op below it. No script does that yet |
+| `<doc>.archive.jsonl` | Every op below the base, from 0 on | Nothing the relay needs. The history is gone, and with it the way to rebuild a base |
+| `<doc>.snapshot.json` | The newest snapshot, a cache | Nothing. The relay serves the base and takes a new one |
+| `<doc>.meta.json` | Title and deleted mark | The title |
+
+**Why two snapshots and not one** is option C in `docs/SYSTEM-DESIGN.md`, section 6.2: a client that is behind by less than one snapshot still gets plain ops, and the newest snapshot can stay a cache that the log from the base on can build again.
+
+**When the relay cuts.** Each time it has saved a new snapshot and there was one before it, it cuts below the one before (`Relay.cut` in `packages/server/src/relay.ts`). Never below a snapshot that failed to save, and never at the base a second time. The rule for when a snapshot is taken did not change. A snapshot is also taken when the last person leaves a document, so a small document is cut too, the second time it empties.
+
+**The order of a cut, and why it is not the order of the plan.** The plan wrote the base first, then the archive, then the log. The store does it in this order (`cutBelow` in `packages/server/src/store/file.ts`):
+
+1. Add the entries below the new base to the end of the archive, and sync. Entries the archive already holds are skipped, so none is ever there twice.
+2. Put the new base in place of the old one: temporary file, sync, rename, sync the folder.
+3. Write the log again from the new base on, with `base` in its header: temporary file, sync, rename.
+
+With the archive first, the base on disk never speaks of ops that are not in the archive yet, and a failure in step 1 changes nothing that anyone reads. An entry leaves the log only in step 3, after it is in the archive and inside the base, both synced.
+
+| A crash, or a failure, after | What is on disk | What happens next |
+| --- | --- | --- |
+| Step 1, or in the middle of it | The archive is ahead of the log, perhaps with one line cut short. Base and log are the old ones | The log opens as before. The next cut drops the cut line and adds only what is missing |
+| Step 2 | The base is the new one. The log file still begins at the old place | Opening leaves out the entries below the base: they are in the archive. The file takes appends as it is. The next cut writes it again |
+| Step 3 | All three are new | Nothing |
+
+A cut that fails halfway inside a running relay ends in the same states. The store then says where the log begins now, the relay goes by that, reports the failure (`onCutError`), and tries again at the next snapshot. A failed cut costs disk space and nothing else.
+
+**The base is data, not a cache.** A snapshot file that cannot be read is treated as absent. A base file that cannot be read, is of another document, or does not fit the log beside it is an error, and the document does not open: guessing here could lose the ops below the base without anyone noticing. The store checks on open that the base begins where the log begins or later, and not past its end.
+
+**An archive must be of this log before a cut trusts it.** A cut skips the entries the archive already holds. So an archive that is ahead of the log decides which entries may leave the log without being copied. It is ahead only after a cut that stopped halfway, and then its last line came from this log. The store compares that line, byte for byte, with the same entry in the log, and refuses to cut if they differ or if the archive reaches past the end of the log. That catches an archive left behind by an earlier document of the same name. An archive that ends before the log begins is refused too: entries would be missing from it.
+
+**Opening a cut log.** The relay loads the base, builds its flags from it (`loggedFromSnapshot`, B3), and then reads and checks every op that is still in the log (`fromBase` in `relay.ts`). It refuses a base that holds another number of ops than it says, and a log that does not follow from it. The saved snapshot is used if it has the same version as the log at the same place. If not, the base is the snapshot. So on a cut log the relay always has a snapshot to send, and `buildSnapshot` starts from the base where it used to start from the first op.
+
+**Lines are copied, not written again.** The first version wrote every entry out again as JSON, for the archive and for the new log. That made a long run through the relay 20 to 40 percent slower, and writing the entries out was most of it: 637 ms for 320,000 entries against 174 ms for putting the same bytes on disk. The store now remembers at which byte of the log file each entry begins and copies the lines as bytes. Before any byte is copied, it checks on the file that both ends of the range are ends of lines. So a log file that was changed under a running relay is refused and never cut in the middle of a line. With this, three runs with the cut took 4 to 8 percent longer than without it on the large paste, and 7 to 22 percent longer on automerge-paper (`docs/BENCHMARKS.md`, "The cut").
+
+**What it guarantees.**
+
+- The archive followed by the log is every op the relay ever logged, each once, with its sequence number, in log order. That holds after any number of cuts, after a restart, and after a crash at any step above.
+- The base equals a snapshot of exactly the ops below it. Base plus log gives the same document as the whole log did.
+- A client gets the same document as before the cut. One that is behind the base is told to start over and keeps its unsent edits (B4). One that holds everything below the base gets plain ops, as before.
+- With the rule by bytes and factor `k`, the three files the relay reads (base, snapshot, log) stay within `2 + 2k` times the snapshot. That rule is built and switched off (Cris, 2026-12-22: "Keep it off until B8").
+
+**What it does not give.**
+
+- With today's rule by ops, what the relay reads is about half of what it was, not a few times the snapshot: 29,323 KB in place of 66,812 KB for the 320,000 character paste, and 31,073 KB in place of 56,240 KB for automerge-paper. The newest snapshot on disk was 271 KB and 1,218 KB then. The plan said so (`docs/SYSTEM-DESIGN.md`, 6.2). NFR7's target of about 6 times the snapshot needs the rule by bytes.
+- Disk in total still grows with the history, and by a little more than before: the bases and the archive's header are new.
+- The relay never reads the archive, so it never checks it either, apart from its header and its last line at each cut.
+- A log that was cut stays cut. Turning `cutLog` off stops further cuts and does not put the archive back.
+- A relay from before this change cannot open a log that was cut: the header says version 2. A version 1 log is still read, and becomes version 2 at its first cut.
+
+**Known limit, the same as in "Start over".** After a cut, clients that were away start over, and such a client holds the old ops only as a snapshot. If the relay loses all its files, those clients cannot give the document back to it. What protects a document is the relay's disk and its backup. The backup must now hold all five files.
+
+**Options turned down.**
+
+- Finish a half done cut when the log is opened. That makes opening write files, and a full disk would then stop a document from opening at all. Leaving the entries out in memory needs no write.
+- Close the store when a cut fails, as a failed append does. A failed cut leaves memory and disk in agreement, so the store can go on.
+- One file per stretch of the log, where a cut only moves whole files into an archive folder. It would save the rewrite of the log, but it is another layout than the plan's, and after the byte copy the rewrite is cheap.
+- Cut only at snapshots this relay process built itself. A document that is opened, edited a little and left takes one snapshot per visit, so it would never be cut.
+
+**Cost.** A cut reads one small piece of each end of the archive, writes the base once (the size of a snapshot), and copies each log line twice in its life: once into the archive, and about once more in rewrites, because each rewrite copies the part between two snapshots and those parts add up to about the whole log. In memory the relay holds what it held before, minus the entries that were cut. Opening a cut log costs one parse of the base, one of the snapshot, and one check per op still in the log.
+
+**Tests.**
+
+- `packages/server/test/store-contract.ts`, 5 new tests that every store must pass, written before the code: after a cut the rest reads the same, reading below the base throws, sequence numbers go on, the archive followed by the log is the whole log entry for entry, a cut that does not fit is refused, and a snapshot from before the cut counts as absent.
+- `packages/server/test/file-store.test.ts`, 21 new tests: the three files after a cut, a version 1 log, a crash after each step for a first cut and for a later one, an archive cut short at four places, failures of each write inside a running store, a line longer than one read of the archive's end, lines the store would write differently, a log file changed under the store, an archive of another log, and each kind of base and archive the store must refuse. A crash is staged by putting back the files a crash would have left.
+- `packages/server/test/log-cut.test.ts`, 21 tests on the relay with both stores: 20 random histories cut and checked against the ops that went in, a new relay on a cut log with every check still in force, cuts across three restarts, a failing cut, a cut that gets as far as the base, a snapshot that cannot be saved, a lost snapshot file, a base that is not of its log, and the size bound with the rule by bytes, checked after every batch.
+- `packages/server/test/sync-fuzz.test.ts`: the 300 seeds now run five times. Twice with logs that are never cut and with lost logs, as before. Twice with a snapshot every 8 ops, so the log is cut again and again: 1,967 cuts and 941 start overs in one run. Once with the default rule, where a log is cut as clients come and go: 784 cuts and 497 start overs. Every run ends with all clients equal, and the archive and the log together hold every op once. The runs that cut restart the relay but never lose its files, for the limit above.
+- Faults were planted one at a time: 23 in the file store, 14 in the relay. The tests caught 33 at once. For three they did not, a test was added or made stricter, and it catches them now. The last one is in a line that cannot be reached, a second check that a copy did not end early.
+
+**Not checked.** A real crash or power loss: the tests stage what one leaves, they do not kill a process in the middle of a write, and they cannot show what a disk does with a sync. Windows. A start over in a real browser. Cris's Mac. How long a relay stands still during one cut of a very large log: only the total over a run was measured.
 
 ## Tooling
 

@@ -93,7 +93,7 @@ the same code path as a slow network (Cris, 2026-12-21).
 | NFR4 | No edit is lost by a reload or a dropped link. | Every unacked op is in IndexedDB and is resent | Met, except a tab killed within milliseconds of a keystroke (`docs/DESIGN.md`, M6 limits) |
 | NFR5 | An acked op survives a relay crash. | The relay acks only after the batch is synced to disk | Met (`file-store.test.ts`, torn last line tests) |
 | NFR6 | A new client opens a large document fast. | Under 1 s to parse and load a 100,000 character document | 255 ms for automerge-paper from its snapshot (one run) |
-| NFR7 | What the relay reads to open a document grows with the document, not with its history. | Files read on open at most about 6 times the snapshot. Older history moves to an archive the relay never reads | Not met. Open replays the whole log: 53.2 MB of log for a 1.92 MB snapshot. Needs B9, then B5 |
+| NFR7 | What the relay reads to open a document grows with the document, not with its history. | Files read on open at most about 6 times the snapshot. Older history moves to an archive the relay never reads | Half met (B5, 2026-12-22). The log is cut and old history is in an archive the relay never reads. Open reads about half of what it did: 31,073 KB in place of 56,240 KB on automerge-paper. The 6 times needs the snapshot rule by bytes (B9), which is built and off until B8 |
 | NFR8 | The relay holds only open documents in memory. | A document with no client is unloaded | Met (`unloadIfEmpty` in `relay.ts`) |
 | NFR9 | Nobody without a link can read or write a document. | Every `hello` carries a valid token | Future. For the MVP the relay binds `127.0.0.1`, so it is safe on one machine and needs no auth |
 | NFR10 | A relay restart or a silent link heals by itself. | Client notices a silent link within 30 s and reconnects | Met on the client side (B2): a closed socket is retried (250 ms to 5 s), and a link that is silent for 30 s is closed and retried. The relay does not drop dead sockets yet (B15) |
@@ -193,7 +193,7 @@ sequenceDiagram
 | --- | --- | --- | --- | --- |
 | Op log | `<data>/<doc>.jsonl` | Header line, then `{seq, op}` per line | Every batch, synced before ack | On open, and for each welcome |
 | Snapshot | `<data>/<doc>.snapshot.json` | `{format, version, doc, seq, snapshot}` | Growth rule, join with nothing, last leave | On open, for a join with nothing |
-| Base and archive (after B5) | `<data>/<doc>.base.json`, `<data>/<doc>.archive.jsonl` | Base snapshot, and every log entry below it | At each cut | Base on open. The archive only by future version history |
+| Base and archive | `<data>/<doc>.base.json`, `<data>/<doc>.archive.jsonl` | Base snapshot, and every log entry below it | At each cut (B5) | Base on open. The archive only by future version history |
 | Browser queue | IndexedDB, per document | Local ops not yet acked | Each local op, batched per microtask | On page load |
 
 Why a file per document and not a database: one writer per document, and all access is "append at the end" or "read
@@ -315,22 +315,23 @@ today's rule, for `k` = 8, 4 and 2. The brief allowed about 10 percent, so the r
 with today's rule only halves the disk, as said above. Smaller ops (B8) are what would make the rule cheaper. What
 comes next is Cris's decision.
 
-How it works, in order:
+How it works, in order. Built in B5 (2026-12-22), with the first two steps the other way round than first planned
+here: the archive is written before the base, so the base on disk never speaks of ops that are not in the archive
+yet. The notes are in `docs/DESIGN.md`, "The cut".
 
-1. When a new snapshot S2 is taken and an older snapshot S1 exists, S1 is written as the base file
-   `<doc>.base.json` (temp file, sync, rename).
-2. The entries below `S1.seq` are appended to `<doc>.archive.jsonl` (synced). Then the log is rewritten with only the
-   entries from `S1.seq` on. The header gets `base: S1.seq`. Entries keep their
+1. When a new snapshot S2 is saved and an older snapshot S1 exists, the entries below `S1.seq` are appended to
+   `<doc>.archive.jsonl` (synced). An append skips every entry the archive already holds.
+2. S1 is written as the base file `<doc>.base.json` (temp file, sync, rename).
+3. The log is rewritten with only the entries from `S1.seq` on. The header gets `base: S1.seq`. Entries keep their
    absolute `seq`, so the welcome logic does not change. Temp file, sync, rename.
-3. On open, the relay loads the base, rebuilds its flags from the base runs (an ID in a run is an insert, any other ID
+4. On open, the relay loads the base, rebuilds its flags from the base runs (an ID in a run is an insert, any other ID
    below the base version is a delete), then replays only the log.
-4. A `hello` whose version is below the base for some agent gets a welcome with `startOver: true`, the newest
+5. A `hello` whose version is below the base for some agent gets a welcome with `startOver: true`, the newest
    snapshot and the ops after it (B4).
 
-Crash safety: a crash between steps 1 and 2 leaves the old full log and a base file. On open, a base whose seq is at
-or below the first log entry is fine, and the cut simply runs again next time.
-The archive keeps absolute seqs too, and an append skips any entry at or below the archive's last seq, so a crash
-between the archive append and the log rewrite never writes an entry twice.
+Crash safety: a crash after step 1 leaves the old base and the old full log, with an archive that is ahead of them.
+The cut simply runs again next time and adds nothing twice. A crash after step 2 leaves the new base and the old full
+log. On open the entries below the base are left out, and the next cut rewrites the log.
 
 **History is kept, not deleted (Cris, 2026-12-14).** Version history is a future requirement (FR12), so the cut must
 not make it impossible. In step 2, the entries below the base are not thrown away: they are appended to an archive
@@ -457,9 +458,11 @@ Cassandra or a CDN. They answer traffic and features Dipper does not have.
 | Disk full when saving a snapshot | Built (B1): after a failure the next try waits for 1,000 more logged ops, then twice that, up to 64,000 | None |
 | Link goes silent without closing | Built (B2): the client pings every 15 s, and closes and retries a socket on which nothing arrived for 30 s | The relay side is B15 |
 | Tab killed right after a keystroke | That keystroke may be lost (IndexedDB write is async) | Accepted limit |
-| Relay loses its log | A client with full history refills it. A client that began from a snapshot waits for one | After B5, only clients holding history past the base help (section 6.3) |
-| Client away longer than the base | Today the full log covers it. Start over is built (B4) and waits for the cut | B5 |
-| Snapshot file corrupt or mismatched | Treated as no snapshot and rebuilt from the log | After B5, a corrupt base is data loss: back it up |
+| Relay loses all its files | A client with the full history refills it. A client that began from a snapshot, or that started over, waits for one | Back the files up. Since the cut (B5) more clients hold old ops only as a snapshot (section 6.3) |
+| Client away longer than the base | It is told to start over and keeps its unsent edits (B4, on since B5) | A browser test of it |
+| Snapshot file corrupt or mismatched | Treated as no snapshot. The relay serves the base, or the whole log if it was never cut, and takes a new one | None |
+| Base file corrupt, missing or mismatched | The document does not open, and the relay says why. The archive holds every op below the base | A script that builds a base again from the archive |
+| Crash in the middle of a cut | Each of the three steps is safe to stop after (`docs/DESIGN.md`, "The cut") | A test that kills a real process, not only the files a crash leaves |
 | Frame from a client over 1 MiB | The relay closes the socket | Clients batch far below this. The limit is only on frames the relay reads |
 | Welcome for a huge document | Sent as one frame | B29: send it in parts. 1.92 MB for automerge-paper today, about 18 MB at the NFR24 target |
 | Two tabs as one agent | Refused with `agent-in-use`. Each page load makes a new agent | None |
@@ -661,7 +664,7 @@ binding (`docs/BENCHMARKS.md`). Three things do, in this order:
    designed after B28, the yardstick benchmark, so that it has a target taken from Yjs and Loro on the same
    machine.
 2. **The join message** (6.10, row 3). B29 sends the snapshot in parts and lets the page draw between parts.
-3. **What the relay reads on open** (NFR7). Already planned: B9, then B5.
+3. **What the relay reads on open** (NFR7). B5 cut it to about half. The rest needs the rule by bytes (B9, built and off).
 
 **Stretch, a design note only if Cris asks: keep no CRDT structure between merges.** Eg-walker keeps the plain
 text and the ops as they were typed, builds the CRDT structure only to merge edits that happened at the same time,

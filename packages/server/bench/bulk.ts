@@ -9,12 +9,17 @@
  *
  *   node packages/server/bench/bulk.ts [--sizes 20000,80000,320000] [--rounds 3] [--factors 2,4,8]
  *
+ * Then it runs each paste and the automerge-paper trace twice, with the log
+ * never cut and with the cut the relay makes by default, and prints what is
+ * on disk afterwards and how long a new relay takes to open the document
+ * (docs/BENCHMARKS.md, "The cut").
+ *
  * With --factors it also runs the largest paste and the automerge-paper trace
  * under today's snapshot rule and under the rule by bytes, once for each
  * factor, and prints how many snapshots were taken and how the log after the
  * last one compares with it (docs/BENCHMARKS.md, "Snapshot by bytes").
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Doc, PROTOCOL_VERSION, encode } from '@dipper/core'
@@ -141,7 +146,53 @@ const run = (ops: readonly Op[], algorithm: string, options: RelayOptions): Resu
 }
 
 /** The run with the median time of `rounds`. */
-const median = (once: () => Result): Result => Array.from({ length: rounds }, once).sort((x, y) => x.ms - y.ms)[rounds >> 1]!
+const median = <T extends { readonly ms: number }>(once: () => T): T => Array.from({ length: rounds }, once).sort((x, y) => x.ms - y.ms)[rounds >> 1]!
+
+interface Stored {
+  readonly ms: number
+  /** Bytes of each file when the run ended, with the sender still connected. */
+  readonly log: number
+  readonly snapshot: number
+  readonly base: number
+  readonly archive: number
+  /** Time for a new relay to open the document from these files, for a client that lacks nothing. Median of three. */
+  readonly openMs: number
+}
+
+/** Log `ops` as `run` does, then look at the files and time a new relay opening them. */
+const store = (ops: readonly Op[], algorithm: string, options: RelayOptions): Stored => {
+  const dir = mkdtempSync(join(tmpdir(), 'dipper-bench-'))
+  try {
+    const relay = new Relay(new FileStores(dir), options)
+    const hello = (agent: string, version: Record<string, number>): string => encode({ v: PROTOCOL_VERSION, algorithm, t: 'hello', doc: DOC, agent, version })
+    const sender = peer()
+    relay.receive(sender, hello('ann', {}))
+    const frames: string[] = []
+    for (let i = 0; i < ops.length; i += BATCH) frames.push(encode({ v: PROTOCOL_VERSION, algorithm, t: 'ops', ops: ops.slice(i, i + BATCH) }))
+    const start = performance.now()
+    for (const frame of frames) relay.receive(sender, frame)
+    const ms = performance.now() - start
+    const { version } = JSON.parse(sender.last) as { version: Record<string, number> }
+    // Closed with the sender in the document, so no snapshot is taken on the way out: the files are as the run left them.
+    relay.close()
+    const bytes = (name: string): number => statSync(join(dir, `${DOC}.${name}`), { throwIfNoEntry: false })?.size ?? 0
+    const sizes = { log: bytes('jsonl'), snapshot: bytes('snapshot.json'), base: bytes('base.json'), archive: bytes('archive.jsonl') }
+    const opens = Array.from({ length: 3 }, () => {
+      const openStart = performance.now()
+      const again = new Relay(new FileStores(dir), options)
+      const reader = peer()
+      // A client that holds every op: the welcome carries nothing, so the time is the opening alone.
+      again.receive(reader, hello('bob', version))
+      const openMs = performance.now() - openStart
+      if (!reader.last.includes('"t":"welcome"')) throw new Error('the relay did not open the document')
+      again.close()
+      return openMs
+    }).sort((x, y) => x - y)
+    return { ms, ...sizes, openMs: opens[1]! }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 const cell = (value: number): string => value.toLocaleString('en-US', { maximumFractionDigits: 0 }).padStart(12)
 
@@ -154,6 +205,22 @@ for (const size of sizes) {
   console.log(
     `${String(size).padStart(8)} ${cell(usual.ms)} ${cell((size / usual.ms) * 1000)} ${cell(bare.ms)} ${cell(usual.joinMs)} ${cell(usual.welcomeChars / 1024)} ${cell(usual.welcomeOps)}`,
   )
+}
+
+{
+  const workloads = [...sizes.map((size) => ({ name: `paste, ${size.toLocaleString('en-US')} ops`, ...makeOps(size) })), { name: 'automerge-paper, 259,778 ops', ...traceOps() }]
+  console.log(`\nThe cut, median of ${rounds}. Sizes are what is on disk when the run ends. "read on open" is the log, the snapshot and the base.`)
+  console.log(`${'workload'.padEnd(30)} ${'log'.padStart(8)} ${'ms'.padStart(12)} ${'log KB'.padStart(12)} ${'snapshot KB'.padStart(12)} ${'base KB'.padStart(12)} ${'read on open'.padStart(12)} ${'archive KB'.padStart(12)} ${'open ms'.padStart(12)}`)
+  for (const { name, ops, algorithm } of workloads) {
+    for (const { label, options } of [
+      { label: 'whole', options: { cutLog: false } },
+      { label: 'cut', options: {} },
+    ]) {
+      const r = median(() => store(ops, algorithm, options))
+      const kb = (bytes: number): string => cell(bytes / 1024)
+      console.log(`${name.padEnd(30)} ${label.padStart(8)} ${cell(r.ms)} ${kb(r.log)} ${kb(r.snapshot)} ${kb(r.base)} ${kb(r.log + r.snapshot + r.base)} ${kb(r.archive)} ${cell(r.openMs)}`)
+    }
+  }
 }
 
 if (factors.length > 0) {

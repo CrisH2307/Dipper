@@ -69,7 +69,8 @@ open documents in memory (NFR8). A busy minute is 10 people typing about 5 chara
 about 500 frames a second out, each a few hundred bytes. That is tens of KB a second at the very most, and well under
 1 GB of traffic a month in real use. Disk: the automerge-paper trace makes 53 MB of log for a 1.92 MB snapshot
 (`docs/SYSTEM-DESIGN.md`, NFR7), a far heavier history than a friends' document. A 1 GB disk is plenty for the first
-year, and B5 (cut the log) caps growth later.
+year. B5 (cut the log) does not cap the disk: old history moves to an archive file and stays. It cuts what the relay
+reads to open a document.
 
 On 2026-12-21 Cris set 100 people in one document as the next target after the MVP (`docs/SYSTEM-DESIGN.md`, NFR23
 and section 6.12). The guess above stays the first year's load. Section 3.4 says what 100 people means on free

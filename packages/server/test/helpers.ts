@@ -1,6 +1,10 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, fugueMaxIntegrate, mulberry32, randInt } from '@dipper/core'
 import type { Integrate, Op, ServerMessage } from '@dipper/core'
 import type { Connection } from '../src/relay.ts'
+import type { LogEntry, OpLogStore } from '../src/store/types.ts'
 
 /** A connection that records what the relay sends. */
 export class Conn implements Connection {
@@ -42,4 +46,40 @@ export const history = (seed: number, edits = 120, integrate: Integrate = fugueM
   const reference = new Doc('reference', { integrate })
   reference.applyAll(ops)
   return { ops, reference }
+}
+
+/** A store that hands every call on to `log`, with the calls in `replace` put in place of its own. For tests that make one call fail or watch it. */
+export const passOn = (log: OpLogStore, replace: Partial<OpLogStore> = {}): OpLogStore => {
+  const passed: OpLogStore = {
+    docName: log.docName,
+    algorithm: log.algorithm,
+    get size() {
+      return log.size
+    },
+    get base() {
+      return log.base
+    },
+    append: (ops) => log.append(ops),
+    readFrom: (seq) => log.readFrom(seq),
+    bytesFrom: (seq) => log.bytesFrom(seq),
+    saveSnapshot: (saved) => log.saveSnapshot(saved),
+    loadSnapshot: () => log.loadSnapshot(),
+    cutBelow: (base) => log.cutBelow(base),
+    loadBase: () => log.loadBase(),
+    saveRecord: (record) => log.saveRecord(record),
+    loadRecord: () => log.loadRecord(),
+    close: () => log.close(),
+  }
+  return Object.assign(passed, replace)
+}
+
+/** The entries of an archive file, checked line by line: a header, then one entry per line, each ending in a newline. */
+export const readArchive = (dir: string, docName: string): LogEntry[] => {
+  const file = join(dir, `${docName}.archive.jsonl`)
+  if (!existsSync(file)) return []
+  const text = readFileSync(file, 'utf8')
+  expect(text.endsWith('\n'), 'the archive ends in a newline').toBe(true)
+  const [header, ...lines] = text.slice(0, -1).split('\n')
+  expect(JSON.parse(header!)).toMatchObject({ format: 'dipper-archive', doc: docName })
+  return lines.map((line) => JSON.parse(line) as LogEntry)
 }

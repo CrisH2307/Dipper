@@ -630,3 +630,40 @@ Also in this PR: Cris's Mac numbers for the relay benchmark (`docs/BENCHMARKS.md
 Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. The random network test ran its 300 seeds two more times with a base that moves at random points: the base moved 1,776 times, 1,554 clients started over, and all clients ended equal each time. Ten planted faults: nine were caught, and a test was added for the tenth.
 
 Not checked here: the caret and the editor after a start over in a real browser. The browser tests cannot make the relay tell a tab to start over until B5 cuts a log for real.
+
+## The relay cuts old edits out of its log, B5 (2026-12-22)
+
+What changes for a person using Dipper: a large document opens faster on the relay. A tab that was away for a long time may now be told to start over, which keeps what it typed (built in B4, switched on by this). Nothing is deleted.
+
+What it is for: the relay kept every edit ever made in one file per document and read all of it to open the document. Now it keeps two saved copies of the document, the newest and the one before. The one before is called the base. The edits older than the base move to an archive file, and the log begins at the base.
+
+What was built:
+
+- The store can cut a log (`cutBelow`). Per document there are two new files: `<doc>.base.json` and `<doc>.archive.jsonl`. The archive is only ever added to.
+- A cut has three steps: add to the archive, put the base in place, write the log again. It is safe to stop after each. A crash in the middle loses nothing, and the next cut finishes the job without writing an edit twice.
+- The relay cuts each time it has saved a new copy and there was one before. It opens a cut log from the base and checks every edit that is still in the log.
+- A base that is missing or damaged stops the document from opening, with a message that says why. It is not guessed around, because that could lose edits without anyone noticing.
+- `npm run bench:relay` prints a second table: what is on disk and how long a document takes to open, with and without the cut.
+
+It differs from the brief in two points, on purpose:
+
+1. The brief wrote the base first and the archive second. The archive is written first here. So the base on disk never speaks of edits that are not in the archive yet. The reasons are in `docs/DESIGN.md`, "The cut".
+2. A cut moves lines from file to file as they are, and does not write each edit out again. The first version did write them out, and that made a long run 20 to 40 percent slower.
+
+Measured here, three runs (`docs/BENCHMARKS.md`, "The cut"):
+
+- What the relay reads to open the 320,000 character paste: 29,323 KB, was 66,812 KB. For the long editing session (automerge-paper): 31,073 KB, was 56,240 KB.
+- Time to open: 424 to 566 ms, was 1,245 to 1,564 ms. For automerge-paper 485 to 630 ms, was 915 to 1,138 ms.
+- The cut makes a long run 4 to 8 percent slower for the paste and 7 to 22 percent for automerge-paper.
+
+What it does not do: it cuts what the relay reads to about half, not to a few times the size of the document. The plan said so. The rest needs the snapshot rule by bytes (B9), which is built and off until B8, as Cris decided. Disk in total does not shrink: the old edits are in the archive.
+
+Three things to know:
+
+- The backup of a document is now five files, not three. The base cannot be left out.
+- A relay from before this change cannot open a log that was cut.
+- The limit from B4 is real now: tabs that started over hold the old edits only as one saved copy. If the relay loses all its files, they cannot give the document back. The relay's disk and its backup protect a document.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. The random network test runs its 300 seeds five times now, three of them with cuts: 1,967 cuts and 941 start overs in one run, and all clients ended equal each time. 37 faults were planted in the new code: 33 were caught at once, a test was added or made stricter for three, and one is in a line that cannot be reached.
+
+Not checked here: a real crash or power loss. The tests put back the files a crash would leave, they do not kill a process in the middle of a write. Windows. A start over in a real browser. Any other machine.
