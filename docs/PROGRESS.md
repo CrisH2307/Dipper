@@ -861,3 +861,27 @@ Not checked: a browser tab. Cris's Mac. No test checks the memory fix itself: `n
 
 Changed from the plan: B29 is three PRs (the core, then the wire with the relay and the page, then the measurement with 1,000,000 characters).
 
+## A large document in parts, step 2: the relay and the page, B29 (2026-12-23)
+
+What changes for a person using Dipper: a large document no longer freezes the page while it opens. The status line says "Syncing, loading 3 of 12" and counts up. A small document opens as before.
+
+What was built:
+
+- Protocol version 8. A join message (`welcome`) for a large snapshot says how many parts follow. Each part is a message of its own (`welcome-part`) of about 256 KiB.
+- The relay sends one part per step, so other clients are served in between. Edits of others that come during the parts wait and go out after the last part.
+- The page loads the parts into a new document. The one on screen takes it over at the end, so a half loaded text is never shown. What is typed during the load is kept and sent afterwards.
+- If the connection drops between two parts, or a part is wrong, the page asks again from the start.
+
+After merging: restart `npm run dev` and reload open tabs, because the protocol version changed. No file in `./data` changes.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: a snapshot in parts, step 2"), on the made up document of 200,000 characters, relay and client in one Node process: 44 parts of at most 239 KB. The longest pause in the client is 29 to 44 ms, was 655 to 733 ms. The total work is the same, about 0.7 s. On the relay a join to an open document is one step of 5 to 6 ms and 43 steps of about 1 ms, was one step of 66 to 71 ms.
+
+Found while testing: the page counted edits of others that came during the parts as its own unsent edits, and sent them back. Fixed before the PR. A new test over a real socket had a race of its own (it did not wait for the snapshot file). Fixed too.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 57 faults planted: 55 caught, 2 change nothing that can be seen (both only free memory or skip work sooner).
+
+Not checked: a browser tab (only GitHub runs the browser tests). 1,000,000 characters, which is step 3. Cris's Mac. A slow network.
+
+Known limits: one paste of 1,000,000 characters is one run and still comes in one message. The first client to open a closed large document still waits for the relay to read the log (365 to 475 ms here), with or without parts.
+
+Not as the brief says: the tests for this step were written after its code, not before. The `welcome` keeps the head of the snapshot and the ops after it. Why is in `docs/DESIGN.md`, "Part 2 of 3".
