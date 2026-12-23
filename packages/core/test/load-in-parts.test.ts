@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Doc } from '../src/index.ts'
+import { Doc, rgaIntegrate } from '../src/index.ts'
 import type { Op, Snapshot, SnapshotRun, TextChange } from '../src/index.ts'
 import { LinearStore } from '../src/store/linear.ts'
 import { SeqSet } from '../src/snapshot.ts'
@@ -217,6 +217,29 @@ describe('start over from a document that was loaded in parts', () => {
     const doc = new Doc('client')
     expect(() => doc.startOverFrom(new Doc('other'))).toThrow(/same agent/)
     expect(() => doc.startOverFrom(doc)).toThrow(/from itself/)
+  })
+
+  it('makes an empty document of the same agent, ordering rule and store, to load into', () => {
+    let made = 0
+    const doc = new Doc('client', {
+      integrate: rgaIntegrate,
+      store: () => {
+        made++
+        return new LinearStore()
+      },
+    })
+    doc.insert(0, 'typed here')
+    const fresh = doc.blank()
+    expect(made).toBe(2)
+    expect([fresh.agent, fresh.algorithm, fresh.text(), fresh.version()]).toEqual(['client', 'rga', '', {}])
+    expect(fresh).not.toBe(doc)
+    // It is one the document accepts to start over from.
+    const source = new Doc('writer', { integrate: rgaIntegrate })
+    source.insert(0, 'from the relay')
+    fresh.loadSnapshot(source.snapshot())
+    expect(doc.startOverFrom(fresh)).toBe(true)
+    expect(doc.text()).toContain('from the relay')
+    expect(doc.text()).toContain('typed here')
   })
 })
 

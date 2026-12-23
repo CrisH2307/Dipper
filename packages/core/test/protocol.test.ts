@@ -158,8 +158,8 @@ describe('protocol', () => {
     expect(MAX_OPS_PER_FRAME).toBeGreaterThanOrEqual(500)
   })
 
-  it('is version 7: a number is never used for two forms', () => {
-    expect(PROTOCOL_VERSION).toBe(7)
+  it('is version 8: a number is never used for two forms', () => {
+    expect(PROTOCOL_VERSION).toBe(8)
   })
 
   it('refuses a frame of the version before, whatever it holds', () => {
@@ -217,6 +217,37 @@ describe('protocol', () => {
     expect(codeOf(JSON.stringify(bare))).toBe('bad-message')
     // Absent means no. Any other value is not a message this protocol has.
     for (const startOver of [false, null, 1, 'yes']) expect(codeOf(JSON.stringify({ ...welcome, startOver })), String(startOver)).toBe('bad-message')
+  })
+
+  it('says how many parts follow only in a welcome whose snapshot has no runs', () => {
+    const d = new Doc('ann')
+    d.insert(0, 'hi')
+    const head = { ...d.snapshot(), runs: [] }
+    const welcome = { ...base, t: 'welcome', doc: 'notes', version: d.version(), ops: [], meta: { title: null }, snapshot: head, parts: 3 }
+    expect(decode(JSON.stringify(welcome))).toEqual(welcome)
+    expect(decode(JSON.stringify({ ...welcome, startOver: true }))).toEqual({ ...welcome, startOver: true })
+    expect(codeOf(JSON.stringify({ ...welcome, parts: 1 }))).toBe('ok')
+    // With the runs in the welcome there is nothing left to send in parts.
+    expect(codeOf(JSON.stringify({ ...welcome, snapshot: d.snapshot() }))).toBe('bad-message')
+    const { snapshot: _snapshot, ...bare } = welcome
+    expect(codeOf(JSON.stringify(bare))).toBe('bad-message')
+    for (const parts of [0, -1, 1.5, '3', null, true]) expect(codeOf(JSON.stringify({ ...welcome, parts })), String(parts)).toBe('bad-message')
+  })
+
+  it('carries a part of a snapshot with its place in the row, and leaves the check of the runs to the load', () => {
+    const d = new Doc('ann')
+    d.insert(0, 'hi')
+    const part = { ...plain, t: 'welcome-part', index: 0, runs: d.snapshot().runs }
+    expect(decode(JSON.stringify(part))).toEqual(part)
+    expect(codeOf(JSON.stringify({ ...part, index: 7 }))).toBe('ok')
+    for (const index of [-1, 0.5, '0', null]) expect(codeOf(JSON.stringify({ ...part, index })), String(index)).toBe('bad-message')
+    for (const runs of [[], null, 'runs', { 0: 'x' }]) expect(codeOf(JSON.stringify({ ...part, runs })), JSON.stringify(runs)).toBe('bad-message')
+    const { index: _index, ...noIndex } = part
+    expect(codeOf(JSON.stringify(noIndex))).toBe('bad-message')
+    // Like every frame but the handshake, it names no algorithm.
+    expect(codeOf(JSON.stringify({ ...part, algorithm: 'fuguemax' }))).toBe('bad-message')
+    // A run of the wrong shape passes here. `Doc.beginLoad` refuses it when it is loaded.
+    expect(codeOf(JSON.stringify({ ...part, runs: [{ agent: 'ann' }] }))).toBe('ok')
   })
 
   it('carries presence with a caret or with null for leaving', () => {

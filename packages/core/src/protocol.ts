@@ -4,7 +4,7 @@ import type { PresenceState } from './presence.ts'
 import { assertRunShape, packOps, runLength, unpackRun } from './run.ts'
 import type { OpRun } from './run.ts'
 import { assertSnapshotShape } from './snapshot.ts'
-import type { Snapshot } from './snapshot.ts'
+import type { Snapshot, SnapshotRun } from './snapshot.ts'
 import type { Op, Version } from './types.ts'
 
 /**
@@ -35,8 +35,9 @@ import type { Op, Version } from './types.ts'
  * 5 since a client can ask for a sign of life: `ping` and `pong` exist.
  * 6 since a client that was away too long is told to start over: a welcome may carry `startOver`.
  * 7 since ops are sent as runs, and only `hello` and `welcome` name the algorithm.
+ * 8 since a large snapshot is sent in parts: a welcome may carry `parts`, and `welcome-part` exists.
  */
-export const PROTOCOL_VERSION = 7
+export const PROTOCOL_VERSION = 8
 
 /**
  * Most ops the relay reads from one frame of a client. A run is short however
@@ -121,6 +122,27 @@ export interface WelcomeMessage extends Envelope {
    * them (`Doc.startOver`). Never set without a snapshot.
    */
   readonly startOver?: true
+  /**
+   * Set when the snapshot is too large for one frame. The `snapshot` of this
+   * welcome then has no runs: they follow in this many `welcome-part`
+   * messages, in document order. Until the last of them the relay sends this
+   * client nothing else but a `pong` or an `error`, and the client is not
+   * live. `ops` are, as always, the ops after the snapshot: the client applies
+   * them after the last part. Never set without a snapshot.
+   */
+  readonly parts?: number
+}
+
+/**
+ * Some runs of the snapshot of a `welcome` that named `parts`. `index` counts
+ * from 0, and the parts arrive in order. `decode` checks only that `runs` is
+ * a list that is not empty: the runs are checked where they are loaded
+ * (`Doc.beginLoad`), against the snapshot they belong to.
+ */
+export interface WelcomePartMessage extends Frame {
+  readonly t: 'welcome-part'
+  readonly index: number
+  readonly runs: readonly SnapshotRun[]
 }
 
 export interface OpsMessage extends Frame {
@@ -185,7 +207,7 @@ export interface PongMessage extends Frame {
 }
 
 export type ClientMessage = HelloMessage | OpsMessage | PresenceMessage | MetaMessage | DeleteMessage | PingMessage
-export type ServerMessage = WelcomeMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage | MetaMessage | PongMessage
+export type ServerMessage = WelcomeMessage | WelcomePartMessage | OpsMessage | AckMessage | ErrorMessage | PresenceMessage | MetaMessage | PongMessage
 export type Message = ClientMessage | ServerMessage
 
 /** Thrown by `decode`. `code` is what the relay reports back before closing. */
@@ -244,6 +266,37 @@ const isMeta = (v: unknown): v is DocMeta => {
   return title === null || (typeof title === 'string' && cleanTitle(title) === title)
 }
 
+/** A snapshot whose runs take more than about this many bytes as JSON is sent in parts of about this size. */
+export const WELCOME_PART_BYTES = 256 * 1024
+
+/** About how many bytes a run takes as JSON. A guess from its lengths: text that is not ASCII takes more. */
+const runWeight = (run: SnapshotRun): number =>
+  100 + run.agent.length + run.text.length + 3 * run.deleted.length + (run.originLeft === null ? 0 : 30 + run.originLeft.agent.length) + (run.originRight === null ? 0 : 30 + run.originRight.agent.length)
+
+/**
+ * Cut the runs of a snapshot into parts of about `maxBytes` each, in order,
+ * for a `welcome` in parts. Null when all of them fit in one part: the
+ * snapshot is then sent whole. A run is never cut, so a part can be larger
+ * than `maxBytes` by one run.
+ */
+export const welcomeParts = (runs: readonly SnapshotRun[], maxBytes = WELCOME_PART_BYTES): SnapshotRun[][] | null => {
+  if (!(maxBytes > 0)) throw new RangeError(`a part of ${maxBytes} bytes cannot hold a run`)
+  const parts: SnapshotRun[][] = []
+  let part: SnapshotRun[] = []
+  let weight = 0
+  for (const run of runs) {
+    part.push(run)
+    weight += runWeight(run)
+    if (weight >= maxBytes) {
+      parts.push(part)
+      part = []
+      weight = 0
+    }
+  }
+  if (part.length > 0) parts.push(part)
+  return parts.length > 1 ? parts : null
+}
+
 /** One frame as text. Ops are packed into runs, and only the handshake names the algorithm. */
 export const encode = (message: Message): string => {
   if (message.t === 'hello') return JSON.stringify(message)
@@ -282,8 +335,11 @@ export const decode = (raw: string, maxOps = Number.POSITIVE_INFINITY): Message 
           isRuns(m.ops, maxOps) &&
           isMeta(m.meta) &&
           (m.snapshot === undefined || isSnapshot(m.snapshot)) &&
-          (m.startOver === undefined || (m.startOver === true && m.snapshot !== undefined))
-        : m.t === 'ops'
+          (m.startOver === undefined || (m.startOver === true && m.snapshot !== undefined)) &&
+          (m.parts === undefined || (Number.isInteger(m.parts) && (m.parts as number) >= 1 && m.snapshot !== undefined && (m.snapshot as Snapshot).runs.length === 0))
+        : m.t === 'welcome-part'
+          ? Number.isInteger(m.index) && (m.index as number) >= 0 && Array.isArray(m.runs) && m.runs.length > 0
+          : m.t === 'ops'
           ? isRuns(m.ops, maxOps)
           : m.t === 'ack'
             ? isVersion(m.version)
