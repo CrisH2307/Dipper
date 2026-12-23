@@ -782,3 +782,28 @@ Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 30 fa
 Not checked: a browser tab (the numbers are from Node). Cris's Mac. Many writers typing at the same moment, where runs stay short.
 
 Changed from the plan: part 3 is two PRs, this one and the relay's store. Four small points of the plan were not built because nothing needs them since the wire step hands ops, not runs, to the code behind it: the waiting buffer as runs, `startOver` and `applyAll` taking runs, the sync client sending from `runsSince`, and the relay's check per run. The reasons are in `docs/DESIGN.md`, "Built so far".
+
+## Smaller edits, part 3, second step: the relay keeps its copy as runs, B34 (2026-12-23)
+
+What changes for a person using Dipper: nothing to see. The relay needs far less memory for a long document, and opens it faster.
+
+What it is for: the relay keeps the log of every open document in memory. It kept one object per edit there. Now it keeps runs, like the document does since the step before.
+
+What was built:
+
+- `HeldOps`: what a store holds in memory, as runs of at most 4,096 edits each.
+- `runsFrom` on the store, next to `readFrom`. The relay uses it to pick what a client lacks, to build snapshots and to check a log when it opens it, without one object per edit.
+- No file on disk changes in this step.
+
+Measured (`docs/BENCHMARKS.md`, "Measured: the relay's copy as runs"):
+
+- An open log of the long test document: 2.68 MB of memory, was 90.19.
+- A new relay opens a long document in about half the time.
+- The long test document through the relay: about 1.4 times faster.
+- A paste of 320,000 characters: about 17 percent slower in one table of the benchmark, the same in the other. Why the two differ was not found.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test`, `npm run fuzz`. 39 faults planted: 34 caught at once, 1 after a test was added, 4 change nothing that can be seen.
+
+Not checked: many documents open at once. Cris's Mac. Windows.
+
+Changed from the plan: the relay still checks one edit at a time. The check per run is not built, because a frame reaches the relay as edits, not as runs, and the check is cheap next to the write to disk.
