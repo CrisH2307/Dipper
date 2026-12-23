@@ -1057,3 +1057,17 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (75 files, 1,187 tests
 Not checked: the benchmarks were not run again. They start the relay without limits, where this change adds one comparison per message. A browser. Your Mac. A relay behind a real proxy.
 
 What comes next: dropping connections that went silent (B15).
+
+## B15: drop sockets that went silent (2026-12-23)
+
+On top of B14.
+
+What changes for a person using Dipper: when someone's phone falls asleep or loses its signal, their caret leaves everyone else's screen within about a minute. Before, it stayed until the relay was restarted.
+
+What was built: every 30 seconds the relay asks each connection for a sign of life. One that showed none since the last round is cut off. A browser answers by itself, so the page did not change. Anything a client sends counts as a sign of life, so a page in the middle of a large paste is not cut off.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (76 files, 1,195 tests passed, 1 skipped as before). 14 faults planted: 12 caught, and the other two led to a truer test (a socket that reads nothing at all) and one new test.
+
+Not checked: a real phone, a browser, your Mac. The tests use rounds of 25 to 300 ms. The real 30 seconds were not waited for.
+
+What comes next: B16, sharing from your Mac. It installs and sets things up on your Mac, so it starts only with your yes.
