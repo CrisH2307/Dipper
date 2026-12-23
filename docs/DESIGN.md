@@ -1216,6 +1216,24 @@ Cost, measured on the 200,000 character document with a real relay and a real sy
 
 Tests: `packages/core/test/welcome-parts.test.ts` and `protocol.test.ts` (the cut, the two messages), `packages/server/test/welcome-parts.test.ts` (the relay: the count, the order, held frames, `pong`, a client that leaves, an error, start over, a small snapshot), `packages/client/test/sync.test.ts`, "a large document that arrives in parts" (the page: nothing on screen before the end, a socket closed after part 2 of 5, typing during the parts, ops during the parts, five kinds of wrong frame, start over), `packages/server/test/integration.test.ts` (a real socket), and two runs of 300 seeds in `sync-fuzz.test.ts` where every snapshot of two runs or more comes one run a part, with edits, drops, offline spells and restarts between two parts: 1,442 loads begun and 591 finished in the first.
 
+### Part 3 of 3: the measurement (`packages/server/bench/join.ts`)
+
+`npm run bench:join` opens a made up document through a real relay and a real sync client in one program, and times every step on both sides (`docs/BENCHMARKS.md`, "Measured: a snapshot in parts, step 3"). Choices in the script, each with its reason:
+
+- **The client is bound to a CodeMirror editor state.** The last step of a join hands the whole text to the editor, and for a large document that is the longest step. Without the editor the number would be too kind.
+- **The document is left on disk as one that was closed twice.** A relay that opens a document reads the snapshot and the log after the base. A log that was never cut would make the `hello` to a closed document look worse than it is for a document in use.
+- **"Before" is the same code with parts switched off** (`welcomePartBytes: Infinity`). That is how every version before protocol 8 sent a snapshot, and it runs on the same machine in the same minute.
+- **Relay and client share one process, so the garbage collector is run between the relay opening the document and the client's first step.** Otherwise a pause for the relay's garbage is counted as a pause of the page.
+
+What the numbers say for 1,000,000 characters, on this machine: the longest step of the page goes from about 3 s to 42 to 58 ms. The work itself does not get shorter: 2.6 to 3.4 s in the client. So the page stays usable while a large document opens, and NFR24 ("usable in under 2 s") is not met yet. The brief's 50 ms for a single step is met on most joins and missed on some.
+
+What is left, in the order the numbers give:
+
+1. **The store takes a loaded snapshot one item at a time.** About 3 s of the client's work for 1,000,000 characters. A snapshot already groups items into runs, and the tree store keeps runs. Handing it whole runs is the next step.
+2. **The snapshot form is 51.9 bytes per character.** Short names and no text for deleted characters would cut the transfer and the 0.4 to 0.5 s of `JSON.parse`. It changes a stored format (the snapshot file, the base, the offline copy in the browser), so it needs its own brief.
+3. **The relay reads the whole snapshot and base to open a document:** 1.1 to 1.5 s for this one. Only the first client after the document was closed pays it.
+4. **The last step of a join gives the editor the whole text at once:** 42 to 47 ms here. It cannot be cut while the editor takes its text in one transaction.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.
