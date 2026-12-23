@@ -18,7 +18,7 @@ import each other. `imports.test.ts` in each package's `test` folder fails when 
 
 | Name | File | Between |
 | --- | --- | --- |
-| `Doc` | `packages/core/src/doc.ts` | Everything and the document: `insert`, `delete`, `apply`, `applyAll`, `onChange`, `onSettled`, `snapshot`, `loadSnapshot`, `startOver`, `opsSince`, `runsSince`, `anchorAt`, `posOfAnchor` |
+| `Doc` | `packages/core/src/doc.ts` | Everything and the document: `insert`, `delete`, `apply`, `applyAll`, `onChange`, `onSettled`, `snapshot`, `loadSnapshot`, `beginLoad`, `startOver`, `startOverFrom`, `opsSince`, `runsSince`, `anchorAt`, `posOfAnchor` |
 | `Integrate` | `packages/core/src/integrate/types.ts` | `Doc` and an ordering (`fuguemax.ts`, `rga.ts`) |
 | `ItemStore` | `packages/core/src/store/types.ts` | `Doc`, an ordering, and a store (`tree.ts`, `linear.ts`) |
 | `OpLogStore`, `OpLogStores` | `packages/server/src/store/types.ts` | The relay and where it saves (`file.ts`, `memory.ts` for tests) |
@@ -82,6 +82,7 @@ it. "None" means the note does not say it yet.
 | The cut writes the log again packed | `server/src/store/lines.ts` (`packedLines`), `store/file.ts` (`writePacked`, `newest`), `store/memory.ts` | Ops as runs | "Part 4 of 4": "What it guarantees" | "Cost" | "Tests" |
 | Carets as character IDs | `presence.ts` | M6, Presence | "Why carets are character IDs and not indexes" | None | None |
 | Undo and redo | `undo.ts` | Undo | "What it guarantees" | "Cost" | "Tests" |
+| A snapshot loaded in parts | `doc.ts` (`beginLoad`, `startOverFrom`), `snapshot.ts` (`RunCheck`, `SeqSet`), `store/tree.ts` (`text`, `inOnePiece`) | A snapshot in parts (B29) | "Part 1 of 3": "What it guarantees" | "Cost" | "Tests" |
 | Start over from a snapshot | `doc.ts` (`startOver`) | Start over | "What it guarantees" | "Cost" | "Tests" |
 | Cutting the log (in `server/src`, not the core) | `store/file.ts` (`cutBelow`), `relay.ts` (`cut`, `fromBase`) | The cut | "What it guarantees" | "Cost" | "Tests" |
 | Fuzzer and shrinker | `sim/` | M2 | "What a run checks" | "Measured cost" | "The fuzzer is tested against planted bugs" |

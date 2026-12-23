@@ -829,7 +829,9 @@ after B10, B28 and B29 join phase 2, and B30 to B32 are held until B27 says they
 
 ## B29. Send the join message in parts
 
-- **Branch:** `feat/welcome-parts`
+- **Branch:** `feat/welcome-parts`. Built as three PRs, each on the one before: `feat/welcome-parts` (the core
+  loads a snapshot in parts), `feat/welcome-parts-wire` (protocol, relay and page), `feat/welcome-parts-bench`
+  (the measurement). The design is `docs/DESIGN.md`, "A snapshot in parts (B29)".
 - **Goal:** NFR24. A very large document must not arrive as one frame that the page parses in one go
   (`docs/SYSTEM-DESIGN.md`, 6.13 and 6.7).
 - **Design:** the relay sends a `welcome` whose snapshot is larger than a limit (start with 256 KiB, set with
