@@ -12,7 +12,7 @@ import { indexedDbDocList, indexedDbStorage } from './indexeddb-storage.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
 import { showStartPage } from './start-page.ts'
-import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
+import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText, slowConnectText } from './status.ts'
 import { SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
 import type { SyncStatus } from './sync.ts'
@@ -183,6 +183,10 @@ if (isStartPage(location.search)) {
       showCarets()
     },
     onTitle: showTitle,
+    // A large document comes in parts. The pill says how far it is, until the status changes to live.
+    onLoading: (done, of) => {
+      statusPill.textContent = loadingText(done, of)
+    },
     onStartOver: () => {
       // The editor was handed the whole text anew, which leaves a caret at an edge. Every character is still in
       // the document under its ID, so the selection goes back to the characters it sat after.

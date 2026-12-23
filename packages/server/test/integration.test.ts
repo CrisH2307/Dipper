@@ -109,8 +109,8 @@ describe('relay over real WebSockets', () => {
     return dir
   }
 
-  const start = async (dataDir = tempDir()): Promise<{ server: RunningServer; url: string; dataDir: string }> => {
-    const server = await startServer({ port: 0, dataDir, onError: (error) => serverErrors.push(error) })
+  const start = async (dataDir = tempDir(), welcomePartBytes?: number): Promise<{ server: RunningServer; url: string; dataDir: string }> => {
+    const server = await startServer({ port: 0, dataDir, onError: (error) => serverErrors.push(error), ...(welcomePartBytes === undefined ? {} : { welcomePartBytes }) })
     servers.push(server)
     return { server, url: `ws://127.0.0.1:${server.port}`, dataDir }
   }
@@ -167,6 +167,40 @@ describe('relay over real WebSockets', () => {
     if (welcome.t !== 'welcome') throw new Error(`expected a welcome, got ${JSON.stringify(welcome)}`)
     return [...welcome.ops]
   }
+
+  it('sends a large document to a new client in parts over a real socket, and the client ends with all of it', async () => {
+    // Parts of about 300 bytes, so a document of 40 runs comes in many parts.
+    const { url, dataDir } = await start(tempDir(), 300)
+    const writer = peer(url, 'writer')
+    await live(writer)
+    for (let i = 0; i < 40; i++) writer.doc.insert(0, `word${i} `)
+    await waitFor('the relay to hold what the writer typed', () => writer.client.pending === 0)
+    // The last client leaves, so the relay saves a snapshot. The next client to come gets it.
+    writer.client.stop()
+    await waitFor('the relay to save a snapshot', () => existsSync(join(dataDir, 'notes.snapshot.json')))
+    const watcher = await raw(url)
+    watcher.hello('watcher')
+    const welcome = await watcher.message(0)
+    if (welcome.t !== 'welcome') throw new Error(`expected a welcome, got ${JSON.stringify(welcome)}`)
+    expect(welcome.parts).toBeGreaterThan(5)
+    expect(welcome.snapshot?.runs).toEqual([])
+    await waitFor('every part to arrive', () => watcher.messages.length === 1 + welcome.parts!)
+    expect(watcher.messages.slice(1).map((m) => (m.t === 'welcome-part' ? m.index : m.t))).toEqual(Array.from({ length: welcome.parts! }, (_, i) => i))
+
+    const loadings: [number, number][] = []
+    const doc = new Doc('reader')
+    const reader = new SyncClient({ url, docName: 'notes', doc, retry: { baseMs: 5, maxMs: 40 }, onLoading: (done, of) => loadings.push([done, of]) })
+    peers.push({ doc, client: reader, statuses: [] })
+    reader.start()
+    await waitFor('the reader to go live', () => reader.status === 'live')
+    expect(doc.text()).toBe(writer.doc.text())
+    expect(doc.itemIds()).toEqual(writer.doc.itemIds())
+    expect(loadings).toEqual(Array.from({ length: welcome.parts! + 1 }, (_, done) => [done, welcome.parts!]))
+    // From here on it is a client like any other: what it types reaches the relay.
+    doc.insert(0, 'more ')
+    await waitFor('the relay to hold what the reader typed', () => reader.pending === 0)
+    expect(serverErrors).toEqual([])
+  })
 
   it('listens on loopback by default and answers a hello with a welcome', async () => {
     const { server, url } = await start()
