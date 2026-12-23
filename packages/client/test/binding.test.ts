@@ -3,7 +3,7 @@ import type { Transaction, TransactionSpec } from '@codemirror/state'
 import { describe, expect, it, vi } from 'vitest'
 import { Doc, fugueMaxIntegrate, mulberry32, pick, randInt, rgaIntegrate } from '@dipper/core'
 import type { Integrate, Op } from '@dipper/core'
-import { bindDoc, bindingExtension, countCodePoints, fromDoc, localEdits, offsetOfCodePoint, toText } from '../src/binding.ts'
+import { bindDoc, bindingExtension, countCodePoints, fromDoc, localEdits, offsetOfCodePoint, setReadOnly, toText } from '../src/binding.ts'
 import type { Binding } from '../src/binding.ts'
 import { exchange } from './exchange.ts'
 import { codePointCount, toWellFormed } from '../src/text/codepoints.ts'
@@ -517,6 +517,73 @@ describe('two editors', () => {
       }
     })
   }
+})
+
+describe('a read only editor', () => {
+  const make = (text: string) => {
+    const doc = new Doc('ann')
+    if (text !== '') doc.insert(0, text)
+    let state = EditorState.create({ doc: toText(doc.text()), extensions: [bindingExtension] })
+    const sent: Op[] = []
+    const binding = bindDoc(doc, {
+      state: () => state,
+      dispatch: (spec) => {
+        const tr = state.update(spec)
+        state = tr.state
+        binding.handle(tr)
+      },
+    })
+    const edit = (spec: TransactionSpec): void => {
+      const tr = state.update(spec)
+      state = tr.state
+      sent.push(...binding.handle(tr))
+    }
+    return { doc, sent, edit, text: () => state.doc.toString(), state: () => state }
+  }
+
+  it('is not read only unless told so', () => {
+    const p = make('abc')
+    expect(p.state().readOnly).toBe(false)
+    p.edit({ changes: { from: 3, insert: 'd' } })
+    expect(p.text()).toBe('abcd')
+    expect(p.doc.text()).toBe('abcd')
+  })
+
+  it('drops every local change of the text, and makes no op for it', () => {
+    const p = make('abc')
+    p.edit({ effects: setReadOnly(true) })
+    expect(p.state().readOnly).toBe(true)
+    p.edit({ changes: { from: 3, insert: 'd' } })
+    p.edit({ changes: { from: 0, to: 2 } })
+    p.edit({ changes: { from: 0, to: 3, insert: 'x' }, userEvent: 'input.paste' })
+    expect(p.text()).toBe('abc')
+    expect(p.doc.text()).toBe('abc')
+    expect(p.sent).toEqual([])
+  })
+
+  it('still lets the selection move, and still shows what the others write', () => {
+    const p = make('abc')
+    const other = new Doc('bob')
+    other.applyAll(p.doc.allOps())
+    p.edit({ effects: setReadOnly(true) })
+    p.edit({ selection: { anchor: 1, head: 3 } })
+    expect(p.state().selection.main).toMatchObject({ anchor: 1, head: 3 })
+    p.doc.applyAll(other.insert(3, '!'))
+    p.doc.applyAll(other.delete(0, 1))
+    expect(p.text()).toBe('bc!')
+    expect(p.doc.text()).toBe('bc!')
+  })
+
+  it('takes edits again once it is switched back', () => {
+    const p = make('abc')
+    p.edit({ effects: setReadOnly(true) })
+    p.edit({ effects: setReadOnly(false) })
+    expect(p.state().readOnly).toBe(false)
+    p.edit({ changes: { from: 3, insert: 'd' } })
+    expect(p.text()).toBe('abcd')
+    expect(p.doc.text()).toBe('abcd')
+    expect(p.sent).toHaveLength(1)
+  })
 })
 
 describe('loading a snapshot', () => {

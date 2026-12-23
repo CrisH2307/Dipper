@@ -66,6 +66,7 @@ export class History {
   private readonly now: () => number
   private readonly mergeMs: number
   private open: Open | null = null
+  private locked = false
 
   constructor(doc: Doc, options: HistoryOptions = {}) {
     this.doc = doc
@@ -128,14 +129,26 @@ export class History {
    * in code points, or null when nothing changed.
    */
   undo(): number | null {
+    if (this.locked) return null
     this.settle()
     return this.caretAfter(this.manager.undo())
   }
 
   /** Put back the step the last `undo` took. Returns the same as `undo`. */
   redo(): number | null {
+    if (this.locked) return null
     this.settle()
     return this.caretAfter(this.manager.redo())
+  }
+
+  /**
+   * While locked, `undo` and `redo` do nothing. For a page that may only
+   * read: an undo is an edit like any other, and it does not pass through
+   * the editor, so a read only editor alone would not stop it. The list is
+   * kept, so the steps are there again when the lock is taken off.
+   */
+  lock(on: boolean): void {
+    this.locked = on
   }
 
   private add(open: Open, ops: readonly Op[], removed: readonly Removed[]): void {

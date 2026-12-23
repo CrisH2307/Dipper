@@ -1,5 +1,5 @@
-import { Annotation, ChangeSet, EditorState, Text, Transaction } from '@codemirror/state'
-import type { ChangeSpec, EditorSelection, Extension, TransactionSpec } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorState, Text, Transaction } from '@codemirror/state'
+import type { ChangeSpec, EditorSelection, Extension, StateEffect, TransactionSpec } from '@codemirror/state'
 import type { Doc, Op, Removed, TextChange } from '@dipper/core'
 import { codePointCount, codePointToUtf16, isLoneSurrogate, splitsPair, unitsAt } from './text/codepoints.ts'
 import { applyRecorded } from './text/diff.ts'
@@ -213,8 +213,29 @@ const noLoneSurrogates = EditorState.transactionFilter.of((tr) => {
   return fixes.length === 0 ? tr : [tr, { changes: fixes, sequential: true }]
 })
 
+/**
+ * Drops every local change of the text. Changes from the document never
+ * come by here: they are dispatched past all filters (`filter: false` in
+ * `spec` above), so a reader's page goes on showing what the others write.
+ */
+const noLocalEdits = EditorState.transactionFilter.of((tr) => (tr.docChanged ? [] : tr))
+
+/**
+ * One slot in the editor state that holds "read only" or nothing, so it can
+ * be switched while the editor runs. `EditorState.readOnly` makes CodeMirror
+ * itself ignore typing, paste and cut. `noLocalEdits` is the second lock,
+ * for anything else that tries to change the text: a change that got through
+ * would exist in this page alone, never reach the relay, and show a reader
+ * a document nobody else has.
+ */
+const readOnlySlot = new Compartment()
+const readOnlyOr = (on: boolean): Extension => (on ? [EditorState.readOnly.of(true), noLocalEdits] : [])
+
+/** The effect that makes a bound editor read only, or lets it take edits again. */
+export const setReadOnly = (on: boolean): StateEffect<unknown> => readOnlySlot.reconfigure(readOnlyOr(on))
+
 /** Extensions every bound editor state needs. */
-export const bindingExtension: Extension = [noLoneSurrogates]
+export const bindingExtension: Extension = [noLoneSurrogates, readOnlySlot.of(readOnlyOr(false))]
 
 /** What the binding needs from the editor: `EditorView` in the browser, a bare `EditorState` in tests. */
 export interface BindingHost {
