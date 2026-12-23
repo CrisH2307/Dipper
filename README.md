@@ -91,7 +91,7 @@ Other commands:
 | `npm run bench:start-over` | Times a document that starts over from a snapshot and keeps its own edits. |
 | `npm run bench:yardstick` | Measures Dipper next to Yjs and Loro on the same traces: time, saved size, bytes sent and memory. For development only, the two libraries are never in the product. |
 | `npm run bench:editor` | Times the CodeMirror binding on large documents, without a browser. |
-| `npm run bench:relay` | Times the relay and its file store under one large paste, and a join afterwards. |
+| `npm run bench:relay` | Times the relay and its file store under one large paste, and a join afterwards. Then shows what is on disk, and how long a document takes to open, with and without the cut of the log. |
 | `npm run bench:load` | Load test: 10, 50 and 100 clients in one document on the real relay. Takes about 4 minutes. |
 | `npm run typecheck` | Type checks core, client, server and the browser tests. |
 | `npm run build:client` | Builds the pages into `packages/client/dist`. |
@@ -108,7 +108,7 @@ The relay reads `PORT` (default 8787) and `DATA_DIR` (default `data`).
 node scripts/restore-doc.mjs <id>
 ```
 
-It prints what it did. The document then opens again with the text and the title it had. If `npm run dev` or the relay was started with another `DATA_DIR`, set the same one for the script. There is no restore from the page. To remove a document for good, delete its three files (`<id>.jsonl`, `<id>.snapshot.json`, `<id>.meta.json`) by hand.
+It prints what it did. The document then opens again with the text and the title it had. If `npm run dev` or the relay was started with another `DATA_DIR`, set the same one for the script. There is no restore from the page. To remove a document for good, delete its files (`<id>.jsonl`, `<id>.snapshot.json`, `<id>.meta.json`, and after a cut of the log also `<id>.base.json` and `<id>.archive.jsonl`) by hand.
 
 Who may delete: anyone who can reach the relay. Today the relay listens only on this machine, so that is you. Signed links (planned, B6) will limit it to the owner's link.
 
@@ -158,14 +158,14 @@ Each has a longer "why", with the options that were turned down, in [docs/DESIGN
 - **A relay, not peer to peer**: browsers cannot accept connections. The relay orders nothing, it only checks, logs and forwards.
 - **Version vectors for catch up**: "everything I have from each agent" is one number per agent, and one handshake covers first load and reconnect.
 - **At least once delivery with idempotent apply**: a repeat is ignored by the relay and by `Doc.apply`, so a lost ack costs a resend and nothing else.
-- **The op log is the truth, a snapshot is a cache**: a snapshot can be deleted and rebuilt.
+- **The op log is the truth, a snapshot is a cache**: a snapshot can be deleted and rebuilt. Once the relay has cut a log, the truth is the base file and the log after it, and the older ops are kept in an archive file.
 
 ## What is not proven and not done
 
 - The pages are tested in headless Chromium only, and only in CI (17 browser tests). Firefox and Safari are not tested, and no test judges how the pages look.
 - The tree store and the FugueMax list form are tested against simpler versions (10,000 seeds per ordering, a real trace), not proven equal to them.
 - No auth, no Origin check, no back pressure and no rate limits on the relay. It is a demo relay for a trusted network.
-- The op log is never truncated and tombstones are never collected.
+- The relay cuts old edits out of its op log into an archive file, and never deletes them. With today's snapshot rule that halves what it reads to open a document, no more. Tombstones are never collected.
 - Undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, Cmd on a Mac) take back and put back your own edits only. The undo list lives in the tab and is gone after a reload. There is no undo button on the page.
 
 ## Documents
