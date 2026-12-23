@@ -965,7 +965,9 @@ Written from the design of B8 after Cris's yes (2026-12-22, his word: "Yes"). Th
   1. **The run in the core.** `packages/core/src/run.ts`: the form, `packOps`, `opsOfRun`, `splitRun`,
      `assertRunShape`, and the one run rule that the tree store and the snapshot also call. Nothing uses it yet. No
      version changes.
-  2. **The wire and the log as sent.** Protocol 7: `ops` and the `ops` of a `welcome` carry runs, `algorithm` only
+  2. **The wire and the log as sent.** Built as two PRs, the wire first (`feat/compact-ops-wire`), then the log
+     (`feat/compact-ops-log`), so that the format on the wire and the format on disk change one at a time.
+     Protocol 7: `ops` and the `ops` of a `welcome` carry runs, `algorithm` only
      in `hello` and `welcome`. The relay's `judge` per run. Log header 3, a line is a run, old lines are read. The
      sync client sends runs.
   3. **The history as runs.** `Doc.log` as runs, `runsSince`, the waiting buffer holds runs, `startOver` takes
