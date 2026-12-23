@@ -965,3 +965,27 @@ Two checks were taken out after a planted fault showed they could never fire: a 
 Not checked here: a browser. `e2e/one-port.e2e.ts` builds the page, serves it from the relay and edits in two tabs, and only GitHub runs it. Not checked anywhere: Cris's Mac, an `https` address, a phone.
 
 What this leaves: the relay still listens on this machine only, and it must stay that way until links carry a key (B6). No compression: the page's script is 279 kB as sent.
+
+## B6, part 1: the token, the roles and the relay's check (2026-12-23)
+
+The first of three parts of "links that carry a key". On top of B13.
+
+What changes for a person using Dipper: nothing yet. The check exists and nothing switches it on. The protocol version goes from 8 to 9, so after this merge restart `npm run dev` and reload open tabs.
+
+What was built:
+
+- A token: which document, which role, until when, signed with a key (`packages/server/src/auth.ts`). No database, no new dependency.
+- Three roles. A reader sees everything and changes nothing. A writer edits and renames. Only an owner deletes.
+- The relay can be handed a check (`access`). It then judges every hello before it touches the document, refuses with the new error `forbidden`, and says the role in the welcome.
+- With no check, the relay behaves exactly as before.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (69 files, 1,102 tests passed, 1 skipped as in B13), `npm run fuzz`. 50 faults planted, 50 caught, after two rounds: the first run missed 5, and one fault of mine changed nothing and was replaced.
+
+What the missed faults led to:
+
+- New tests: the second written form of a signature, a token that is too long though all of it is signed, a payload with letters Node skips.
+- Three checks taken out because they could never fire: the letters of the signature (the check for one written form covers it), the document name inside a token (it is compared with the name of the hello, which is already checked), and the type of the payload.
+
+Not checked: anything in a browser, because the page does not send a token yet (part 3). No real key was used anywhere: the tests use made up keys, and none is in the repository.
+
+What comes next: part 2 gives the relay its key from the environment and refuses to listen beyond this machine without one, and adds the command that prints a link. Part 3 teaches the page.
