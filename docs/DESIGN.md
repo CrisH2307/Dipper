@@ -668,6 +668,8 @@ Brief B9. Nothing changes for a person using Dipper: the relay takes its snapsho
 
 **Tests.** `packages/server/test/snapshot.test.ts`, "by the bytes of the log, when the relay is told a factor", written before the code: a table for the rule (never before the fewest ops, due at `k` times the bytes, not due one byte under). One writer types 50,000 characters in 2,500 batches and the guarantee above is checked after each batch. A relay that is stopped partway and started again takes every later snapshot at the same point as one that never stopped. The store call is in the shared store tests (`packages/server/test/store-contract.ts`), which both stores pass: the count is the same after close and open, and a character of 2 bytes counts as 2. Four planted faults in the relay were each caught by these tests.
 
+**Measured again after B34 (2026-12-23).** With smaller ops the rule is no longer slower, and today's rule keeps the log after the last snapshot under half of that snapshot in the same benchmark. So the rule is not needed for what it was built for. It stays off. Numbers and the recommendation: `docs/BENCHMARKS.md`, "Snapshot by bytes, measured again".
+
 ## Start over
 
 Brief B4. When this was written no log was cut, so no document had a base and no client was told to start over. Brief B5 turned it on: the relay now cuts logs (section "The cut"), and the base is where the store says the log begins.
@@ -1097,6 +1099,35 @@ Cost (`docs/BENCHMARKS.md`, "Measured: the relay's copy as runs"):
 - `readFrom` makes its entries on every call. It is still there for the tests and for a `welcome` with a snapshot, which needs every op after the snapshot.
 
 Tests: `packages/server/test/held.test.ts`, `store-contract.ts` (both stores give the same ops as runs from every sequence number, before and after a cut), `packages/core/test/history.test.ts` (`RunList.from` at every op number of 60 seeds), `run.test.ts` (`unpackRun` with a limit, a list with a bound per run). The relay's own tests cover the rest: they pass unchanged, with the three that watch what the relay reads now watching both calls. 39 faults were planted in the new code: 34 failed a test at once, 8 of them by a test that never finished, 1 after a test was added, and 4 change nothing a caller can see, of which 2 change only speed.
+
+**Part 4 of 4: the cut packs the log** (`packages/server/src/store/lines.ts` `packedLines`, `file.ts`, `memory.ts`). No version changes: the lines are runs, which header 3 already allows.
+
+What it does:
+
+- **When a cut writes the log again, it writes the runs the store holds in memory.** The store joins ops into runs as they arrive, whatever batches they came in (part 3, second step). A word typed one key press per frame was one line per key press. After the next cut it is one line.
+- **An append is unchanged.** It is still the batch as it came, one line per run, synced before the ack.
+- **No line crosses the newest snapshot.** The store remembers the sequence number of the newest snapshot it saved or read since it was opened. The relay cuts below the older of its two snapshots, so the newer one is where the next cut falls. A line that ends there moves to the archive whole at that cut.
+- **The archive still gets lines as bytes.** What a cut moves to the archive is what the log holds below the new base, and after the first cut those are lines an earlier cut packed.
+- **No op object is made.** A held run is written as it is, and cut only where the base, the newest snapshot or the end of the log falls inside it. A line holds at most 4,096 ops, the bound of a held run.
+
+Two things differ from what was written before:
+
+- In part 2 a cut copied the lines that stay in the log as bytes, and `bytesFrom(seq)` was the same before and after a cut at `seq`. Both are gone for the log, by design: the lines that stay are written anew, packed, and take fewer bytes after the cut than before it. They still hold for what moves to the archive.
+- The first stretch of a log, from its first op to the first cut, reaches the archive as it was appended, not packed. Packing it would mean writing archive lines from memory where they are copied from the file today. It is one stretch per document, so it is left.
+
+Option not taken: unpack every held op and pack it again, with no bound on a run. It was built first. It gives the same bytes on disk to within 1 KB in the benchmark, and it made the long trace through a relay that cuts slower (medians 875 against 753 ms), because a cut then made one object per op.
+
+What it guarantees (tests below): every op reads back equal under the same sequence number through any mix of batches, cuts and reopenings, as before. The archive followed by the log holds every op once, in order. After a cut the log is exactly the lines of the held runs, in both stores, so `bytesFrom` counts what the file holds. A store that is opened again holds the same runs as the one that wrote the file.
+
+Cost (`docs/BENCHMARKS.md`, "Measured: the cut packs the log"):
+
+- **Disk:** the automerge-paper trace sent one edit per frame ends at 6.2 bytes per op in log and archive together. It was 89.4, and 250.2 before runs. The floor the design estimated, runs joined over the whole history at once, is 4.7.
+- **Time:** no difference that this machine can show, in three rounds run in turns with the step before.
+- A log that is never cut is never packed. The relay cuts by default.
+
+Tests: `packages/server/test/lines.test.ts` (one line per held run, any part of what is held, the mark, runs written as held, a short write refused), `file-store.test.ts` (key presses packed into one line, no line across the newest snapshot, the next cut moves that line whole, a store that was reopened, a log cut empty, 30 seeds of random batches, cuts and reopenings with the file compared line by line with lines worked out by hand), `store-contract.ts` (both stores count the same bytes after a cut, a paste longer than a held run, a snapshot the store has not read). 22 faults planted in the code as it is now, all caught. Three of them were missed by the first set of tests, and tests were added for them.
+
+**B9's rule by bytes, measured again** (`docs/BENCHMARKS.md`, "Snapshot by bytes, measured again"). It is still off, as Cris decided. With smaller edits it no longer costs time: it takes 3 to 6 snapshots where today's rule takes 13 or 14. But today's rule now meets what the rule by bytes was for: the log after the last snapshot ends at 0.2 and 0.4 times the snapshot, where it was 36 and 13 times. And the rule by bytes bounds bytes, not ops, so with small ops it leaves many more ops to apply when a document is opened. Recommendation for Cris: leave it off.
 
 ## Tooling
 

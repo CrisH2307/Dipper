@@ -922,6 +922,65 @@ Reading it:
 - Unpacking with a plain loop takes 21 to 22 ms for the 259,778 ops of automerge-paper, against 36 to 49 ms through the generator it replaced (medians of 25 runs in one process, twice).
 - **Not measured:** many documents open at once. A relay under many writers. Cris's Mac.
 
+### Measured: the cut packs the log
+
+Added with part 4 of B34 (2026-12-23). When a cut writes the log again, it writes the runs the store holds in memory, which are joined across frames. "Before" is the step before, the relay's copy as runs. Same machine as above, Node v22.24.0.
+
+**One edit per frame** (`npm run bench:relay -- --edits`): the automerge-paper trace, 259,778 edits of one op each, each frame synced to disk by itself.
+
+| | Log, never cut | Log, cut | Archive | Bytes per op, log and archive |
+| --- | --- | --- | --- | --- |
+| Before runs (part 2, first step) | 63,473 KB | 20,721 KB | 42,752 KB | 250.2 |
+| Before | 22,689 KB | 7,649 KB | 15,040 KB | 89.4 |
+| Now | 22,689 KB | 620 KB | 956 KB | 6.2 |
+
+- **14 times smaller than the step before, 40 times smaller than before runs.** Measured twice, with the same sizes. The run took 29.9 and 32.1 s, nearly all of it the sync of each frame.
+- **Against the estimate.** "What the B8 design is estimated to reach" gave 4.7 bytes per op as the floor, with runs joined over the whole history at once (1.23 MB). The plan said "toward 5". Measured: 6.2 bytes per op, 1,576 KB. The difference is what the design named: a relay joins at each cut, not over the whole history, and no line crosses a snapshot.
+- **A log that is never cut stays at 89.4.** Only a cut packs. The relay cuts by default.
+
+**500 ops per frame** (`npm run bench:relay`, 3 rounds of the whole script, before and now in turns, each cell is the script's median of 3):
+
+| Workload | Log | Run ms, before | Run ms, now | Log KB, before | Log KB, now | Archive KB, before | Archive KB, now | Open ms, before | Open ms, now |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Paste, 320,000 ops | cut | 1,261, 1,039, 1,317 | 1,141, 958, 1,212 | 156 | 144 | 206 | 184 | 70, 57, 69 | 62, 65, 81 |
+| automerge-paper | cut | 1,000, 902, 921 | 860, 807, 733 | 759 | 750 | 638 | 621 | 84, 100, 106 | 86, 104, 82 |
+
+The rows for a log that is never cut have the same sizes as before (361 and 1,398 KB). The first table of the script, 320,000 pasted ops: 866, 851 and 1,039 ms before, 787, 1,034 and 1,061 ms now.
+
+- **Little to gain at 500 ops per frame:** a frame is already one run or a few. The gain is for typing, where a frame is one key press.
+- **No difference in time that this machine can show.**
+- **A build that was dropped:** unpacking every held op and packing it again at a cut gave the same sizes to within 1 KB (143 and 181 KB for the paste), and the automerge-paper run with cuts took 976, 875 and 870 ms against 728, 792 and 753 ms before.
+
+Not measured: Cris's Mac. How long one cut takes by itself. A document with many writers, where runs stay short and packing gains less.
+
+### Snapshot by bytes, measured again
+
+Added 2026-12-23, after B34. "Snapshot by bytes (B9)" above found the rule by bytes 1.4 to 10.2 times slower than today's rule and named smaller ops as what could change that. Same command, run twice:
+
+```
+node packages/server/bench/bulk.ts --rounds 3 --factors 2,4,8
+```
+
+| Document | Rule | Run ms, two runs | Snapshots | Last snapshot | Log after it | Log after, in snapshots |
+| --- | --- | --- | --- | --- | --- | --- |
+| Paste | no snapshots | 204, 183 | 0 | | 361 KB | |
+| Paste | by ops (today) | 1,218, 1,134 | 14 | 271 KB | 46 KB | 0.2 |
+| Paste | by bytes, k = 2 | 837, 762 | 6 | 224 KB | 95 KB | 0.4 |
+| Paste | by bytes, k = 4 | 507, 500 | 4 | 117 KB | 203 KB | 1.7 |
+| Paste | by bytes, k = 8 | 582, 350 | 3 | 81 KB | 240 KB | 3.0 |
+| automerge-paper | no snapshots | 249, 292 | 0 | | 1,398 KB | |
+| automerge-paper | by ops (today) | 1,113, 933 | 13 | 1,218 KB | 490 KB | 0.4 |
+| automerge-paper | by bytes, k = 2 | 654, 873 | 5 | 1,408 KB | 320 KB | 0.2 |
+| automerge-paper | by bytes, k = 4 | 759, 822 | 4 | 1,749 KB | 70 KB | 0.04 |
+| automerge-paper | by bytes, k = 8 | 497, 501 | 3 | 824 KB | 793 KB | 1.0 |
+
+- **The rule by bytes is no longer slower.** It takes 3 to 6 snapshots where today's rule takes 13 or 14. Before B34 it took 19 to 207. Every run under it was faster than the run under today's rule next to it.
+- **Today's rule now does what the rule by bytes was built for.** The log after the last snapshot ends at 0.2 and 0.4 times that snapshot under today's rule. It was 35.6 and 13.1 times. The reason is the size of a logged op in this benchmark: about 215 bytes then, 1.2 bytes for the paste and 5.5 for automerge-paper now.
+- **The rule by bytes now has a cost of its own, which was not measured.** It bounds bytes, not ops. Under k = 4 the last snapshot of the paste is 117 KB of the 271 KB the document ends at, so by that size more than half of the 320,000 ops come after it. A relay that opens the document, or a client that joins, applies them one by one. That number of ops was read from the snapshot's size and not counted, and the time to open under the rule was not measured.
+- **Recommendation:** leave the rule off. What it was for is met without it, and with small ops it trades fewer snapshots for a slower open. The choice is with Cris (`docs/DESIGN.md`, "Snapshot by bytes, measured and left off").
+
+What this does not show: one edit per frame under each rule. There an appended line takes 89 bytes per op until the next cut, so the log after a snapshot is larger in bytes than in this table. One machine, one sender, no sockets.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.
