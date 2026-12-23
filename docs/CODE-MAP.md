@@ -79,6 +79,7 @@ it. "None" means the note does not say it yet.
 | Ops as runs: pack, unpack, split, the one run rule | `run.ts` | Ops as runs | "What part 1 guarantees" | "Cost" | "Tests of part 1" |
 | The history of a document as runs | `run.ts` (`RunList`), `doc.ts` (`runsSince`, `opCount`) | Ops as runs | "Part 3 of 4, first step": "What it guarantees" | "Cost" | "Tests" |
 | The ops a store holds in memory, as runs | `server/src/store/held.ts` (`HeldOps`), `run.ts` (`RunList.from`, `unpackRun`, `runsNotIn`) | Ops as runs | "Part 3 of 4, second step": "What it guarantees" | "Cost" | "Tests" |
+| The cut writes the log again packed | `server/src/store/lines.ts` (`packedLines`), `store/file.ts` (`writePacked`, `newest`), `store/memory.ts` | Ops as runs | "Part 4 of 4": "What it guarantees" | "Cost" | "Tests" |
 | Carets as character IDs | `presence.ts` | M6, Presence | "Why carets are character IDs and not indexes" | None | None |
 | Undo and redo | `undo.ts` | Undo | "What it guarantees" | "Cost" | "Tests" |
 | Start over from a snapshot | `doc.ts` (`startOver`) | Start over | "What it guarantees" | "Cost" | "Tests" |

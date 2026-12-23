@@ -983,6 +983,9 @@ Written from the design of B8 after Cris's yes (2026-12-22, his word: "Yes"). Th
      neither target needs them.
   4. **The cut packs.** The rewrite of the log at a cut joins runs, never across the base or the newest snapshot.
      Then B9's rule by bytes is measured again and the result goes to Cris.
+     Built (`feat/compact-ops-cut`): the cut writes the runs the store holds in memory, which are joined across
+     batches since part 3. Measured: 6.2 bytes per op for one edit per frame, was 89.4. B9's rule measured
+     again: no longer slower, and no longer needed for its purpose; the recommendation is to leave it off.
 - **Test that proves it:** the test plan of the design, points 1 to 8. Each part brings the points it touches.
 - **Done when:** `npm run bench:yardstick` prints both targets as met, or the measured number is back with Cris.
   `npm run bench:relay` prints bytes per op of the log and the archive for one edit per frame, before and after a
