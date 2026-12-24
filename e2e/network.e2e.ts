@@ -184,3 +184,33 @@ test('the storage of an older page is kept: its unsent edits are sent and its do
   await page.goto('/')
   await expect(page.locator('#doc-list .doc-link').filter({ hasText: 'From before' })).toBeVisible()
 })
+
+test('a page that is hidden saves its copy at once, and never with an edit that the relay has not confirmed', async ({ context }) => {
+  const link = await openLink(relayPort())
+  try {
+    const page = await openTab(context, newDocName(), `&relay=${encodeURIComponent(link.url)}`)
+    const hide = (): Promise<void> =>
+      page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    await content(page).pressSequentially('one ')
+    await expect.poll(() => savedCopies(page)).toContain('one ')
+    // The next save by the clock is half a minute away.
+    await content(page).pressSequentially('two ')
+    await expect(page.locator('#pending')).toHaveAttribute('data-count', '0')
+    await hide()
+    await expect.poll(() => savedCopies(page)).toContain('two ')
+
+    await link.cut()
+    await expect(page.locator('#status')).toHaveAttribute('data-status', 'connecting')
+    await content(page).pressSequentially('unsent ')
+    await expect.poll(() => storedOps(page)).toBe('unsent '.length)
+    await hide()
+    // A second hide is written after the first one, if there was anything to write.
+    await page.waitForTimeout(500)
+    expect(await savedCopies(page)).not.toContain('unsent')
+  } finally {
+    await link.cut()
+  }
+})
