@@ -292,7 +292,7 @@ Three additions on top of M5. None of them changes how text is ordered: the core
 
 **What was already there.** M5 kept local edits in the `Doc` while the socket was down and the handshake sent them on reconnect. That covers a network drop. It does not cover a reload or a closed tab, because the `Doc` lives in memory.
 
-**Why store ops, and only the unconfirmed ones.** The queue (`offline-queue.ts`) writes every local op to IndexedDB and removes it when the relay says it holds it. An op is the unit the rest of the system already speaks, so nothing new has to be merged: on the next load the stored ops go into the new `Doc` with `applyAll`, exactly as if another replica had sent them, and the normal handshake sends the relay what it lacks. The alternative, saving the whole document in the browser, also survives a reload and lets the page show text with no relay at all, but it stores the document twice (relay and browser), needs its own rule for when the saved copy is stale, and is not needed for the requirement, which is that an offline edit is never lost. It is listed as an extension below.
+**Why store ops, and only the unconfirmed ones.** The queue (`offline-queue.ts`) writes every local op to IndexedDB and removes it when the relay says it holds it. An op is the unit the rest of the system already speaks, so nothing new has to be merged: on the next load the stored ops go into the new `Doc` with `applyAll`, exactly as if another replica had sent them, and the normal handshake sends the relay what it lacks. The alternative, saving the whole document in the browser, also survives a reload and lets the page show text with no relay at all, but it stores the document twice (relay and browser), needs its own rule for when the saved copy is stale, and is not needed for the requirement, which is that an offline edit is never lost. Brief B20 built it later, next to the queue and not in its place: see "The copy in the browser".
 
 **Why a new replica ID on every load still works.** A page load always edits under a fresh ID (see `newReplicaId`), so two tabs can never issue the same op ID. Stored ops keep the ID of the page that made them. The new page never makes ops under that old ID, it only passes them on, so there is no risk of numbering clash and no ID to save and reuse. The sync client counts and resends ops of any agent that the relay lacks, not only its own.
 
@@ -303,7 +303,7 @@ Three additions on top of M5. None of them changes how text is ordered: the core
 **Limits.**
 
 - Writes are batched per microtask and IndexedDB is asynchronous, so a tab killed within milliseconds of a keystroke can lose that keystroke.
-- After a reload with no relay, restored edits that depend on relay text are kept but not shown until the relay answers. Edits with no outside dependencies show at once.
+- After a reload with no relay, restored edits that depend on text this browser has no copy of are kept but not shown until the relay answers. Since B20 the browser has a copy of most of that text ("The copy in the browser").
 - The IndexedDB adapter (`indexeddb-storage.ts`, about 60 lines) is not covered by tests: Node has no IndexedDB and adding a fake one is a new dependency. The queue logic above it is tested against an in memory storage with the same interface.
 - Two tabs on one document share one range of keys. That is harmless (ops are idempotent and each tab removes only what the relay confirmed) but means a second tab may resend what the first already sent.
 - The page waits for the stored ops before it says hello. If the browser never answers the IndexedDB open, the page does not sync. A failed open is handled: the page carries on without storage.
@@ -1701,3 +1701,45 @@ Known limits:
 **What the tests prove.** `packages/client/test/textarea-binding.test.ts` covers a held change written once at the end with the caret moved, remote inserts before, inside and after the composed word, remote deletes before the caret and over the word, several changes in one write, local steps at once, a snapshot during a composition, two compositions in a row, a cancelled composition, and characters outside the basic plane. Two more tests cover a local step after a held insert and a step that removes a character a friend already removed. A property test with fast-check runs random mixes of composition steps and friend changes for 300 cases. Both replicas converge, the textarea equals the document after each step outside a composition, and every typed word and every friend word appears once, in runs with no friend delete (a delete can remove a word on purpose). The e2e runs the same case in both editors.
 
 **Known limits.** The DevTools composition is not a real phone keyboard. Android keyboards also compose plain English words, which this does not test: the by-hand line in `docs/PHONE-CHECKS.md` covers that. A snapshot that replaces the text during a composition is written at the end, but a step made after it places its characters by the offset they had, because the old IDs may be unknown to the document. Not tested: blur during a composition, `destroy()` during one, and `setReadOnly` or `select()` during one. The browser normally ends a composition in those cases, and the held text is then written at the end. Destroying the editor drops held text along with the element.
+
+## The copy in the browser (B20)
+
+**The problem.** A page opened with no connection showed no text. The browser kept only the edits that the relay had not confirmed.
+
+**What was built.** `packages/client/src/local-copy.ts` keeps one snapshot per document in this browser, in a new store of the same IndexedDB database. It is the snapshot the relay sends to a page that joins, so there is no new format and nothing new on the wire. When a document opens, the copy goes in first, then the queued edits, then the page says hello. The hello names the version of the copy, so the relay sends only what is newer.
+
+**Only confirmed text goes into a copy.** A document that began as a snapshot cannot send single ops from below it (`opsSince`). An unconfirmed edit inside a copy could therefore never reach the relay. So a save needs the relay to have confirmed everything in the document. Unconfirmed edits stay in the offline queue, and go on top of the copy at the next load. The two together are the whole document.
+
+**When it is saved.** After 2 seconds with no change, and at most once every 30 seconds. Two moments do not wait: the page is hidden, because a phone may close it without another word, and the connection drops. Nothing is saved when nothing changed.
+
+**Nobody types before the copy is in.** A snapshot goes only into an empty document. The editor is read only for the few milliseconds until the storage has answered.
+
+**Who may open a copy, and what it allows.** The copy holds the key of the link it was saved with, which the list of documents already keeps, and the role the relay gave that link. It opens only for the same key. A writer's link can write with no connection, and a reader's cannot. Without the saved role, a page with a key would show the text and refuse every key press. The relay still decides: it checks every edit when the connection is back.
+
+**When a copy goes.**
+
+| What happened | Why the copy goes |
+| --- | --- |
+| The document was deleted, by anyone | Its text must not stay on the device |
+| It was taken off this device's list | The same. One storage call removes both |
+| The relay refuses the key | This link may not see the document any more. The page also stops taking edits |
+| The copy is damaged, or of another format or ordering | It is a cache. The page starts empty, as before |
+| The relay lost text that the copy holds | See below |
+
+**A relay that lost its text.** After a restore from an old backup, a page with a copy holds text that the relay lacks and that the page cannot send again. The sync client then waits, as it always did ("Start over"). Before, a reload got out of this, because the page began empty. With a copy, every reload would end in the same wait. So the page now removes the copy, keeps the text on the screen, and says what to do: copy what you want to keep, then reload. Turned down: keep the copy and stay stuck, or drop the text without a word. A reader's page used to go live in this state and show the lost text as part of the document. It now waits too.
+
+**Two tabs.** Both save to one place. A save is skipped when the stored copy, saved with the same key, holds an op that the new one lacks. Looking and writing are one transaction. An older copy could otherwise leave queued edits that build on text the copy no longer has.
+
+**The upgrade.** The database goes from version 2 to 3. Each store is made only if it is missing, so the queue and the list stay. A browser test makes a version 2 database with an unsent edit and a listed document, and finds both.
+
+**The cost.** Measured in `docs/BENCHMARKS.md`, "The copy in the browser". In one step the save took over 30 ms for automerge-paper, more than a frame. It is now two steps, each in an idle moment where the browser can name one. Safari cannot, so there the first step runs when the 2 seconds are over.
+
+**Tests.** `packages/client/test/local-copy.test.ts` (9), two tests on the sync client, one in `packages/server/test/offline.test.ts` for a copy older than the cut of the log, and seven browser tests in `e2e/network.e2e.ts` and `e2e/one-port.e2e.ts`. Eleven faults were planted. Ten were caught, and a test was added for the one that was not, a refused key.
+
+**Known limits.**
+
+- The copy can be up to 30 seconds behind if the browser is killed while it is in view. Edits made after the last save and already confirmed are then missing until the relay answers. An unsent edit that builds on them waits unseen until then. Nothing is lost.
+- The last text needs the page itself to load. That comes with B21.
+- After text was lost at the relay, the removed copy may have been the last one. The page says so before that matters, and a phone can still close the page by itself.
+- A reader with old unsent edits in this browser gets no copy, because those edits never count as confirmed.
+- No test types before the storage has answered. Copies of documents not opened for months stay, which the brief leaves out.

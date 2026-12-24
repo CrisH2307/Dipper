@@ -8,7 +8,7 @@ import { linkFor } from '../packages/server/src/link.ts'
 import { startServer } from '../packages/server/src/server.ts'
 import type { RunningServer } from '../packages/server/src/server.ts'
 import { buildPage } from './built-page.ts'
-import { content, editorText, expectLive, newDocName, newTab, pageErrors, sameText } from './helpers.ts'
+import { content, editorText, expectLive, newDocName, newTab, pageErrors, sameText, savedCopies } from './helpers.ts'
 
 /**
  * The deployed shape: the page is built once, and the relay serves it, its
@@ -149,5 +149,150 @@ test('on a relay with a key, a link decides what its page may do: own, write, re
     await expect.poll(() => editorText(owner)).toBe('now a writer: and a writer from the owner !')
   } finally {
     await keyed.close()
+  }
+})
+
+test('with no relay, a copy opens only with the link it was saved with, and that link decides what the page may do', async ({ context }) => {
+  // A key made for this run alone. It is in no file.
+  const key = randomBytes(32).toString('base64')
+  const keyed = await startServer({ port: 0, dataDir: join(dir, 'data-copies'), staticDir: join(dir, 'page'), key })
+  try {
+    const base = `http://127.0.0.1:${keyed.port}`
+    const link = (role: Role, doc: string): string => linkFor({ key, base, doc, role, days: 1, now: Date.now() }).link
+    let reachable = true
+    // The page still loads. Its socket is refused, as on a phone with no signal.
+    await context.routeWebSocket(/\/ws$/, (socket) => {
+      if (reachable) socket.connectToServer()
+      else void socket.close()
+    })
+    const page = await newTab(context)
+
+    const written = newDocName()
+    const writer = link('write', written)
+    await page.goto(writer)
+    await expectLive(page)
+    await content(page).pressSequentially('by a writer ')
+    await expect.poll(() => savedCopies(page)).toContain('by a writer ')
+    const seed = await newTab(context)
+    const read = newDocName()
+    await seed.goto(link('owner', read))
+    await expectLive(seed)
+    await content(seed).pressSequentially('for readers ')
+    await seed.close()
+    const reader = link('read', read)
+    const readPage = await newTab(context)
+    await readPage.goto(reader)
+    await expectLive(readPage)
+    await expect.poll(() => savedCopies(readPage)).toContain('for readers ')
+
+    reachable = false
+    // A writer reads and types.
+    await page.reload()
+    await expect.poll(() => editorText(page)).toBe('by a writer ')
+    await expect(page.locator('#delete-doc')).toBeHidden()
+    await content(page).pressSequentially('offline ')
+    await expect.poll(() => editorText(page)).toBe('offline by a writer ')
+    // A reader reads.
+    await readPage.reload()
+    await expect.poll(() => editorText(readPage)).toBe('for readers ')
+    await content(readPage).click()
+    await readPage.keyboard.type('xyz')
+    expect(await editorText(readPage)).toBe('for readers ')
+    // The same document with another key, and with none: nothing of it shows.
+    for (const address of [link('read', written), `${base}/?doc=${written}`]) {
+      const other = await newTab(context)
+      await other.goto(address)
+      await expect(other.locator('#status')).toHaveAttribute('data-status', 'connecting')
+      await expect(other.locator('#notice')).toContainText('No answer from the relay')
+      expect(await editorText(other)).toBe('')
+      await other.close()
+    }
+
+    reachable = true
+    await expectLive(page)
+    const check = await newTab(context)
+    await check.goto(link('read', written))
+    await expect.poll(() => editorText(check)).toBe('offline by a writer ')
+  } finally {
+    await keyed.close()
+  }
+})
+
+test('a copy goes when its document is deleted by anyone, and when it is taken off the list', async ({ context }) => {
+  const origin = `http://127.0.0.1:${server.port}`
+  const open = async (doc: string, text: string): Promise<Awaited<ReturnType<typeof newTab>>> => {
+    const page = await newTab(context)
+    await page.goto(`${origin}/?doc=${doc}`)
+    await expectLive(page)
+    await content(page).pressSequentially(text)
+    await expect.poll(() => savedCopies(page)).toContain(text)
+    return page
+  }
+  const [first, second, third] = [newDocName(), newDocName(), newDocName()]
+  const a = await open(first, 'alpha')
+  const b = await open(second, 'bravo')
+  const c = await open(third, 'charlie')
+
+  // Deleted in the document itself.
+  a.on('dialog', (dialog) => void dialog.accept())
+  await a.locator('#delete-doc').click()
+  await expect(a.locator('#start')).toBeVisible()
+  await expect.poll(() => savedCopies(a)).not.toContain('alpha')
+  expect(await savedCopies(a)).toContain('bravo')
+
+  // Deleted from the start page, with no tab open on it.
+  await b.close()
+  await a.reload()
+  await a.locator(`[data-doc="${second}"] .doc-delete`).click()
+  await expect.poll(() => savedCopies(a)).not.toContain('bravo')
+  expect(await savedCopies(a)).toContain('charlie')
+
+  // Taken off this device's list. The document itself stays.
+  await c.close()
+  await a.locator(`[data-doc="${third}"] .doc-remove`).click()
+  await expect.poll(() => savedCopies(a)).toBe('')
+})
+
+test('a relay that lost the document does not lock out a page that has a copy: the page says so, and a reload opens what the relay has', async ({ context }) => {
+  const docName = newDocName()
+  const page = await newTab(context)
+  const first = await startServer({ port: 0, dataDir: join(dir, 'data-before'), staticDir: join(dir, 'page') })
+  await page.goto(`http://127.0.0.1:${first.port}/?doc=${docName}`)
+  await expectLive(page)
+  await content(page).pressSequentially('only here')
+  await expect.poll(() => savedCopies(page)).toContain('only here')
+  await first.close()
+  // The same address, with none of the documents.
+  const second = await startServer({ port: first.port, dataDir: join(dir, 'data-after'), staticDir: join(dir, 'page') })
+  try {
+    await page.reload()
+    await expect(page.locator('#notice')).toContainText('The relay lacks text that this page shows')
+    expect(await editorText(page)).toBe('only here')
+    await expect.poll(() => savedCopies(page)).toBe('')
+    await page.reload()
+    await expectLive(page)
+    expect(await editorText(page)).toBe('')
+  } finally {
+    await second.close()
+  }
+})
+
+test('a copy goes when the relay no longer takes the key of its link, and the page then takes no edits', async ({ context }) => {
+  const [key, next] = [randomBytes(32).toString('base64'), randomBytes(32).toString('base64')]
+  const page = await newTab(context)
+  const first = await startServer({ port: 0, dataDir: join(dir, 'data-old-key'), staticDir: join(dir, 'page'), key })
+  await page.goto(linkFor({ key, base: `http://127.0.0.1:${first.port}`, doc: newDocName(), role: 'write', days: 1, now: Date.now() }).link)
+  await expectLive(page)
+  await content(page).pressSequentially('for this key')
+  await expect.poll(() => savedCopies(page)).toContain('for this key')
+  await first.close()
+  const second = await startServer({ port: first.port, dataDir: join(dir, 'data-old-key'), staticDir: join(dir, 'page'), key: next })
+  try {
+    await page.reload()
+    await expect(page.locator('#status')).toHaveAttribute('data-status', 'refused')
+    await expect.poll(() => savedCopies(page)).toBe('')
+    await expect(content(page)).toHaveAttribute('aria-readonly', 'true')
+  } finally {
+    await second.close()
   }
 })

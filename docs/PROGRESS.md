@@ -1143,3 +1143,17 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (82 files, 1,312 tests
 Not checked: a real phone keyboard. The tests drive the composition through the browser's developer tools. `docs/PHONE-CHECKS.md` has the line to run by hand. Not run yet.
 
 What comes next: B20, a local copy of the document.
+
+## B20: the last text with no connection (2026-12-23)
+
+What changes for a person using Dipper: a document opened before shows its text and its title when there is no connection, and can be edited. The edits are sent when the connection is back. A line above the text says that this is the text from the last visit. A link that can only read still can only read. The page itself still needs the network to load: that is B21.
+
+What was built: the page saves a copy of the document in the browser, 2 seconds after the last change and at most every 30 seconds, and at once when it is hidden or loses the connection. The copy holds only what the relay confirmed. It opens only with the link it was saved with, and it goes when the document is deleted, taken off the list, or refused by the relay.
+
+Also changed: when the relay has lost text that a page shows, the page now says so and tells the person to copy what they want to keep before a reload. A reader's page used to go live in that state.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (83 files, 1,326 tests passed), `npm run fuzz` (10,000 seeds for each ordering), `npm run e2e` (53 passed), `npm run walkthrough`. Eleven faults planted by hand. Ten were caught at once, and a new test catches the last. Saving a document of 104,852 characters holds up the page for 13 ms in its longest step on a fast laptop (`docs/BENCHMARKS.md`).
+
+Not checked: a real phone. `docs/PHONE-CHECKS.md` has the list. Not run yet.
+
+What comes next: B21, Dipper on the home screen.

@@ -112,7 +112,7 @@ Other commands:
 | --- | --- |
 | `npm test` | All unit, property and acceptance tests (vitest). |
 | `npm run e2e` | The pages in headless Chromium, and the phone layout in Chromium and WebKit (Playwright). The tests start a relay and pages of their own on free ports, also while `npm run dev` is running. Needs `npx playwright install chromium webkit` once. |
-| `npm run e2e:latency` | Types 200 keys in Chromium and prints how long a key takes to show, in the same tab and in another tab. Takes about half a minute. Not part of `npm run e2e`. |
+| `npm run e2e:latency` | Types 200 keys in Chromium and prints how long a key takes to show, in the same tab and in another tab. Also times saving and opening the browser's copy of a large document. Takes about a minute and a half. Not part of `npm run e2e`. |
 | `npm run walkthrough` | Plays the editor slowly in two frames side by side and records a video and pictures into `walkthrough/`. |
 | `npm run fuzz` | The convergence fuzzer: 10,000 seeded runs for each ordering rule. |
 | `npm run bench` | Replays real editing traces and prints the timings. Takes about 13 minutes. |

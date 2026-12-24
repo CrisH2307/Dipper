@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Doc, PROTOCOL_VERSION, decode, encode } from '@dipper/core'
 import type { ClientMessage, Role, ServerMessage } from '@dipper/core'
-import { SyncClient } from '../src/sync.ts'
+import { LOST_LOG, SyncClient } from '../src/sync.ts'
 import type { SocketHandlers, SyncStatus } from '../src/sync.ts'
 
 /** A sync client and the relay's end of its socket, played by the test. */
@@ -106,6 +106,15 @@ describe('a page opened from a link that carries a key', () => {
     expect(c.take().filter((m) => m.t === 'ops')).toEqual([])
     expect(c.client.pending).toBe(3)
     expect(c.statuses.at(-1)).toEqual(['live'])
+  })
+
+  it('as a reader does not go live with text from a snapshot that the relay has lost', () => {
+    const author = new Doc('bob')
+    author.insert(0, 'old text')
+    const c = connect({ token: 'abc.def', before: (doc) => void doc.loadSnapshot(author.snapshot()) })
+    c.open()
+    c.welcome('read')
+    expect(c.statuses.at(-1)).toEqual(['connecting', LOST_LOG])
   })
 
   it('as a writer sends the edits kept from an earlier visit, as a page with no role does', () => {

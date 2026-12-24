@@ -118,7 +118,7 @@ export interface SyncOptions {
 const MAX_BATCH = 500
 
 /** Shown while this client waits for a relay that lost ops which this document cannot send again. */
-const LOST_LOG = 'the relay lacks ops that this document was loaded without: waiting for another client to send them'
+export const LOST_LOG = 'the relay lacks ops that this document was loaded without: waiting for another client to send them'
 
 /** The default socket: the platform `WebSocket` of a browser or of Node 22. */
 export const platformSocket: SocketFactory = (url, handlers) => {
@@ -211,9 +211,13 @@ export class SyncClient {
     return count
   }
 
-  /** Begin syncing. Safe to call once. */
-  start(): void {
+  /**
+   * Begin syncing. Safe to call once. `held` is what the relay is known to
+   * hold already: the version of a copy that an earlier visit left here.
+   */
+  start(held: Version = {}): void {
     if (this.stopListening !== null) return
+    this.acked = { ...held }
     this.stopListening = this.doc.onChange((change) => {
       if (!change.local) return
       this.reportPending()
@@ -530,8 +534,10 @@ export class SyncClient {
     this.options.onRole?.(message.role)
     let missing: Op[]
     try {
-      // A reader may send nothing, so what the relay lacks from here stays here. It is counted as pending.
-      missing = mayEdit(message.role) ? this.doc.opsSince(version) : []
+      // A reader may send nothing, so what the relay lacks from here stays here. It is counted as pending. A
+      // reader is asked too: text that the relay lost must not go on showing as part of a live document.
+      const lacking = this.doc.opsSince(version)
+      missing = mayEdit(message.role) ? lacking : []
     } catch {
       // This document began as a snapshot, so it cannot resend the ops
       // that came before it. A relay that asks for them has lost its log.

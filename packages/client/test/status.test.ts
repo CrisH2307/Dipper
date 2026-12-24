@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { STATUS_TEXT, deleteConfirmText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText, roleText } from '../src/status.ts'
+import { STATUS_TEXT, copyText, deleteConfirmText, goneText, loadingText, lostText, pendingText, peopleText, refusalText, restoredText, roleText } from '../src/status.ts'
 
 describe('status text', () => {
   it('counts unacknowledged ops in plain words', () => {
@@ -12,6 +12,16 @@ describe('status text', () => {
     expect(peopleText(0)).toBe('Nobody else has this document open.')
     expect(peopleText(1)).toBe('1 other tab has this document open:')
     expect(peopleText(3)).toBe('3 other tabs have this document open:')
+  })
+
+  it('says that the text is from the last visit, and promises to send edits only to someone who may make them', () => {
+    expect(copyText(true)).toContain('This is the text from your last visit. You can go on writing')
+    expect(copyText(false)).toContain('This is the text from your last visit, and it may have changed since.')
+    expect(copyText(false)).not.toContain('writing')
+  })
+
+  it('tells a person to keep what they need when the relay lost the text', () => {
+    expect(lostText).toContain('Copy what you want to keep before you close or reload this page')
   })
 
   it('says what was found from an earlier visit', () => {

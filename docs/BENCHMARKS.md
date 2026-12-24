@@ -1132,6 +1132,21 @@ Against NFR24 (1,000,000 characters, usable in under 2 s), on this machine:
 
 Not measured: a browser tab, a real network, Cris's Mac, a document by many writers.
 
+## The copy in the browser
+
+Added with brief B20 (2026-12-23). Run with `npm run e2e:latency` (`e2e/local-copy.latency.ts`). A page opens automerge-paper (104,852 characters, 182,315 items) from the relay and saves its copy. Then it opens again with every connection refused. Chromium 160 on an Apple M5 with 10 cores, 5 runs each. The second column has the processor slowed 4 times by the browser's developer tools, as a stand-in for a phone. The copy takes 2.5 million characters.
+
+| One step, in which the page can do nothing else | Full speed, median (max) | 4 times slower, median (max) |
+| --- | --- | --- |
+| Make the snapshot | 13.1 ms (24.7) | 33.8 ms (36.0) |
+| Write it out as JSON | 3.2 ms (4.1) | 13.1 ms (14.7) |
+| Hand it to the storage | 0.7 ms (0.9) | 2.3 ms (3.0) |
+| From the start of the load to the text, no relay | 62 ms (94) | 151 ms (178) |
+
+The first version made the snapshot and the JSON in one step: 31.4 ms (34.9) at full speed and 46.3 ms (50.9) slowed. A frame is 16.7 ms. The save is now two steps, each in an idle moment. Making the snapshot can still take longer than one frame, at most once every 30 seconds and only after 2 seconds with no change.
+
+Not measured: a real phone, Safari, and a press of a key that falls into the longest step.
+
 ## What these numbers do not show
 
 - One machine, one Node version, one process, a shared virtual machine. The min and max columns show the noise that was seen. No statistics beyond median, min and max were computed.
