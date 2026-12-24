@@ -1058,6 +1058,16 @@ describe('snapshot in the welcome', () => {
     expect(statuses.at(-1)).toEqual(['live'])
   })
 
+  it('counts only what is above the version the relay is known to hold, from the start', () => {
+    const { doc, client } = harness()
+    const { snapshot } = served()
+    doc.loadSnapshot(snapshot)
+    const held = doc.version()
+    doc.insert(0, 'new')
+    client.start(held)
+    expect(client.pending).toBe(3)
+  })
+
   it('waits and tries again when the relay asks for ops from before the snapshot', () => {
     const { doc, client, socket, fire, statuses, due } = harness()
     const { author, snapshot, tail } = served()
