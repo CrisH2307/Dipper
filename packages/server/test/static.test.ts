@@ -142,6 +142,26 @@ describe('files of the built page', () => {
     expect((await serveStatic(staticDir, 'GET', '/notes.xyz')).headers['x-content-type-options']).toBe('nosniff')
   })
 
+  it('sends the worker, the manifest and the icons with their own types, and checks them again on every load', async () => {
+    const dir = tempDir('dipper-install-')
+    const files: [string, string, string][] = [
+      ['sw.js', '(() => {})()', 'text/javascript; charset=utf-8'],
+      ['manifest.webmanifest', '{}', 'application/manifest+json'],
+      ['icon-192.png', 'png', 'image/png'],
+      ['icon-maskable-512.png', 'png', 'image/png'],
+      ['apple-touch-icon.png', 'png', 'image/png'],
+      ['icon.svg', '<svg/>', 'image/svg+xml'],
+    ]
+    for (const [name, text] of files) writeFileSync(join(dir, name), text)
+    for (const [name, , type] of files) {
+      const res = await serveStatic(dir, 'GET', `/${name}`)
+      expect(res.status, name).toBe(200)
+      expect(res.headers['content-type'], name).toBe(type)
+      // Not under assets/, so the name is kept while the bytes may change: the browser asks again every time.
+      expect(res.headers['cache-control'], name).toBe('no-cache')
+    }
+  })
+
   it('decodes the path once, so a name with a space is found', async () => {
     const { staticDir } = builtPage()
     expect((await serveStatic(staticDir, 'GET', '/two%20words.txt')).body?.toString('utf8')).toBe('a name that needs decoding')
