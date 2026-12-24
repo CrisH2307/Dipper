@@ -291,7 +291,7 @@ test('a copy goes when the relay no longer takes the key of its link, and the pa
     await page.reload()
     await expect(page.locator('#status')).toHaveAttribute('data-status', 'refused')
     await expect.poll(() => savedCopies(page)).toBe('')
-    await expect(content(page)).toHaveAttribute('contenteditable', 'false')
+    await expect(content(page)).toHaveAttribute('aria-readonly', 'true')
   } finally {
     await second.close()
   }
