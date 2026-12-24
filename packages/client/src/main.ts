@@ -109,6 +109,7 @@ if (isStartPage(location.search)) {
   const showPending = (count: number): void => {
     unsent = count
     pendingLabel.textContent = pendingText(count)
+    pendingLabel.dataset.count = String(count)
     if (gone) showNotice(goneText(count))
     else if (live && role === 'read') showNotice(roleText(role, count), true)
   }
@@ -234,6 +235,13 @@ if (isStartPage(location.search)) {
     if (deleting) deleteButton.disabled = true
     else showNotice(deleteNotSentText)
   })
+  // On a small screen the controls that are used least are behind this button. The stylesheet does the rest.
+  const menuButton = byId('menu')
+  menuButton.addEventListener('click', () => {
+    const open = byId('app').classList.toggle('menu-open')
+    menuButton.setAttribute('aria-expanded', String(open))
+  })
+
   let online = true
   offlineButton?.addEventListener('click', () => {
     online = !online
