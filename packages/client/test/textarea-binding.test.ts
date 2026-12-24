@@ -1,4 +1,5 @@
 import { EditorState } from '@codemirror/state'
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { Doc, fugueMaxIntegrate, mulberry32, pick, randInt, rgaIntegrate } from '@dipper/core'
 import type { Integrate, Op } from '@dipper/core'
@@ -18,6 +19,9 @@ class Peer {
   outbox: Op[] = []
   /** How often the binding set the value of the textarea. */
   writes = 0
+  /** The text the current composition replaces: from `composeFrom` up to `composeTo`. */
+  composeFrom = 0
+  composeTo = 0
 
   constructor(agent: string, integrate: Integrate = fugueMaxIntegrate, text = '') {
     this.doc = new Doc(agent, { integrate })
@@ -56,6 +60,26 @@ class Peer {
     this.value = this.value.slice(0, this.start) + this.value.slice(this.end)
     this.end = this.start
     return this.fire()
+  }
+
+  /** An input method starts at the caret. */
+  startComposition(): void {
+    this.binding.compositionStart()
+    this.composeFrom = this.start
+    this.composeTo = this.start
+  }
+
+  /** One composition step: the composed text becomes `text`, with the caret after it. */
+  compose(text: string): Op[] {
+    this.value = this.value.slice(0, this.composeFrom) + text + this.value.slice(this.composeTo)
+    this.composeTo = this.composeFrom + text.length
+    this.start = this.end = this.composeTo
+    return this.fire()
+  }
+
+  /** The editor reports the end one task after `compositionend`, so the test calls this when it is done composing. */
+  endComposition(): void {
+    this.binding.compositionEnd()
   }
 
   private fire(): Op[] {
@@ -354,5 +378,242 @@ describe('textarea loading a snapshot', () => {
     expect(p.value).toBe('hi 😀 there')
     p.select(0).type('X')
     expect(p.doc.text()).toBe('Xhi 😀 there')
+  })
+})
+
+describe('a textarea during a composition', () => {
+  // The text is 'one  two': the composition starts at the caret after 'one ', between the two spaces.
+  const start = (): { a: Peer; b: Peer } => {
+    const a = new Peer('ann')
+    const b = new Peer('bob')
+    b.doc.applyAll(a.type('one  two'))
+    b.select(4)
+    b.startComposition()
+    return { a, b }
+  }
+
+  it('holds a remote change until the composition ends, then writes it once with the caret moved', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('V'))
+    a.doc.applyAll(b.compose('Vi'))
+    const writes = b.writes
+    b.doc.applyAll(a.select(0).type('B: '))
+    expect(b.value).toBe('one Vi two')
+    expect(b.writes).toBe(writes)
+    expect(b.doc.text()).toBe('B: one Vi two')
+    b.endComposition()
+    expect(b.value).toBe('B: one Vi two')
+    expect([b.start, b.end]).toEqual([9, 9])
+    expect(b.writes - writes).toBe(1)
+    b.expectInStep('after the composition')
+  })
+
+  it('writes a remote insert before, inside or after the composed word at the end', () => {
+    // Where a's insert goes in 'one Vi two', its text, the text after the composition and the caret.
+    const cases: Array<[number, string, string, number]> = [
+      [0, 'X ', 'X one Vi two', 8],
+      [5, 'Q', 'one VQi two', 7],
+      [6, 'Z', 'one ViZ two', 6],
+    ]
+    for (const [at, text, expected, caret] of cases) {
+      const { a, b } = start()
+      a.doc.applyAll(b.compose('V'))
+      a.doc.applyAll(b.compose('Vi'))
+      b.doc.applyAll(a.select(at).type(text))
+      expect(b.value, `insert at ${at}`).toBe('one Vi two')
+      b.endComposition()
+      expect(b.value, `insert at ${at}`).toBe(expected)
+      expect(b.start, `insert at ${at}`).toBe(caret)
+      b.expectInStep(`insert at ${at}`)
+    }
+  })
+
+  it('moves the caret left when a remote delete takes text before it', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('V'))
+    a.doc.applyAll(b.compose('Vi'))
+    b.doc.applyAll(a.select(0, 2).backspace())
+    b.endComposition()
+    expect(b.value).toBe('e Vi two')
+    expect([b.start, b.end]).toEqual([4, 4])
+  })
+
+  it('puts the caret where the composed word was when a remote delete takes all of it', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('V'))
+    a.doc.applyAll(b.compose('Vi'))
+    b.doc.applyAll(a.select(4, 6).backspace())
+    b.endComposition()
+    expect(b.value).toBe('one  two')
+    expect([b.start, b.end]).toEqual([4, 4])
+    b.expectInStep('delete over the word')
+  })
+
+  it('writes several remote changes in one write, after the composition', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('V'))
+    a.doc.applyAll(b.compose('Vi'))
+    const writes = b.writes
+    b.doc.applyAll(a.select(0).type('x'))
+    b.doc.applyAll(a.select(11).type('y'))
+    b.doc.applyAll(a.select(1, 2).backspace())
+    expect(b.writes).toBe(writes)
+    b.endComposition()
+    expect(b.value).toBe('xne Vi twoy')
+    expect(b.writes - writes).toBe(1)
+    expect([b.start, b.end]).toEqual([6, 6])
+    b.expectInStep('several changes')
+  })
+
+  it('makes ops at once for a local composition step, at the right place', () => {
+    const { a, b } = start()
+    const first = b.compose('V')
+    expect(first.map((op) => [op.kind, op.pos])).toEqual([['ins', 4]])
+    a.doc.applyAll(first)
+    const second = b.compose('Vi')
+    expect(second.map((op) => [op.kind, op.pos])).toEqual([['ins', 5]])
+    a.doc.applyAll(second)
+    expect(b.doc.text()).toBe('one Vi two')
+    expect(a.doc.text()).toBe('one Vi two')
+    b.endComposition()
+    b.expectInStep('local steps')
+  })
+
+  it('takes a snapshot that arrives during a composition, and writes it at the end', () => {
+    const source = new Doc('ann')
+    source.insert(0, 'hi')
+    const b = new Peer('bob')
+    b.startComposition()
+    b.compose('Vi')
+    const writes = b.writes
+    expect(b.doc.startOver(source.snapshot(), [])).toBe(true)
+    expect(b.value).toBe('Vi')
+    expect(b.writes).toBe(writes)
+    b.endComposition()
+    b.expectInStep('after the snapshot')
+    expect([...b.doc.text()].sort().join('')).toBe('Vihi'.split('').sort().join(''))
+  })
+
+  it('handles two compositions in a row, with a remote change between them', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('Việt'))
+    b.endComposition()
+    expect(b.value).toBe('one Việt two')
+    b.doc.applyAll(a.select(0).type('B: '))
+    expect(b.value).toBe('B: one Việt two')
+    expect(b.start).toBe(11)
+    b.startComposition()
+    a.doc.applyAll(b.compose('ab'))
+    b.endComposition()
+    expect(b.value).toBe('B: one Việtab two')
+    b.expectInStep('second composition')
+  })
+
+  it('takes back a cancelled composition, and writes the remote change that came meanwhile', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('Vi'))
+    a.doc.applyAll(b.compose(''))
+    expect(b.value).toBe('one  two')
+    b.doc.applyAll(a.select(0).type('x'))
+    expect(b.value).toBe('one  two')
+    b.endComposition()
+    expect(b.value).toBe('xone  two')
+    expect([b.start, b.end]).toEqual([5, 5])
+    b.expectInStep('cancelled')
+  })
+
+  it('keeps the caret right with characters outside the BMP', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('😀'))
+    a.doc.applyAll(b.compose('😀😃'))
+    b.doc.applyAll(a.select(0).type('😃'))
+    expect(b.value).toBe('one 😀😃 two')
+    b.endComposition()
+    expect(b.value).toBe('😃one 😀😃 two')
+    expect([b.start, b.end]).toEqual([10, 10])
+    b.expectInStep('outside the BMP')
+  })
+})
+
+describe('a textarea composing while a friend edits (property)', () => {
+  type Step =
+    | { kind: 'begin' }
+    | { kind: 'type' }
+    | { kind: 'end' }
+    | { kind: 'insert'; at: number }
+    | { kind: 'delete'; at: number }
+
+  const stepArb: fc.Arbitrary<Step> = fc.oneof(
+    fc.constant<Step>({ kind: 'begin' }),
+    fc.constant<Step>({ kind: 'type' }),
+    fc.constant<Step>({ kind: 'end' }),
+    fc.record({ kind: fc.constant('insert' as const), at: fc.nat(60) }),
+    fc.record({ kind: fc.constant('delete' as const), at: fc.nat(60) }),
+  )
+
+  // Every composed word and every friend's word is unique and ends with its own letter, so a count shows a loss or a copy.
+  const runSteps = (steps: Step[]): void => {
+    const a = new Peer('ann')
+    const b = new Doc('bob')
+    let composing = false
+    let target = ''
+    let word = 0
+    let friend = 0
+    let deleted = false
+    const committed: string[] = []
+    const inserted: string[] = []
+    for (const step of steps) {
+      const before = a.value
+      if (step.kind === 'begin' && !composing) {
+        a.startComposition()
+        composing = true
+        word++
+        target = ` L${word}x`
+        continue
+      }
+      if (step.kind === 'type' && composing) {
+        const done = a.composeTo - a.composeFrom
+        if (done < target.length) b.applyAll(a.compose(target.slice(0, done + 1)))
+        continue
+      }
+      if (step.kind === 'end' && composing) {
+        if (a.composeTo - a.composeFrom < target.length) b.applyAll(a.compose(target))
+        a.endComposition()
+        composing = false
+        committed.push(target)
+        continue
+      }
+      if (step.kind === 'insert') {
+        friend++
+        const token = ` R${friend}z`
+        const at = step.at % (b.length + 1)
+        a.doc.applyAll(b.insert(at, token))
+        inserted.push(token)
+        if (composing) expect(a.value, 'a remote change does not show during a composition').toBe(before)
+        continue
+      }
+      if (step.kind === 'delete' && b.length > 0) {
+        deleted = true
+        a.doc.applyAll(b.delete(step.at % b.length, 1))
+      }
+      if (!composing) expect(a.value).toBe(a.doc.text())
+    }
+    if (composing) {
+      if (a.composeTo - a.composeFrom < target.length) b.applyAll(a.compose(target))
+      a.endComposition()
+      committed.push(target)
+    }
+    expect(b.text()).toBe(a.doc.text())
+    expect(a.value).toBe(a.doc.text())
+    expect(a.doc.length).toBe(codePointCount(a.value))
+    if (!deleted) {
+      for (const token of [...committed, ...inserted]) {
+        expect(a.value.split(token).length - 1, `${JSON.stringify(token)} once in ${JSON.stringify(a.value)}`).toBe(1)
+      }
+    }
+  }
+
+  it('converges, keeps the textarea equal to the document, and loses or doubles nothing', () => {
+    fc.assert(fc.property(fc.array(stepArb, { maxLength: 40 }), runSteps), { numRuns: 300 })
   })
 })

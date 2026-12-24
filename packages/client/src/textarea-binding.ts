@@ -21,6 +21,10 @@ export interface TextareaHost {
 export interface TextareaBinding {
   /** Call on every `input` event. Returns the ops the edit made. */
   input(): Op[]
+  /** An input method starts composing. */
+  compositionStart(): void
+  /** The composition has ended and its last input is over. */
+  compositionEnd(): void
   /** Stop following the `Doc`. */
   destroy(): void
 }
@@ -104,6 +108,8 @@ export const bindTextarea = (doc: Doc, host: TextareaHost, record?: RecordEdit):
 
   return {
     input,
+    compositionStart() {},
+    compositionEnd() {},
     destroy() {
       stopChanges()
       stopSettled()
