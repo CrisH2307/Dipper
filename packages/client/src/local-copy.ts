@@ -60,6 +60,17 @@ export class MemoryCopyStorage implements CopyStorage {
   }
 }
 
+/** Longest wait for a moment in which the browser has nothing better to do. */
+const IDLE_LIMIT_MS = 1_000
+
+/** Run `fn` in such a moment. Safari and Node have no way to ask for one: `otherwise` decides there. */
+const whenIdle = (fn: () => void, otherwise: (fn: () => void) => void): void => {
+  // Looked up by hand: this file also runs in tests without the browser's types.
+  const ask = (globalThis as { requestIdleCallback?: (fn: () => void, options: { timeout: number }) => unknown }).requestIdleCallback
+  if (ask !== undefined) ask(() => fn(), { timeout: IDLE_LIMIT_MS })
+  else otherwise(fn)
+}
+
 /** What the copy has to know of the page at the moment it saves. */
 export interface CopyState {
   /** The relay holds every op in the document. A copy cannot send again what it holds, so nothing else may go into one. */
@@ -138,6 +149,15 @@ export class LocalCopy {
 
   /** Save without waiting, when the page may not get another chance: it is hidden, or the connection went. */
   saveNow(): void {
+    this.save(true)
+  }
+
+  /**
+   * On a large document the snapshot and its JSON can together take longer
+   * than a frame (docs/BENCHMARKS.md, "The copy in the browser"), so a save that is in no
+   * hurry does them in two steps, with room for a key press in between.
+   */
+  private save(hurry: boolean): void {
     const { doc, state, token } = this.options
     const { safe, title, role } = state()
     if (!safe) return
@@ -146,8 +166,10 @@ export class LocalCopy {
     this.savedMark = mark
     this.savedAt = this.now()
     const snapshot = doc.snapshot()
-    const row: CopyRow = { token, title, role: role ?? null, version: snapshot.version, snapshot: JSON.stringify(snapshot) }
-    this.run(() => this.storage.save(row))
+    this.run(async () => {
+      if (!hurry) await new Promise<void>((resolve) => whenIdle(resolve, (fn) => setTimeout(fn, 0)))
+      await this.storage.save({ token, title, role: role ?? null, version: snapshot.version, snapshot: JSON.stringify(snapshot) })
+    })
   }
 
   /** Remove the copy: the document is gone, or its relay will not have this page. A later save makes a new one. */
@@ -180,7 +202,11 @@ export class LocalCopy {
       this.timer = null
       const left = Math.max(this.touchedAt + SAVE_IDLE_MS, this.savedAt + SAVE_EVERY_MS) - this.now()
       if (left > 0) this.wait(left)
-      else this.saveNow()
+      else
+        whenIdle(
+          () => this.save(false),
+          (fn) => fn(),
+        )
     }, ms)
   }
 
