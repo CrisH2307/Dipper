@@ -188,3 +188,13 @@ test('a new build with one changed file: the next visit shows it, the old cache 
     await stop()
   }
 })
+
+test('under npm run dev the page registers no worker, and no sw.js is served', async ({ context }) => {
+  // The fixture's base address is the dev server: the pages as the developer sees them.
+  const page = await newTab(context)
+  await page.goto(`/?doc=${newDocName()}`)
+  await expectLive(page)
+  expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0)
+  // The dev server falls back to its page for a name it does not have, so the test is that no script comes back.
+  expect((await page.request.get('/sw.js')).headers()['content-type'] ?? '').not.toMatch(/javascript/)
+})
