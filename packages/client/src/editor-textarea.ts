@@ -114,6 +114,7 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
       caretLeftAt = from === to ? from : -1
       reportSelection()
     },
+    showOwnCaret: () => {},
     showCarets: () => {},
     setReadOnly: (on) => {
       history.lock(on)

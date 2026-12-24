@@ -17,6 +17,7 @@ import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, loadingTex
 import { SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
 import type { SyncStatus } from './sync.ts'
+import { followVisibleArea } from './visible-area.ts'
 
 // What Vite tells the page: `DEV` is true under `npm run dev` and false in the product build.
 const env = (import.meta as { env?: { readonly DEV?: boolean; readonly VITE_RELAY_PORT?: string } }).env
@@ -258,6 +259,10 @@ if (isStartPage(location.search)) {
     },
   })
   editor = made
+  // A keyboard that opens takes away the lower half of the page, which is where the caret often is.
+  if (window.visualViewport) {
+    followVisibleArea(window.visualViewport, (name, value) => document.documentElement.style.setProperty(name, value), () => made.showOwnCaret())
+  }
   applyRights()
   showCarets()
   // A link to the same document with another key changes only the part after "#", and a browser does not load

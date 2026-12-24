@@ -111,6 +111,9 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
       const at = (pos: number): number => offsetOfCodePoint(view.state.doc, pos, bound.pairs)
       view.dispatch({ selection: { anchor: at(anchor), head: at(head) } })
     },
+    showOwnCaret: () => {
+      if (view.hasFocus) view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) })
+    },
     showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc, bound.pairs)) }),
     setReadOnly: (on) => {
       history.lock(on)
