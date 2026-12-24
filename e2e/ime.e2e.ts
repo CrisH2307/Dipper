@@ -53,4 +53,27 @@ for (const { name, query } of EDITORS) {
     await expect.poll(() => textOf(a, name)).toBe('B: one Việt two')
     await expect.poll(() => textOf(b, name)).toBe('B: one Việt two')
   })
+
+  test(`${name}: Undo in the middle of a composition keeps the text a friend inserted`, async ({ context }) => {
+    const docName = newDocName()
+    const a = await openTab(context, docName, query)
+    const b = await openTab(context, docName, query)
+    await editable(a, name).focus()
+    await a.keyboard.type('one ')
+    const cdp = await context.newCDPSession(a)
+    for (const text of ['V', 'Vi']) await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    await expect.poll(() => textOf(b, name)).toBe('one Vi')
+    await editable(b, name).focus()
+    await b.keyboard.press('Control+Home')
+    await b.keyboard.insertText('B: ')
+    await expect.poll(() => textOf(b, name)).toBe('B: one Vi')
+
+    await a.locator('#undo').click()
+    await expect.poll(() => textOf(a, name)).toBe('B: one ')
+    await expect.poll(() => textOf(b, name)).toBe('B: one ')
+    // The caret is where the word was, so typing goes on there.
+    await a.keyboard.type('two')
+    await expect.poll(() => textOf(a, name)).toBe('B: one two')
+    await expect.poll(() => textOf(b, name)).toBe('B: one two')
+  })
 }
