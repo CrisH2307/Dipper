@@ -258,3 +258,26 @@ test('a paste of 130,000 characters reaches the relay and the other tab whole', 
     reader.close()
   }
 })
+
+for (const query of ['', '&editor=textarea']) {
+  test(`the Undo button works in the middle of a word that is being composed${query === '' ? '' : ', in the textarea editor too'}`, async ({ context }) => {
+    // Android keyboards compose plain words, so on a phone this is the usual moment to press Undo.
+    const docName = newDocName()
+    const a = await openTab(context, docName, query)
+    const b = await openTab(context, docName)
+    const field = a.locator('#editor .cm-content, #editor textarea')
+    await field.click()
+    await a.keyboard.type('one ')
+    const keyboard = await context.newCDPSession(a)
+    for (const text of ['t', 'tw', 'two']) await keyboard.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    await expect.poll(() => editorText(b)).toBe('one two')
+
+    await a.locator('#undo').click()
+    await expect.poll(() => editorText(b)).toBe('one ')
+    await expect(field).toBeFocused()
+    await a.keyboard.type('three')
+    await expect.poll(() => editorText(b)).toBe('one three')
+    if (query === '') expect(await editorText(a)).toBe('one three')
+    else await expect(field).toHaveValue('one three')
+  })
+}

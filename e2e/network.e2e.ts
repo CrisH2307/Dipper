@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { content, editorText, expectLive, newDocName, openTab, pageErrors, sameText, shortId, storedOps } from './helpers.ts'
+import { content, editorText, expectLive, newDocName, newTab, openTab, pageErrors, sameText, shortId, storedOps } from './helpers.ts'
 import { openLink } from './link.ts'
 import { relayPort } from './ports.ts'
 
@@ -56,4 +56,54 @@ test('a tab whose connection drops keeps its edits, keeps retrying, and catches 
   } finally {
     await link.cut()
   }
+})
+
+test('a page that is shown again connects at once, does it once, and stays offline when it was switched off', async ({ context }) => {
+  const page = await newTab(context)
+  let attempts = 0
+  let hangUp = (): void => {}
+  await page.routeWebSocket((url) => url.port === String(relayPort()), (socket) => {
+    attempts++
+    socket.connectToServer()
+    hangUp = () => void socket.close()
+  })
+  // The clock of the page stands still, so no retry comes from waiting.
+  await page.clock.install()
+  await page.goto(`/?doc=${newDocName()}`)
+  await expectLive(page)
+  await page.clock.pauseAt(Date.now() + 60_000)
+  const status = page.locator('#status')
+
+  const wake = {
+    'shown again': () => document.dispatchEvent(new Event('visibilitychange')),
+    'back from the back forward cache': () => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })),
+    'online again': () => window.dispatchEvent(new Event('online')),
+  }
+  for (const [what, event] of Object.entries(wake)) {
+    hangUp()
+    await expect(status, what).toHaveAttribute('data-status', 'connecting')
+    const before = attempts
+    await page.evaluate(event)
+    await expect(status, what).toHaveAttribute('data-status', 'live')
+    expect(attempts - before, what).toBe(1)
+  }
+
+  // A phone that wakes up sends several of them in a row.
+  hangUp()
+  await expect(status).toHaveAttribute('data-status', 'connecting')
+  const before = attempts
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect(status).toHaveAttribute('data-status', 'live')
+  expect(attempts - before).toBe(1)
+
+  await page.locator('#offline').click()
+  await expect(status).toHaveAttribute('data-status', 'offline')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(status).toHaveAttribute('data-status', 'offline')
+  expect(attempts - before).toBe(1)
 })

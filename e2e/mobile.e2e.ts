@@ -115,6 +115,37 @@ for (const which of ['built', 'dev'] as const) {
     await expect(remove).toBeHidden()
   })
 
+  test(`${which} page: Undo and Redo work by touch, in both pages, and keep the keyboard open`, async ({ context }) => {
+    const docName = newDocName()
+    const a = await open(context, docName)
+    const b = await open(context, docName)
+    const undo = a.getByRole('button', { name: 'Undo' })
+    const redo = a.getByRole('button', { name: 'Redo' })
+    await expect(undo).toBeDisabled()
+    await expect(redo).toBeDisabled()
+
+    await content(a).tap()
+    await content(a).pressSequentially('hello')
+    await expect.poll(() => editorText(b)).toBe('hello')
+    // Text from someone else is not this page's to undo.
+    await expect(b.locator('#undo')).toBeDisabled()
+
+    await undo.tap()
+    await expect.poll(() => editorText(b)).toBe('')
+    expect(await editorText(a)).toBe('')
+    await expect(undo).toBeDisabled()
+    await expect(redo).toBeEnabled()
+    // An on-screen keyboard is open for as long as the editor has the focus.
+    await expect(content(a)).toBeFocused()
+
+    await redo.tap()
+    await expect.poll(() => editorText(b)).toBe('hello')
+    expect(await editorText(a)).toBe('hello')
+    await expect(undo).toBeEnabled()
+    await expect(redo).toBeDisabled()
+    await expect(content(a)).toBeFocused()
+  })
+
   test(`${which} page: a keyboard that makes the page shorter does not hide the caret`, async ({ context }) => {
     const page = await open(context, newDocName())
     await fillToTheEnd(page)
