@@ -3,7 +3,7 @@ import type { DeleteOutcome } from './delete-doc.ts'
 import type { DocList, DocRow } from './doc-list.ts'
 import { newDocId, rowAddress } from './doc-list.ts'
 import { byId, el } from './dom.ts'
-import { deleteConfirmText } from './status.ts'
+import { deleteConfirmText, homeScreenEmptyText } from './status.ts'
 import { UNTITLED } from './title.ts'
 
 /** When a row was last opened, in the words and the time zone of this browser. */
@@ -24,6 +24,7 @@ export const showStartPage = (list: DocList | null, page: Location = location, d
   const rows = byId('doc-list')
   const empty = byId('doc-empty')
   const notice = byId('start-notice')
+  if ((navigator as { standalone?: boolean }).standalone === true) empty.textContent = homeScreenEmptyText
 
   const draw = (found: readonly DocRow[]): void => {
     rows.replaceChildren(

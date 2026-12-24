@@ -650,6 +650,16 @@ tr.active-row {
   display: none;
 }
 
+#install-hint button {
+  margin-left: 0.5rem;
+}
+
+/* A line of its own under the buttons. */
+#storage {
+  flex-basis: 100%;
+  font-size: 0.9rem;
+}
+
 /* On a wide screen the controls in the menu stand in the row above the editor. */
 .tools {
   display: contents;
@@ -691,11 +701,12 @@ tr.active-row {
     height: 100%;
     margin: 0;
     grid-template-columns: minmax(0, 1fr) auto auto auto;
-    grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto auto auto auto minmax(0, 1fr) auto;
     grid-template-areas:
       'title status history menu'
       'tools tools tools tools'
       'notice notice notice notice'
+      'hint hint hint hint'
       'pending pending pending pending'
       'people people people people'
       'editor editor editor editor'
@@ -767,6 +778,11 @@ tr.active-row {
     margin: 0.25rem 0.5rem;
     max-height: 30dvh;
     overflow: auto;
+  }
+
+  #install-hint {
+    grid-area: hint;
+    margin: 0.25rem 0.5rem;
   }
 
   #pending,

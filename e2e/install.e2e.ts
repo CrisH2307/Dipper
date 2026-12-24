@@ -229,14 +229,13 @@ test('with the server stopped a reload shows the last text, takes an edit, and a
     await stop()
     await page.reload()
     await expect.poll(() => editorText(page)).toBe('written before ')
-    await content(page).press('ControlOrMeta+End')
     await content(page).pressSequentially('written offline ')
     await expect(page.locator('#pending')).not.toHaveAttribute('data-count', '0')
 
     await again()
     const second = await newTab(context)
     await second.goto(`${origin}/?doc=${docName}`)
-    await expect.poll(() => editorText(second), { timeout: 20_000 }).toBe('written before written offline ')
+    await expect.poll(() => editorText(second), { timeout: 20_000 }).toBe('written offline written before ')
   } finally {
     await stop()
   }
