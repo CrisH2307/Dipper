@@ -295,7 +295,7 @@ test('opened from the Home Screen of an iPhone there is no hint, and an empty st
 
 for (const kept of [true, false]) {
   test(`the page asks the browser once to keep its storage, and ${kept ? 'says nothing when it does' : 'says so when it may be cleared'}`, async ({ context }) => {
-    const { origin, stop } = await serve(`storage-${kept}`)
+    const { origin, stop, again } = await serve(`storage-${kept}`)
     try {
       const page = await newTab(context)
       await page.addInitScript((answer) => {
@@ -310,7 +310,16 @@ for (const kept of [true, false]) {
       await expectLive(page)
       await expect.poll(() => page.evaluate(() => (window as unknown as { asked: number }).asked)).toBe(1)
       if (kept) await expect(page.locator('#storage')).toBeHidden()
-      else await expect(page.locator('#storage')).toContainText('may clear')
+      else {
+        await expect(page.locator('#storage')).toBeVisible()
+        await expect(page.locator('#storage')).toContainText('may clear')
+      }
+      // A connection that comes back is no reason to ask again.
+      await stop()
+      await expect(page.locator('#status')).toHaveAttribute('data-status', 'connecting')
+      await again()
+      await expectLive(page)
+      expect(await page.evaluate(() => (window as unknown as { asked: number }).asked)).toBe(1)
     } finally {
       await stop()
     }
