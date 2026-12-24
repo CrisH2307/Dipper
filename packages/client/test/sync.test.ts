@@ -684,7 +684,7 @@ describe('a link that goes silent', () => {
     expect(s.closed).toBe(false)
     s.take()
     show(true)
-    client.pingNow()
+    client.resume()
     expect(s.take()).toEqual([{ ...envelope, t: 'ping' }])
     advance(29_999)
     expect(s.closed).toBe(false)
@@ -734,23 +734,148 @@ describe('a link that goes silent', () => {
     const s = goLive()
     expect(due()).toEqual([])
     expect(timers).toEqual([])
-    client.pingNow()
+    client.resume()
     expect(s.take()).toEqual([])
     expect(client.status).toBe('live')
   })
 
-  it('sends no ping when asked while there is no open socket', () => {
-    const { client, sockets, socket, goLive, advance } = timed()
-    client.pingNow()
+  it('gives a socket that has been opening for more than 30 seconds one new attempt, and no more', () => {
+    const { client, sockets, advance } = timed()
+    client.start()
+    advance(10_000)
+    client.resume()
+    expect(sockets).toHaveLength(1)
+    // A phone that slept: the attempt began long ago and nothing will say whether it failed.
+    advance(30_000)
+    client.resume()
+    expect(sockets).toHaveLength(2)
+    expect(sockets[0]!.closed).toBe(true)
+    client.resume()
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('sends no ping while no socket is open, and connects on resume instead of waiting for the retry', () => {
+    const { client, sockets, socket, goLive } = timed()
+    client.resume()
     expect(sockets).toEqual([])
     const s = goLive()
     s.drop()
-    client.pingNow()
+    client.resume()
+    expect(sockets).toHaveLength(2)
     expect(s.take()).toEqual([])
-    // The new socket is not open yet.
-    advance(250)
-    client.pingNow()
+    // The new socket is not open yet, so there is nothing to ping.
     expect(socket().take()).toEqual([])
+    client.resume()
+    expect(sockets).toHaveLength(2)
+    expect(socket().take()).toEqual([])
+  })
+})
+
+describe('resume, for a page that is shown again', () => {
+  it('connects at once while a retry is waiting, and the cancelled retry opens no second socket', () => {
+    const { client, sockets, socket, goLive, due } = harness()
+    goLive()
+    socket().drop()
+    expect(due()).toHaveLength(1)
+    client.resume()
+    expect(sockets).toHaveLength(2)
+    expect(due()).toEqual([])
+    expect(client.status).toBe('connecting')
+  })
+
+  it('answers two calls in a row with one socket', () => {
+    const { client, sockets, socket, goLive } = harness()
+    goLive()
+    socket().drop()
+    client.resume()
+    client.resume()
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('leaves a socket that is still opening alone, however often it is asked', () => {
+    const { client, sockets, socket, due } = harness()
+    client.start()
+    client.resume()
+    client.resume()
+    expect(sockets).toHaveLength(1)
+    expect(client.status).toBe('connecting')
+    expect(due()).toEqual([])
+    socket().open()
+    socket().receive({ t: 'welcome', doc: 'notes', version: {}, ops: [] })
+    expect(client.status).toBe('live')
+  })
+
+  it('does nothing after setOnline(false), also while a retry is waiting', () => {
+    const { client, sockets, socket, goLive, due } = harness()
+    goLive()
+    socket().drop()
+    client.setOnline(false)
+    client.resume()
+    expect(sockets).toHaveLength(1)
+    expect(due()).toEqual([])
+    expect(client.status).toBe('offline')
+  })
+
+  it('does nothing when refused, gone, stopped, or not started yet', () => {
+    const notStarted = harness()
+    notStarted.client.resume()
+    expect(notStarted.sockets).toEqual([])
+
+    const stopped = harness()
+    stopped.goLive()
+    stopped.client.stop()
+    stopped.client.resume()
+    expect(stopped.sockets).toHaveLength(1)
+    expect(stopped.client.status).toBe('idle')
+
+    const refused = harness()
+    refused.goLive()
+    refused.socket().receive({ t: 'error', code: 'agent-in-use', message: 'no' })
+    refused.client.resume()
+    expect(refused.sockets).toHaveLength(1)
+    expect(refused.client.status).toBe('refused')
+
+    const gone = harness()
+    gone.goLive()
+    gone.socket().receive({ t: 'error', code: 'gone', message: 'document notes was deleted' })
+    gone.client.resume()
+    expect(gone.sockets).toHaveLength(1)
+    expect(gone.client.status).toBe('gone')
+  })
+
+  it('starts the retry delays again from the first one after a resume that connects', () => {
+    const sockets: FakeSocket[] = []
+    const waits: number[] = []
+    let retry: () => void = () => {}
+    const client = new SyncClient({
+      url: 'ws://relay.test',
+      docName: 'notes',
+      doc: new Doc('ann'),
+      retry: { baseMs: 10, maxMs: 40 },
+      createSocket: (url, handlers) => {
+        const s = new FakeSocket(url, handlers)
+        sockets.push(s)
+        return s
+      },
+      setTimer: (fn, ms) => {
+        waits.push(ms)
+        retry = fn
+        return fn
+      },
+      clearTimer: () => {},
+    })
+    client.start()
+    for (let attempt = 0; attempt < 3; attempt++) {
+      sockets.at(-1)!.drop()
+      retry()
+    }
+    // The socket made by the last retry drops too, so the client is waiting again, at the cap.
+    sockets.at(-1)!.drop()
+    expect(waits).toEqual([10, 20, 40, 40])
+    client.resume()
+    expect(sockets).toHaveLength(5)
+    sockets.at(-1)!.drop()
+    expect(waits.at(-1)).toBe(10)
   })
 })
 

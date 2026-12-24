@@ -622,6 +622,28 @@ tr.active-row {
   font-size: 0.85em;
 }
 
+/* Undo and redo. */
+.history {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.history button {
+  display: grid;
+  place-items: center;
+  padding: 0.35rem 0.6rem;
+}
+
+.history svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* Controls that only the phone layout has. */
 #menu,
 .home {
@@ -668,16 +690,16 @@ tr.active-row {
     display: grid;
     height: 100%;
     margin: 0;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
     grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
     grid-template-areas:
-      'title status menu'
-      'tools tools tools'
-      'notice notice notice'
-      'pending pending pending'
-      'people people people'
-      'editor editor editor'
-      'more more more';
+      'title status history menu'
+      'tools tools tools tools'
+      'notice notice notice notice'
+      'pending pending pending pending'
+      'people people people people'
+      'editor editor editor editor'
+      'more more more more';
   }
 
   #app > * {
@@ -707,6 +729,12 @@ tr.active-row {
     max-width: 45vw;
     overflow: hidden;
     white-space: nowrap;
+  }
+
+  .history {
+    grid-area: history;
+    align-self: center;
+    margin-left: 0.25rem;
   }
 
   #menu {

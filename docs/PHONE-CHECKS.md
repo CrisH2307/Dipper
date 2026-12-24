@@ -21,9 +21,21 @@ screens. Use a document with nothing private in it.
 | 6 | Tap Menu, then Menu again | All documents and Delete document show, then go. Do not tap Delete unless you mean it |
 | 7 | Lock the phone, wait ten seconds, unlock it, type | The words show on the Mac |
 
+## Waking up, and undo (B18)
+
+| # | Do this | It is right when |
+| --- | --- | --- |
+| 1 | Lock the phone for one minute, unlock it, type | The Mac shows the words within 2 seconds |
+| 2 | Go to another app for one minute, come back, type | The same |
+| 3 | Switch on flight mode, type a few words, switch it off | The status leaves Live, then comes back by itself, and the words show on the Mac |
+| 4 | Type a word, tap Undo, tap Redo | The word goes and comes back on both screens. The keyboard stays open |
+| 5 | Open a new document | Undo and Redo are greyed out |
+
 ## Results
 
 | Date | Phone and system | Browser | Checks | Result |
 | --- | --- | --- | --- | --- |
 | | iPhone | Safari | B17, 1 to 7 | not run yet |
 | | Android phone | Chrome | B17, 1 to 7 | not run yet |
+| | iPhone | Safari | B18, 1 to 5 | not run yet |
+| | Android phone | Chrome | B18, 1 to 5 | not run yet |

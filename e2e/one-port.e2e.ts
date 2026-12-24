@@ -112,6 +112,8 @@ test('on a relay with a key, a link decides what its page may do: own, write, re
     await expect.poll(() => editorText(reader)).toBe('and a writer from the owner ')
     await expect(reader.locator('#notice')).toContainText('Your link can read this document. It cannot change it.')
     await expect(reader.locator('#title')).toBeDisabled()
+    await expect(reader.locator('#undo')).toBeDisabled()
+    await expect(reader.locator('#redo')).toBeDisabled()
     await expect(reader.locator('#delete-doc')).toBeHidden()
     await content(reader).click()
     await reader.keyboard.type('xyz')

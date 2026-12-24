@@ -162,6 +162,8 @@ export class SyncClient {
   private online = true
   private retryHandle: unknown = null
   private retryMs: number
+  /** When the socket now being opened was made. Read by `resume` to tell a stale attempt from a fresh one. */
+  private connectedAt = 0
   private stopListening: (() => void) | null = null
   /** Local ops made in the current tick, sent as one message. */
   private outbox: Op[] = []
@@ -266,12 +268,31 @@ export class SyncClient {
   }
 
   /**
-   * Ask the relay for a sign of life now, and give the link the full limit to
-   * answer. For the moment a page is shown again: its timers ran slowly while
-   * it was hidden, so the next regular ping may be far off. Does nothing when
-   * no socket is open or the watch is off.
+   * For the moment a page is shown again, comes back from the back forward
+   * cache, or the browser says it is online. Safe to call any number of times
+   * in a row.
+   *
+   * A link that is down and waiting to retry connects now, and the retry is
+   * cancelled. A link that is open gets one ping, and the full silence limit to
+   * answer: its timers ran slowly while the page was away, so the next regular
+   * ping may be far off. A socket that is still opening is left alone, so two
+   * calls never open two sockets, unless it has been opening for a full silence
+   * limit: then nothing will say whether it failed, and it gets one new attempt.
+   *
+   * Does nothing while offline (`setOnline(false)`), refused, gone, stopped or
+   * not started: a page the person switched off stays off.
    */
-  pingNow(): void {
+  resume(): void {
+    if (!this.online || this.stopListening === null || this.state === 'refused' || this.state === 'gone') return
+    if (this.socket === null) {
+      this.connectNow()
+      return
+    }
+    if (this.state === 'connecting') {
+      const limit = this.options.silenceMs ?? SILENCE_MS
+      if (((this.options.now ?? Date.now)() - this.connectedAt) >= limit) this.connectNow()
+      return
+    }
     if (this.pingHandle === null) return
     this.send({ t: 'ping' })
     this.freshStart()
@@ -306,8 +327,19 @@ export class SyncClient {
     }
   }
 
+  /**
+   * Connect now and start the retry delays from the first one. A page that is
+   * shown again is a fresh reason to try, so a failure after it waits as it
+   * would after a first failure.
+   */
+  private connectNow(): void {
+    this.retryMs = this.options.retry?.baseMs ?? 250
+    this.connect()
+  }
+
   private connect(): void {
     this.drop()
+    this.connectedAt = (this.options.now ?? Date.now)()
     this.setStatus('connecting')
     const create = this.options.createSocket ?? platformSocket
     // Handlers ignore events from a socket that has been replaced.

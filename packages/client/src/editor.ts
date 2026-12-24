@@ -22,6 +22,12 @@ export interface Editor {
   /** Draw the carets of the other clients, replacing those drawn before. The textarea cannot draw any. */
   showCarets(carets: readonly Caret[]): void
   /**
+   * Take back this page's newest step, or put back the one `undo` took: the
+   * same as the keys, also in the middle of a word an input method composes.
+   */
+  undo(): void
+  redo(): void
+  /**
    * Stop or allow edits by the person at this page: typing, paste, cut, undo
    * and redo. What the others write is still shown, and the text can still
    * be selected and copied. An editor starts out taking edits.
@@ -39,6 +45,8 @@ export interface EditorHooks {
    * the caret sits after is still the same one.
    */
   readonly onSelection?: (head: number, anchor: number) => void
+  /** Called when there is something to undo or redo where there was not, or the other way round. Both start as false. */
+  readonly onHistory?: (canUndo: boolean, canRedo: boolean) => void
 }
 
 /** Mount an editor in `parent`, showing `doc` and writing local edits into it. */

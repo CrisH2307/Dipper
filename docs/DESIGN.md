@@ -1624,3 +1624,66 @@ In both cases the editor then scrolls its own caret into view. A pinch zoom also
 - The tests change the size of the page, and give it a stand-in for the visual viewport. No real keyboard was opened. `docs/PHONE-CHECKS.md` is for that.
 
 **Tests.** `e2e/mobile.e2e.ts` runs in Chromium as a Pixel 7 and in WebKit as an iPhone 15, both cut to 360 by 740, on the built page and on the dev page: no sideways scroll, no button under 44 px, the status on screen, typed text in a second page, the menu, and the caret above the keyboard in both ways. `packages/client/test/visible-area.test.ts` holds the zoom rule.
+
+## Back from sleep, and undo buttons (B18)
+
+A phone that slept, or a page that came back from the back forward cache, may hold a dead socket or a retry that is
+still waiting. The page calls `SyncClient.resume()` when it is shown again (`visibilitychange`), when it comes back from
+the back forward cache (`pageshow`), and when the browser says it is online (`online`). `resume` replaces `pingNow`,
+which only pinged an open link. Two public methods for the same moment would leave the page to choose between them.
+
+What `resume` does, and why:
+
+- A link waiting to retry connects now, and the retry is cancelled. Otherwise the wait can last as long as the retry cap,
+  5 s by default.
+- An open link gets one ping and the full silence limit to answer. Its timers ran late while the page was away, so the
+  next regular ping may be far off.
+- A socket that is still opening is left alone. Two events in a row, such as `visibilitychange` and `pageshow`, must not
+  open two sockets. One exception: a socket that has been opening for a full silence limit (30 s, measured by the clock
+  the client already takes) gets one new attempt. Nothing says whether it failed.
+- Nothing happens after `setOnline(false)`, while refused or gone, after `stop()`, or before `start()`. A page the
+  person switched off stays off. Reconnecting cannot fix a refusal or a deleted document.
+- The retry delay goes back to its first value when `resume` connects. A page shown again is a new reason to try. A
+  failure after it then waits as a first failure does, and not at the cap left over from an earlier outage.
+
+Undo and redo answers, for the toolbar buttons:
+
+- `History.canUndo` and `canRedo` count the open typing step, and reading them does not close it. A letter typed a
+  moment ago makes undo available at once.
+- `canRedo` turns false as soon as an edit would be recorded, also while that edit is still open. Recording clears the
+  redo list, so the button shows that at once.
+- A composing step whose text was all taken out again counts for nothing, as it does when the step closes.
+- Both answers are false while locked. The lock is for a page that may only read.
+- `onChange` runs only when one answer changed. Typing a word is one call, not one per key.
+
+The two buttons stand in the toolbar on every screen, not only on phones, and do what the keys do. Two choices:
+
+- A press does not take the focus from the editor (`mousedown` is cancelled on the group). On a phone, losing the focus
+  closes the keyboard, and the next tap would have to open it again.
+- The buttons also work in the middle of a word that an input method composes. The keys do nothing there, because the
+  input method owns them. A button that did nothing would look broken: Android keyboards compose plain words, so
+  "in the middle of a word" is where a person usually is.
+
+What the browser tests prove: type, Undo, Redo by touch in both pages on both phone profiles, with the focus kept; Undo
+while composing, in both editors; each of the three events connects once with the page's clock standing still, all three
+in a row connect once, and none connects a page that was switched off (`mobile.e2e.ts`, `input.e2e.ts`,
+`network.e2e.ts`).
+
+What the unit tests prove (`sync.test.ts`, `history.test.ts`): a retry that is waiting connects at once and its timer is
+gone; two resumes in a row give one socket; an opening socket is left alone, and one opening for 30 s is replaced once;
+a switched off, refused, gone, stopped or unstarted client does not connect; the retry delay starts again after a
+resume; the answers and the listener follow every case above. Seven faults were planted by hand and each was caught by
+a test: the retry timer not cancelled, an opening socket replaced at once, `setOnline(false)` ignored by `resume`, redo
+ignoring the open step, the listener called without a change, a read closing the open step, and the lock ignored by
+`canUndo`.
+
+Known limits:
+
+- The client sets no timer on a socket that is still opening. Such a socket ends when the platform gives up on it, which
+  the client does not measure, or at the next `resume` once it has been opening for 30 s. A page that gets no event
+  waits for one of the two.
+- `canUndo` does not see remote edits. If a remote delete removes the text of the newest step, `canUndo` stays true
+  until the button is used, and that undo changes nothing. `history.test.ts` pins this. Checking every step against the
+  document on each button read would cost time for a rare case, so it is not done.
+- The listener runs inside the call that changed the history. Re-entry is not tested, so the listener should only read
+  the two answers.

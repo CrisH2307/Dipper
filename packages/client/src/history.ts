@@ -16,6 +16,11 @@ export interface HistoryOptions {
   readonly mergeMs?: number
   /** How many steps are kept. Default: what `UndoManager` keeps. */
   readonly limit?: number
+  /**
+   * Called when `canUndo` or `canRedo` changed, and only then. Read the two
+   * answers in it: they are the ones after the change.
+   */
+  readonly onChange?: () => void
 }
 
 /** One run of deleted text in the open step, with the delete ops that are still counted. */
@@ -40,6 +45,25 @@ interface Open {
 }
 
 const isRun = (part: InsertOp | Run): part is Run => 'chars' in part
+
+/** The ops and the removed text that closing this step records. Reads only: the step is not closed by it. */
+const stepOf = (open: Open): { ops: Op[]; removed: Removed[] } => {
+  const ops: Op[] = []
+  const removed: Removed[] = []
+  for (const part of open.parts) {
+    if (!isRun(part)) {
+      if (!open.cancelled.has(idKey(part.id))) ops.push(part)
+    } else if (part.ops.length > 0) {
+      for (const op of part.ops) ops.push(op)
+      removed.push({ anchor: part.anchor, text: part.chars.join('') })
+    }
+  }
+  return { ops, removed }
+}
+
+/** Whether closing this step would record anything. Stops at the first part that counts, so it is cheap while typing. */
+const hasOps = (open: Open): boolean =>
+  open.parts.some((part) => (isRun(part) ? part.ops.length > 0 : !open.cancelled.has(idKey(part.id))))
 
 /**
  * Undo and redo for one editor: `UndoManager` from the core, plus the two
@@ -67,12 +91,37 @@ export class History {
   private readonly mergeMs: number
   private open: Open | null = null
   private locked = false
+  private readonly onChange: (() => void) | undefined
+  /** The two answers as the last `onChange` reported them. */
+  private shownUndo = false
+  private shownRedo = false
 
   constructor(doc: Doc, options: HistoryOptions = {}) {
     this.doc = doc
     this.manager = new UndoManager(doc, options.limit === undefined ? {} : { limit: options.limit })
     this.now = options.now ?? (() => performance.now())
     this.mergeMs = options.mergeMs ?? MERGE_MS
+    this.onChange = options.onChange
+  }
+
+  /**
+   * Whether `undo` would take something back. Counts the open step, without
+   * closing it. False while locked.
+   */
+  get canUndo(): boolean {
+    if (this.locked) return false
+    return (this.open !== null && hasOps(this.open)) || this.manager.canUndo
+  }
+
+  /**
+   * Whether `redo` would put something back. A new edit clears it when that
+   * edit is recorded, so an open step that would be recorded already clears
+   * it here. False while locked.
+   */
+  get canRedo(): boolean {
+    if (this.locked) return false
+    if (this.open !== null && hasOps(this.open)) return false
+    return this.manager.canRedo
   }
 
   /**
@@ -81,47 +130,14 @@ export class History {
    * method is composing.
    */
   record(ops: readonly Op[], removed: readonly Removed[], composing = false): void {
-    if (ops.length === 0) return
-    const now = this.now()
-    const first = ops[0]!
-    if (composing) {
-      if (this.open?.kind !== 'composing') this.settle()
-      this.open ??= { kind: 'composing', parts: [], cancelled: new Set(), inserted: new Set(), last: first.id, at: now }
-      this.add(this.open, ops, removed)
-      return
-    }
-    const typed = ops.length === 1 && first.kind === 'ins' && removed.length === 0 ? first : null
-    if (typed === null) {
-      this.settle()
-      this.manager.record(ops, removed)
-      return
-    }
-    const open = this.open
-    // The new character is already in the document, so it sits where a caret behind the last one would be.
-    const follows = open?.kind === 'typing' && now - open.at < this.mergeMs && this.doc.posOfAnchor(open.last) === typed.pos
-    if (!follows) this.settle()
-    this.open ??= { kind: 'typing', parts: [], cancelled: new Set(), inserted: new Set(), last: typed.id, at: now }
-    this.add(this.open, ops, removed)
-    this.open.last = typed.id
-    this.open.at = now
+    this.take(ops, removed, composing)
+    this.signal()
   }
 
   /** Close the open step. Call when the caret moves or anything else ends a run of typing. */
   settle(): void {
-    const open = this.open
-    if (open === null) return
-    this.open = null
-    const ops: Op[] = []
-    const removed: Removed[] = []
-    for (const part of open.parts) {
-      if (!isRun(part)) {
-        if (!open.cancelled.has(idKey(part.id))) ops.push(part)
-      } else if (part.ops.length > 0) {
-        for (const op of part.ops) ops.push(op)
-        removed.push({ anchor: part.anchor, text: part.chars.join('') })
-      }
-    }
-    if (ops.length > 0) this.manager.record(ops, removed)
+    this.close()
+    this.signal()
   }
 
   /**
@@ -130,15 +146,19 @@ export class History {
    */
   undo(): number | null {
     if (this.locked) return null
-    this.settle()
-    return this.caretAfter(this.manager.undo())
+    this.close()
+    const caret = this.caretAfter(this.manager.undo())
+    this.signal()
+    return caret
   }
 
   /** Put back the step the last `undo` took. Returns the same as `undo`. */
   redo(): number | null {
     if (this.locked) return null
-    this.settle()
-    return this.caretAfter(this.manager.redo())
+    this.close()
+    const caret = this.caretAfter(this.manager.redo())
+    this.signal()
+    return caret
   }
 
   /**
@@ -149,6 +169,53 @@ export class History {
    */
   lock(on: boolean): void {
     this.locked = on
+    this.signal()
+  }
+
+  private take(ops: readonly Op[], removed: readonly Removed[], composing: boolean): void {
+    if (ops.length === 0) return
+    const now = this.now()
+    const first = ops[0]!
+    if (composing) {
+      if (this.open?.kind !== 'composing') this.close()
+      this.open ??= { kind: 'composing', parts: [], cancelled: new Set(), inserted: new Set(), last: first.id, at: now }
+      this.add(this.open, ops, removed)
+      return
+    }
+    const typed = ops.length === 1 && first.kind === 'ins' && removed.length === 0 ? first : null
+    if (typed === null) {
+      this.close()
+      this.manager.record(ops, removed)
+      return
+    }
+    const open = this.open
+    // The new character is already in the document, so it sits where a caret behind the last one would be.
+    const follows = open?.kind === 'typing' && now - open.at < this.mergeMs && this.doc.posOfAnchor(open.last) === typed.pos
+    if (!follows) this.close()
+    this.open ??= { kind: 'typing', parts: [], cancelled: new Set(), inserted: new Set(), last: typed.id, at: now }
+    this.add(this.open, ops, removed)
+    this.open.last = typed.id
+    this.open.at = now
+  }
+
+  /** Close the open step into the manager. Does not signal: the caller does, once, after its whole change. */
+  private close(): void {
+    const open = this.open
+    if (open === null) return
+    this.open = null
+    const { ops, removed } = stepOf(open)
+    if (ops.length > 0) this.manager.record(ops, removed)
+  }
+
+  /** Tell the listener once if either answer changed since it was last told. */
+  private signal(): void {
+    if (this.onChange === undefined) return
+    const undo = this.canUndo
+    const redo = this.canRedo
+    if (undo === this.shownUndo && redo === this.shownRedo) return
+    this.shownUndo = undo
+    this.shownRedo = redo
+    this.onChange()
   }
 
   private add(open: Open, ops: readonly Op[], removed: readonly Removed[]): void {

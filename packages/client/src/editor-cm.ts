@@ -33,7 +33,7 @@ const insertNewline = (view: EditorView): boolean => {
  */
 export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) => {
   let binding: Binding | null = null
-  const history = new History(doc)
+  const history: History = new History(doc, { onChange: () => hooks.onHistory?.(history.canUndo, history.canRedo) })
   // True while the transaction being handed to the binding comes from an input method that is still composing.
   let composing = false
   // Undo or redo by ID, then the caret goes to where the change was. The changed text reaches the view
@@ -115,6 +115,8 @@ export const createCodeMirrorEditor: CreateEditor = (parent, doc, hooks = {}) =>
       if (view.hasFocus) view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) })
     },
     showCarets: (carets) => view.dispatch({ effects: setCarets.of(placeCarets(carets, view.state.doc, bound.pairs)) }),
+    undo: () => run(view, 'undo'),
+    redo: () => run(view, 'redo'),
     setReadOnly: (on) => {
       history.lock(on)
       view.dispatch({ effects: setReadOnly(on) })
