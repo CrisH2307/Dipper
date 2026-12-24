@@ -192,8 +192,20 @@ test('a new build with one changed file: the next visit shows it, the old cache 
 test('under npm run dev the page registers no worker, and no sw.js is served', async ({ context }) => {
   // The fixture's base address is the dev server: the pages as the developer sees them.
   const page = await newTab(context)
+  // Every call to `register` is written down before the page's own script runs: a failed registration leaves no
+  // registration to count, so the call itself is what is checked.
+  await page.addInitScript(() => {
+    const container = navigator.serviceWorker
+    const register = container.register.bind(container)
+    ;(window as unknown as { calls: string[] }).calls = []
+    container.register = (...args: Parameters<typeof register>) => {
+      ;(window as unknown as { calls: string[] }).calls.push(String(args[0]))
+      return register(...args)
+    }
+  })
   await page.goto(`/?doc=${newDocName()}`)
   await expectLive(page)
+  expect(await page.evaluate(() => (window as unknown as { calls: string[] }).calls)).toEqual([])
   expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0)
   // The dev server falls back to its page for a name it does not have, so the test is that no script comes back.
   expect((await page.request.get('/sw.js')).headers()['content-type'] ?? '').not.toMatch(/javascript/)
