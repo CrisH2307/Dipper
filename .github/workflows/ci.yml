@@ -62,8 +62,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      # Chromium only, in the version this Playwright release pins, with the system libraries it needs.
-      - run: npx playwright install --with-deps --no-shell chromium
+      # Chromium, and WebKit for the phone tests, in the versions this Playwright release pins, with the system
+      # libraries they need.
+      - run: npx playwright install --with-deps --no-shell chromium webkit
       - run: npm run e2e
       # The same features played slowly and recorded, for a person to watch. Kept with the run for 30 days.
       - run: npm run walkthrough
