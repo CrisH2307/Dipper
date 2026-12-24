@@ -276,3 +276,23 @@ test('a relay that lost the document does not lock out a page that has a copy: t
     await second.close()
   }
 })
+
+test('a copy goes when the relay no longer takes the key of its link, and the page then takes no edits', async ({ context }) => {
+  const [key, next] = [randomBytes(32).toString('base64'), randomBytes(32).toString('base64')]
+  const page = await newTab(context)
+  const first = await startServer({ port: 0, dataDir: join(dir, 'data-old-key'), staticDir: join(dir, 'page'), key })
+  await page.goto(linkFor({ key, base: `http://127.0.0.1:${first.port}`, doc: newDocName(), role: 'write', days: 1, now: Date.now() }).link)
+  await expectLive(page)
+  await content(page).pressSequentially('for this key')
+  await expect.poll(() => savedCopies(page)).toContain('for this key')
+  await first.close()
+  const second = await startServer({ port: first.port, dataDir: join(dir, 'data-old-key'), staticDir: join(dir, 'page'), key: next })
+  try {
+    await page.reload()
+    await expect(page.locator('#status')).toHaveAttribute('data-status', 'refused')
+    await expect.poll(() => savedCopies(page)).toBe('')
+    await expect(content(page)).toHaveAttribute('contenteditable', 'false')
+  } finally {
+    await second.close()
+  }
+})
