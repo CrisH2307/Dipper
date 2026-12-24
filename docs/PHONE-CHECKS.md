@@ -39,12 +39,22 @@ screens. Use a document with nothing private in it.
 
 ## The last text with no connection (B20)
 
-Leave the page open in between: a page that is closed needs the network to load again until B21.
-
 | # | Do this | It is right when |
 | --- | --- | --- |
 | 1 | Type a sentence, wait for Live, go to another app, stop Dipper on the Mac, come back and type | The sentence is there, and what you type shows |
 | 2 | Start Dipper on the Mac again | The status goes back to Live, and the Mac shows both |
+
+## On the home screen (B21)
+
+This needs the `https://` address: over plain `http` a phone keeps no page for later.
+
+| # | Do this | It is right when |
+| --- | --- | --- |
+| 1 | iPhone: open a document link in Safari. Follow the hint: Share, then Add to Home Screen | The icon is the blue one with the stars |
+| 2 | Android: open a document link in Chrome. Menu, then Add to Home screen or Install | The icon is the blue one with the stars |
+| 3 | Open Dipper from the icon while online, and wait for Live | Full screen, with no browser bars. The iPhone shows the document, Android shows the list: open the document from it |
+| 4 | Close the app fully, turn flight mode on, open it from the icon, and type | The text is there, and what you type shows |
+| 5 | Turn flight mode off | The status goes to Live, and the other screen shows what you typed |
 
 ## Results
 
@@ -58,3 +68,5 @@ Leave the page open in between: a page that is closed needs the network to load 
 | | Android phone | Chrome | B19, 1 | not run yet |
 | | iPhone | Safari | B20, 1 to 2 | not run yet |
 | | Android phone | Chrome | B20, 1 to 2 | not run yet |
+| | iPhone | Safari | B21, 1 and 3 to 5 | not run yet |
+| | Android phone | Chrome | B21, 2 to 5 | not run yet |

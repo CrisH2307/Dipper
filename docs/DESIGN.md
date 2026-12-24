@@ -1739,7 +1739,43 @@ Known limits:
 **Known limits.**
 
 - The copy can be up to 30 seconds behind if the browser is killed while it is in view. Edits made after the last save and already confirmed are then missing until the relay answers. An unsent edit that builds on them waits unseen until then. Nothing is lost.
-- The last text needs the page itself to load. That comes with B21.
 - After text was lost at the relay, the removed copy may have been the last one. The page says so before that matters, and a phone can still close the page by itself.
 - A reader with old unsent edits in this browser gets no copy, because those edits never count as confirmed.
 - No test types before the storage has answered. Copies of documents not opened for months stay, which the brief leaves out.
+
+## Dipper on the home screen (B21)
+
+**The problem.** The copy of B20 is of use only when the page itself loads, and a phone with no connection could not load it. There was also no icon and no full screen.
+
+**The shell worker.** `packages/client/src/sw.ts` is a service worker written by hand. On install it fetches every file of the built page again, past the browser's own cache, and stores them. It answers only for those files and for the page itself. Everything else, `/ws` and `/healthz` included, goes to the network as if there were no worker. A fetch never adds to the cache.
+
+**The key stays out.** The page is stored under one fixed address with no query and no part after "#". So the name of a document and the key of a link are in no cache name and no cached address. A browser test reads all of them.
+
+**A new build replaces the old one.** `packages/client/shell-build.ts` runs at the end of the product build. It lists the files, makes one hash over their paths and contents, and writes both into `sw.js`. One changed file gives a new worker with a new cache name. It takes over only when every file is stored, and then drops the older shell caches. The first visit after a deploy still shows the old page while the new one loads. The next visit shows the new one. `npm run dev` has no worker, so nobody develops against a cache.
+
+**Which address an icon opens.** The brief says that the start address keeps the query. A manifest is one file for everybody, so it cannot name a document, and it must never hold a key. What an iPhone does was tried in the iOS 17.2 simulator, with small test pages:
+
+| The page has | The icon opens | As an app |
+| --- | --- | --- |
+| A manifest | The start address of the manifest. The document and the key are lost | not opened |
+| A manifest link that a script takes out | The same: iOS has read it already | not opened |
+| No manifest | The whole address, with the key | No, in Safari |
+| No manifest, and the tag `apple-mobile-web-app-capable` | The whole address, with the key | Yes |
+
+The app on the home screen also had its own storage. With a manifest it would therefore open an empty list, and have no way to the document. So on an iPhone or iPad a document page names no manifest, and a script adds the link everywhere else (`packages/client/src/install.ts`). The key is then in the icon, where a bookmark would keep it. On Android and on a computer the app opens the list of documents. Chrome wants a start address in the manifest before it offers to install.
+
+**The hint.** iOS has no install button, so Safari shows one line on the first document that goes live: tap Share, then Add to Home Screen, and open it there once while online. That last part matters, because the app starts with no copy and no worker of its own. OK closes the line for good on that device. An empty list inside an iPhone app says how a document gets there.
+
+**Kept storage.** Once a document is live, the page asks the browser to keep its storage, one time per visit. If the answer is no, a line says that the browser may clear it. On a phone the line is in the menu, so that it does not take room from the text.
+
+**Tests.** Unit tests for the worker, the build step, the manifest, the icons and the choices above. `e2e/install.e2e.ts` runs nine tests on the built page served by the relay: Chrome's own list of what stops an install is empty, the last text shows and takes an edit with the server stopped, and a new build replaces the old one. Eighteen faults were planted. Sixteen were caught, and two tests were made stricter for the other two.
+
+**Turned down.** A worker library, since the worker is small. A manifest made by the page for each document: the name of the document and maybe the key would be in it. Lighthouse for the install check: its install checks were taken out of use, so the test asks Chrome itself through the developer tools protocol.
+
+**Known limits.**
+
+- The simulator has iOS 17.2. A newer iOS and a real phone were not tried.
+- One icon on an iPhone is one document. The app can open only documents that were opened in it, and a link tapped in another app opens in Safari.
+- A key that is replaced makes the icon useless, as with a bookmark. Add it again from the new link.
+- A page that starts to load in the moment when a new worker takes over could ask for a file of the old build. A reload fixes it. This was not seen.
+- A failed install of a new worker is tested outside a browser only.

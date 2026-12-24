@@ -1157,3 +1157,15 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (83 files, 1,326 tests
 Not checked: a real phone. `docs/PHONE-CHECKS.md` has the list. Not run yet.
 
 What comes next: B21, Dipper on the home screen.
+
+## B21: Dipper on the home screen (2026-12-23)
+
+What changes for a person using Dipper: it can be added to the home screen, with its own icon and with no browser bars, and it opens with no connection. On an iPhone the icon opens the document it was added from. On Android and on a computer it opens the list of documents. Safari on an iPhone shows once how to add it. If the browser may clear what Dipper keeps, a line says so.
+
+What was built: a manifest, icons, a service worker that keeps the built page, and a build step that gives each build its own cache. No new dependency.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (88 files, 1,361 tests passed), `npm run fuzz` (10,000 seeds for each ordering), `npm run e2e` (62 passed), `npm run walkthrough`. In the iOS 17.2 simulator the built page was added to the home screen, closed, opened with the server stopped, edited, and a second page got the edit when the server was back.
+
+Not checked: a real phone, and an iOS newer than 17.2. `docs/PHONE-CHECKS.md` has the list. Not run yet.
+
+What comes next: the next briefs of `docs/DEPLOYMENT.md`, in the order given there.
