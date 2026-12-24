@@ -19,7 +19,7 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
   area.setAttribute('aria-label', EDITOR_LABEL)
   parent.append(area)
 
-  const history = new History(doc)
+  const history: History = new History(doc, { onChange: () => hooks.onHistory?.(history.canUndo, history.canRedo) })
   // True while an input method is composing.
   let composing = false
   // Where typing or text from others last left the caret. A caret found anywhere else was moved by the user.
@@ -116,6 +116,8 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
     },
     showOwnCaret: () => {},
     showCarets: () => {},
+    undo: () => run('undo'),
+    redo: () => run('redo'),
     setReadOnly: (on) => {
       history.lock(on)
       // The browser then takes no typing, paste or cut, and still lets the text be selected and copied.

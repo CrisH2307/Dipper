@@ -256,11 +256,22 @@ if (isStartPage(location.search)) {
     offlineButton.textContent = online ? 'Go offline' : 'Go online'
   })
 
+  const undoButton = byId<HTMLButtonElement>('undo')
+  const redoButton = byId<HTMLButtonElement>('redo')
+  // A press must not take the focus from the editor: on a phone that closes the keyboard.
+  byId('history').addEventListener('mousedown', (event) => event.preventDefault())
+  undoButton.addEventListener('click', () => editor?.undo())
+  redoButton.addEventListener('click', () => editor?.redo())
+
   const create = editorKind === 'textarea' ? createTextareaEditor : createCodeMirrorEditor
   const made = create(byId('editor'), doc, {
     onSelection: (head, anchor) => {
       selection = cursors.local(head, anchor)
       sync.setPresence(selection)
+    },
+    onHistory: (canUndo, canRedo) => {
+      undoButton.disabled = !canUndo
+      redoButton.disabled = !canRedo
     },
   })
   editor = made
