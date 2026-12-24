@@ -61,8 +61,20 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
     }
     reportSelection()
   }
+  // The end of a composition, waiting one task. Dropped when the next composition starts before it runs.
+  let endTimer: ReturnType<typeof setTimeout> | undefined
+  const endComposition = (): void => {
+    clearTimeout(endTimer)
+    endTimer = undefined
+    // Before `composing` falls, so the last input still belongs to the composition's undo step.
+    binding.compositionEnd()
+    composing = false
+  }
   // Undo or redo by ID. The binding writes the changed text into the textarea, then the caret goes to where the change was.
   const run = (action: HistoryAction): void => {
+    if (action === 'undo' ? !history.canUndo : !history.canRedo) return
+    // The binding holds changes of the document while it composes, and an undo is one: it would not show.
+    endComposition()
     const caret = action === 'undo' ? history.undo() : history.redo()
     if (caret === null) return
     const at = codePointToUtf16(area.value, caret)
@@ -85,8 +97,6 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
     event.preventDefault()
     run(action)
   }
-  // The end of a composition, waiting one task. Dropped when the next composition starts before it runs.
-  let endTimer: ReturnType<typeof setTimeout> | undefined
   // What was typed before an input method starts is a step of its own.
   const onCompositionStart = (): void => {
     history.settle()
@@ -97,12 +107,7 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
   }
   // Some browsers send the last input of a composition after this event, so the composition ends one task later.
   const onCompositionEnd = (): void => {
-    endTimer = setTimeout(() => {
-      endTimer = undefined
-      // Before `composing` falls, so the last input still belongs to the composition's undo step.
-      binding.compositionEnd()
-      composing = false
-    }, 0)
+    endTimer = setTimeout(endComposition, 0)
   }
   area.addEventListener('keydown', onKeyDown)
   area.addEventListener('beforeinput', onBeforeInput)
