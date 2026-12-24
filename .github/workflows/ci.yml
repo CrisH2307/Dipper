@@ -32,6 +32,9 @@ jobs:
       - run: npm run build
       - run: npm run typecheck
       - run: npm test
+      # The share start from end to end on this runner alone: build, start, a link, typed text, a restart, and a log
+      # with no text, token or key in it. It runs no tunnel and reaches nothing outside.
+      - run: npm run smoke:share
 
   fuzz:
     runs-on: ubuntu-24.04

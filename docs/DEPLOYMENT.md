@@ -255,6 +255,8 @@ client address comes from the `CF-Connecting-IP` header **(from memory of Cloudf
 - **Step 1 (Mac).** `DATA_DIR` holds every log and snapshot on the Mac's disk. Time Machine, if Cris uses it, already
   copies it. The runbook (B16) adds a one-line copy to a second folder, to run by hand or daily. A copy taken while
   the relay runs can end in half a log line; the loader already ignores a torn last line (`file-store.test.ts`).
+  It could also hold the three files a cut rewrites from two different moments, which was not tested, so the
+  runbook stops the relay for the copy (added with B16).
   A backup from before B34 opens with newer code. A log that newer code has added to does not open with code
   from before B34 (log header 3), so keep the backup taken before that update until the update is trusted.
 - **Step 2 (Cloudflare).** B23 adds a route, guarded by `DIPPER_KEY`, that returns one document's newest snapshot

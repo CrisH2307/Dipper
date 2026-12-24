@@ -1527,6 +1527,60 @@ A phone that falls asleep or loses its signal leaves its socket open on the rela
 
 **Tests.** `packages/server/test/server-dead-sockets.test.ts` (8 tests, real sockets, rounds of 25 to 300 ms): a socket that reads nothing is cut within three rounds and the other client of the document sees its caret go. A socket that has said nothing yet is asked once before it is cut. A socket that answers stays for 20 rounds. A socket that answers no ping but keeps sending stays, and is cut once it stops. Interval 0: no ping. The timer is cleared on close, and none is started by a relay that could not start.
 
+## Logs and the share start (B16)
+
+Step 1 of the free plan puts the relay on the internet from Cris's Mac, behind a tunnel. Two things were missing: a way to see what the relay does, and a start that cannot be public by accident.
+
+### The log
+
+**One line of JSON per event, on stdout.** `start`, `join`, `leave`, `delete`, `refused`, `failure`, `stop`. JSON, because a line is then read by a person and by `grep` alike, and one format is one code path. Everything a running relay says is such a line. What ends a start (a missing key, a bad `PORT`) is a plain sentence on stderr, because it is for the person at the terminal and there is no relay yet to log for.
+
+**A line cannot hold text.** NFR22: no document text, no token, no key. This is kept by the form of the code, not by care at each call:
+
+- `LogEvent` (`log.ts`) is a closed list of events, and no event has a field for free text. A line holds the name of a document, a count, a role or a code.
+- The relay tells of joins, leaves, refusals and deletes through `onEvent` (`relay.ts`), and a `RelayEvent` holds the same kinds of value. A refusal carries the error code the client was told, never the message beside it, because some messages name what the client sent.
+- `lineFor` checks each value again as the line is written: a `doc` that is not a document name becomes `null`, a code or role that is not a short word becomes `other`, a count that is not a whole number from 0 becomes `-1`. A document name is 1 to 64 letters, digits, `_` or `-`, so it cannot carry a sentence.
+- The key is a `true` or `false` in the `start` line. Nothing else of it reaches `log.ts`.
+
+**A failure is logged without its message.** The line holds what failed (`store`, `snapshot`, `cut`, `server`), the document, the name of the error's class and the code of the system when the error or its cause has one (`ENOSPC`, `EACCES`). The message is left out, because a message about a file that cannot be read may quote the file, and the file holds what people typed. The price: a line says "the log of `notes` could not be read", not at which byte. On a relay for this machine alone (`npm run dev`) the whole error is still printed to stderr beside the line, as before: the terminal is the owner's, and the documents are too. A public relay prints no error at all.
+
+**`room` is the number of connections in that document after the event.** One person with two tabs counts twice. A join by a socket that takes the place of its own closing socket is a `leave` and then a `join`. When the relay stops, every session it ends gets its `leave` line, so every `join` in a log has a `leave`. A delete is one `delete` line with the number it closed, and no `leave` lines.
+
+**A log that fails must not stop the relay.** `logTo` swallows what `write` throws, and the relay swallows what `onEvent` throws. There is nowhere left to report either.
+
+**Refusals before a socket exists** (`step: "connect"`) carry a reason in words and the number of sockets the relay holds: `wrong-path`, `wrong-site`, `relay-full`, `address-full`. Plain page requests are not logged: there is no access log, and a scan of the address would fill it.
+
+### The share start
+
+**`npm run share`** (`scripts/share.mjs`) builds the editor page and starts the relay with it on `127.0.0.1:8787`. The settings are made by `shareSettings` (`share.ts`), which is checked before anything is built, so a missing key is a sentence after a second and not after a build.
+
+**`DIPPER_PUBLIC=1`: a relay behind a tunnel says so.** B6 has a rule: a relay with no key listens on this machine alone. Behind a tunnel the relay does listen on this machine alone, and is public all the same, so that rule would let it start with no key. `DIPPER_PUBLIC=1` is the tunnel's side of the story, told by the start script: the relay then starts only with a key and with a list of sites (`missingForPublic`, checked in `startServer` so that no way of starting can skip it). Any value but `1`, `0` or nothing ends the start, so `true` is never read as "not public".
+
+**The start script fixes three settings whatever the environment says:** `HOST=127.0.0.1`, `STATIC_DIR` (the build it just made) and `DIPPER_PUBLIC=1`. A share is the built page on this machine's own address behind a tunnel, and nothing else.
+
+**The documents live outside the repo:** `dipper-data` in the home folder, or `DATA_DIR`. A `DATA_DIR` inside the repo ends the start. Inside the repo, a clean-up of the working tree could delete every document, and a careless commit could publish them: the repo is public.
+
+**The limit per address is off under `npm run share`** (`DIPPER_MAX_SOCKETS_PER_ADDRESS=0` unless the environment names a number). Behind a tunnel on the same machine every socket comes from the tunnel, so the limit of 20 per address would be 20 for all friends together. The limit on all sockets (200) still holds. Whether Funnel passes the visitor's address in a header is not stated on Tailscale's pages.
+
+**The key is in a file in the home folder** (`~/.dipper/env`, runbook step 3), loaded with `source`. It is never an argument, never printed, and never in the repo.
+
+**Stdout is the log, stderr is the script.** What the build prints and what the script says go to stderr, so `npm run --silent share >> relay.log` keeps a file of log lines only.
+
+### The runbook
+
+`docs/DEPLOY-MAC.md`. Funnel runs in the foreground (`tailscale funnel 8787`, no `--bg`), so it is on exactly while that terminal command runs, and a forgotten Funnel is not possible after a restart of the Mac. Each `tailscale` command was read on Tailscale's pages on 2026-12-23. The runbook lists what those pages do not say.
+
+**Backups are taken with the relay stopped.** A cut rewrites three files of a document (archive, base, log), one after the other. A copy of the folder while the relay runs could take them at two different moments. The store repairs a base that is newer than its log. Whether it opens every other mix was not tested. Stopped, no mix is possible, and a stop and a start take seconds.
+
+### Known limits
+
+- A crash of the relay itself (an error nothing catches) is printed by Node with its message. No such message is known to hold document text.
+- No line for a socket that connects and never says hello. It shows only in the `sockets` count of a later `refused` line.
+- The log is not rotated. At the load of section 2.3 of DEPLOYMENT.md it grows by a few lines per visit.
+- Whether WebSockets pass through Funnel, and whether the Standalone Mac app can run Funnel, are not stated on Tailscale's pages. The runbook's first run settles both.
+
+**Tests.** `log.test.ts` (20: the form of a line, and what it never holds), `events.test.ts` (19: what the relay tells), `server-log.test.ts` (20: real sockets, real files, and the public rule), `main.test.ts` (11: the relay as a program, started as `npm run dev:server` starts it), `share.test.ts` (15: the settings). `scripts/smoke-share.mjs` runs the share start from end to end and reads the log for the typed text, the token and the key. It runs in CI in the `test` job.
+
 ## Tooling
 
 **Node 22.18 or newer runs TypeScript directly.** Type stripping is on by default there, so the fuzzer and benchmark scripts run with plain `node` and no extra runner. Source imports use `.ts` extensions and the build rewrites them to `.js`. The code avoids syntax that needs a compiler (enums, parameter properties), enforced by `erasableSyntaxOnly`.

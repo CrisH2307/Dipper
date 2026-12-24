@@ -1071,3 +1071,31 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (76 files, 1,195 tests
 Not checked: a real phone, a browser, your Mac. The tests use rounds of 25 to 300 ms. The real 30 seconds were not waited for.
 
 What comes next: B16, sharing from your Mac. It installs and sets things up on your Mac, so it starts only with your yes.
+
+## B16: share from your Mac, the part in the repo (2026-12-23)
+
+On top of B15, which is merged.
+
+What changes for a person using Dipper: nothing yet. This is everything that can be built and tried without your Mac. The steps on your Mac are written down in `docs/DEPLOY-MAC.md` and are yours to do.
+
+What was built:
+
+- `npm run share`: builds the editor and starts the relay with it on this machine, port 8787, ready for a tunnel. Documents go to `dipper-data` in the home folder, never inside the repo.
+- A rule for a relay behind a tunnel (`DIPPER_PUBLIC=1`, set by `npm run share`): it does not start without a key and without the address people open. It ends with one sentence that names what is missing, and opens no port.
+- A log: one line of JSON when the relay starts and stops, when someone opens or leaves a document, when a document is deleted, when someone is turned away, and when something breaks. A line holds the name of the document, counts and codes. It never holds text, a title, a link or the key.
+- `npm run smoke:share`: tries the whole start by itself in a few seconds, and reads the log for the typed text, the link and the key. GitHub runs it with the tests.
+- `docs/DEPLOY-MAC.md`: the steps for your Mac, from installing Tailscale to the restore drill.
+
+`npm run dev` prints the relay's lines in the new form now, for example `{"time":"...","event":"join","doc":"demo","room":1,"role":null}`.
+
+Three things the brief did not list: a `delete` line, a `leave` line for everyone when the relay stops, and the limit of 20 connections per address is off under `npm run share` (behind a tunnel all friends would share that 20).
+
+One limit: when something breaks, the log says what and for which document, and the system's code (like `ENOSPC` for a full disk), but not the full message of the error. A message about a broken file can quote the file. Under `npm run dev` the full error is still printed.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (81 files, 1,280 tests passed, 1 skipped as before). `npm run smoke:share` passed three times in a row. 106 faults planted: 104 caught, one new test for the 105th, and the 106th showed a check that could never fire, now removed. By hand, on Linux, with sockets: the commands of the runbook that are not Tailscale's (the key file, the start, a link, the log kept in a file, the backup, the restore drill).
+
+Not checked: anything on a Mac. Any `tailscale` command: each was read on Tailscale's pages on 2026-12-23, none was run. A browser, a phone. Tailscale's pages do not say whether WebSockets pass through Funnel, and they do not agree on whether the Standalone Mac app can run Funnel. The first run of the runbook settles both.
+
+Tests for the log's form and for the settings were written together with their code. The tests for the relay, the server and the start file were written before the code.
+
+What comes next: the steps on your Mac, whenever you want to try it. After that, phase 3 has step 2 (Cloudflare, B22 and B23), and phase 4 is phones (B17 onward).
