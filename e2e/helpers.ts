@@ -88,6 +88,37 @@ export const storedOps = (page: Page): Promise<number> =>
       }),
   )
 
+/**
+ * The saved copies in this browser as one text: the records of the store
+ * `copies`, written out. Empty when there is none, or no such store. Like
+ * `storedOps`, only for a tab whose page has already made the database.
+ */
+export const savedCopies = (page: Page): Promise<string> =>
+  page.evaluate(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const open = indexedDB.open('dipper-offline')
+        open.onerror = () => reject(new Error(String(open.error)))
+        open.onsuccess = () => {
+          const db = open.result
+          if (!db.objectStoreNames.contains('copies')) {
+            db.close()
+            resolve('')
+            return
+          }
+          const all = db.transaction('copies', 'readonly').objectStore('copies').getAll()
+          all.onsuccess = () => {
+            db.close()
+            resolve(all.result.length === 0 ? '' : JSON.stringify(all.result))
+          }
+          all.onerror = () => {
+            db.close()
+            reject(new Error(String(all.error)))
+          }
+        }
+      }),
+  )
+
 /** Wait until every tab shows the same text, and return it. */
 export const sameText = async (...pages: Tab[]): Promise<string> => {
   let texts: string[] = []

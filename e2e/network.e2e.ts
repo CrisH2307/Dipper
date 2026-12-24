@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { content, editorText, expectLive, newDocName, newTab, openTab, pageErrors, sameText, shortId, storedOps } from './helpers.ts'
+import { content, editorText, expectLive, newDocName, newTab, openTab, pageErrors, sameText, savedCopies, shortId, storedOps } from './helpers.ts'
 import { openLink } from './link.ts'
 import { relayPort } from './ports.ts'
 
@@ -106,4 +106,81 @@ test('a page that is shown again connects at once, does it once, and stays offli
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(status).toHaveAttribute('data-status', 'offline')
   expect(attempts - before).toBe(1)
+})
+
+test('a document opened before shows its text with no relay, takes edits, and sends them when the relay is back', async ({ context }) => {
+  const link = await openLink(relayPort())
+  try {
+    const docName = newDocName()
+    const a = await openTab(context, docName, `&relay=${encodeURIComponent(link.url)}`)
+    await a.locator('#title').fill('Trip')
+    await a.locator('#title').press('Enter')
+    await content(a).pressSequentially('kept here ')
+    await expect.poll(() => savedCopies(a)).toContain('kept here ')
+    await expect.poll(() => storedOps(a)).toBe(0)
+
+    await link.cut()
+    await a.reload()
+    await expect.poll(() => editorText(a)).toBe('kept here ')
+    await expect(a.locator('#title')).toHaveValue('Trip')
+    await expect(a.locator('#status')).toHaveAttribute('data-status', 'connecting')
+    // What the copy holds came from the relay, so none of it counts as unsent.
+    await expect(a.locator('#pending')).toHaveAttribute('data-count', '0')
+    await expect(a.locator('#notice')).toContainText('This is the text from your last visit')
+    await content(a).pressSequentially('and more ')
+    await expect.poll(() => editorText(a)).toBe('and more kept here ')
+
+    // The edits made with no relay are there after one more reload with no relay, on top of the copy.
+    await expect.poll(() => storedOps(a)).toBe('and more '.length)
+    await a.reload()
+    await expect.poll(() => editorText(a)).toBe('and more kept here ')
+
+    await link.restore()
+    await expectLive(a)
+    const b = await openTab(context, docName)
+    await expect.poll(() => editorText(b)).toBe('and more kept here ')
+    await expect.poll(() => storedOps(a)).toBe(0)
+  } finally {
+    await link.cut()
+  }
+})
+
+test('the storage of an older page is kept: its unsent edits are sent and its documents are still listed', async ({ context }) => {
+  const docName = newDocName()
+  const page = await newTab(context)
+  // A page of this site that runs none of Dipper's code, to make the database as version 2 of the storage had it.
+  await page.route('**/blank', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>blank</title>' }))
+  await page.goto('/blank')
+  await page.evaluate(
+    (scope) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('dipper-offline', 2)
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore('ops', { keyPath: ['scope', 'agent', 'seq'] })
+          open.result.createObjectStore('docs', { keyPath: 'id' })
+        }
+        open.onerror = () => reject(new Error(String(open.error)))
+        open.onsuccess = () => {
+          const db = open.result
+          const tx = db.transaction(['ops', 'docs'], 'readwrite')
+          const op = { kind: 'ins', id: { agent: 'olderpage', seq: 0 }, parents: [], lamport: 1, pos: 0, content: 'Q', originLeft: null, originRight: null }
+          tx.objectStore('ops').put({ scope, agent: 'olderpage', seq: 0, op })
+          tx.objectStore('docs').put({ id: 'older-doc', title: 'From before', lastOpened: 1, link: `${location.origin}/?doc=older-doc` })
+          tx.oncomplete = () => {
+            db.close()
+            resolve()
+          }
+          tx.onerror = () => reject(new Error(String(tx.error)))
+        }
+      }),
+    `ws://localhost:${relayPort()}|${docName}|fuguemax`,
+  )
+
+  await page.goto(`/?doc=${docName}`)
+  await expectLive(page)
+  await expect.poll(() => editorText(page)).toBe('Q')
+  await expect.poll(() => storedOps(page)).toBe(0)
+  await expect.poll(() => savedCopies(page)).toContain('Q')
+  await page.goto('/')
+  await expect(page.locator('#doc-list .doc-link').filter({ hasText: 'From before' })).toBeVisible()
 })
