@@ -1,7 +1,7 @@
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from '@playwright/test'
+import { chromium, expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
 import { startServer } from '../packages/server/src/server.ts'
 import type { RunningServer } from '../packages/server/src/server.ts'
@@ -73,8 +73,11 @@ const controlled = async (context: BrowserContext, origin: string, docName: stri
   return page
 }
 
-test('the manifest parses, every icon loads at its size, and Chrome finds nothing to fix', async ({ context }) => {
+test('the manifest parses, every icon loads at its size, and Chrome finds nothing to fix', async () => {
   const { origin, stop } = await serve('manifest')
+  // Chrome reports `in-incognito` for a context that is not a profile, and a test context is one. So this test uses a
+  // persistent profile of its own, as a person's browser has.
+  const context = await chromium.launchPersistentContext(join(dir, 'profile-manifest'), { channel: 'chromium' })
   try {
     const page = await controlled(context, origin, newDocName())
     const manifest = await page.evaluate(async () => {
@@ -108,7 +111,9 @@ test('the manifest parses, every icon loads at its size, and Chrome finds nothin
     const cdp = await context.newCDPSession(page)
     const { installabilityErrors } = await cdp.send('Page.getInstallabilityErrors')
     expect(installabilityErrors).toEqual([])
+    expect(pageErrors.get(context) ?? [], 'uncaught errors in the pages').toEqual([])
   } finally {
+    await context.close()
     await stop()
   }
 })
