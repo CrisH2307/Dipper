@@ -537,21 +537,28 @@ describe('a textarea during a composition', () => {
 
 describe('a textarea composing while a friend edits (property)', () => {
   type Step =
-    | { kind: 'begin' }
+    | { kind: 'begin'; at: number }
     | { kind: 'type' }
     | { kind: 'end' }
     | { kind: 'insert'; at: number }
     | { kind: 'delete'; at: number }
 
   const stepArb: fc.Arbitrary<Step> = fc.oneof(
-    fc.constant<Step>({ kind: 'begin' }),
+    fc.record({ kind: fc.constant('begin' as const), at: fc.nat(60) }),
     fc.constant<Step>({ kind: 'type' }),
     fc.constant<Step>({ kind: 'end' }),
     fc.record({ kind: fc.constant('insert' as const), at: fc.nat(60) }),
     fc.record({ kind: fc.constant('delete' as const), at: fc.nat(60) }),
   )
 
-  // Every composed word and every friend's word is unique and ends with its own letter, so a count shows a loss or a copy.
+  // The places between words: the start, the end, and after each space. Words never split at these.
+  const wordEnds = (text: string): number[] => {
+    const ends = [0, text.length]
+    for (let i = 0; i < text.length; i++) if (text[i] === ' ') ends.push(i + 1)
+    return ends
+  }
+
+  // Each word a composition or a friend writes is unique, so a count shows a loss or a copy.
   const runSteps = (steps: Step[]): void => {
     const a = new Peer('ann')
     const b = new Doc('bob')
@@ -565,10 +572,12 @@ describe('a textarea composing while a friend edits (property)', () => {
     for (const step of steps) {
       const before = a.value
       if (step.kind === 'begin' && !composing) {
+        const ends = wordEnds(a.value)
+        a.select(ends[step.at % ends.length]!)
         a.startComposition()
         composing = true
         word++
-        target = ` L${word}x`
+        target = `L${word}x `
         continue
       }
       if (step.kind === 'type' && composing) {
@@ -580,15 +589,15 @@ describe('a textarea composing while a friend edits (property)', () => {
         if (a.composeTo - a.composeFrom < target.length) b.applyAll(a.compose(target))
         a.endComposition()
         composing = false
-        committed.push(target)
+        committed.push(target.trim())
         continue
       }
       if (step.kind === 'insert') {
         friend++
-        const token = ` R${friend}z`
-        const at = step.at % (b.length + 1)
-        a.doc.applyAll(b.insert(at, token))
-        inserted.push(token)
+        const ends = wordEnds(b.text())
+        const token = `R${friend}z `
+        a.doc.applyAll(b.insert(ends[step.at % ends.length]!, token))
+        inserted.push(token.trim())
         if (composing) expect(a.value, 'a remote change does not show during a composition').toBe(before)
         continue
       }
@@ -601,7 +610,7 @@ describe('a textarea composing while a friend edits (property)', () => {
     if (composing) {
       if (a.composeTo - a.composeFrom < target.length) b.applyAll(a.compose(target))
       a.endComposition()
-      committed.push(target)
+      committed.push(target.trim())
     }
     expect(b.text()).toBe(a.doc.text())
     expect(a.value).toBe(a.doc.text())
