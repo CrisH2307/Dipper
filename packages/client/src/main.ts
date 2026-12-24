@@ -13,6 +13,7 @@ import { LocalCopy } from './local-copy.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
 import { pageRights } from './rights.ts'
+import { registerShell } from './shell.ts'
 import { showStartPage } from './start-page.ts'
 import { STATUS_TEXT, copyText, deleteConfirmText, deleteNotSentText, goneText, loadingText, lostText, pendingText, peopleText, refusalText, restoredText, roleText, slowConnectText } from './status.ts'
 import { LOST_LOG, SyncClient } from './sync.ts'
@@ -30,6 +31,8 @@ const devRelay = Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPo
 const defaultRelay = env?.DEV === true ? devRelay : OWN_ORIGIN
 // The product runs one ordering. The second one is for study, with `npm run dev`.
 const allowed = env?.DEV === true ? orderings : [defaultOrdering]
+// The product build only: `npm run dev` has no worker, so nothing is cached under the pages being developed.
+if (env?.DEV !== true) registerShell()
 const result = readConfig(location.search, location, defaultRelay, allowed)
 
 // The documents opened on this device, for the start page. Kept in this browser. Without IndexedDB there is no
