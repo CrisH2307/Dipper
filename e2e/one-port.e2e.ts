@@ -1,14 +1,13 @@
-import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { Role } from '../packages/core/src/index.ts'
 import { linkFor } from '../packages/server/src/link.ts'
 import { startServer } from '../packages/server/src/server.ts'
 import type { RunningServer } from '../packages/server/src/server.ts'
+import { buildPage } from './built-page.ts'
 import { content, editorText, expectLive, newDocName, newTab, pageErrors, sameText } from './helpers.ts'
 
 /**
@@ -21,10 +20,7 @@ let dir: string
 
 test.beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), 'dipper-one-port-'))
-  // The same build as `npm run build:client`, into a folder of this test.
-  const vitePackage = createRequire(import.meta.url).resolve('vite/package.json')
-  const viteBin = join(dirname(vitePackage), (JSON.parse(readFileSync(vitePackage, 'utf8')) as { bin: { vite: string } }).bin.vite)
-  execFileSync(process.execPath, [viteBin, 'build', 'packages/client', '--outDir', join(dir, 'page'), '--emptyOutDir', '--logLevel', 'error'], { stdio: 'inherit' })
+  buildPage(join(dir, 'page'))
 })
 
 test.beforeEach(async () => {
