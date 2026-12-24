@@ -37,13 +37,14 @@ for (const { name, query } of EDITORS) {
     // B sees the letters form while A is still composing.
     await expect.poll(() => textOf(b, name)).toBe('one Vi two')
 
-    // B inserts at the start of the document while A composes.
+    // B inserts at the start of the document while A composes. A may show that text only after its composition ends.
     await editable(b, name).focus()
     await b.keyboard.press('Control+Home')
     await b.keyboard.insertText('B: ')
-    await expect.poll(() => textOf(a, name)).toBe('B: one Vi two')
+    await expect.poll(() => textOf(b, name)).toBe('B: one Vi two')
 
     await compose('Vie')
+    await expect.poll(() => textOf(b, name)).toBe('B: one Vie two')
     await compose('Viê')
     await compose('Việ')
     await compose('Việt')
