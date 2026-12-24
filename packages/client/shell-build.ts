@@ -62,6 +62,17 @@ const readTree = (dir: string, prefix = ''): BuiltFile[] =>
     return [{ path, bytes: readFileSync(join(dir, path)) }]
   })
 
+/**
+ * Writes `sw.js` into the built folder, from the files in it now. Returns the hash of the shell. The build calls
+ * it when the bundle is written; the install test calls it again after it changes one file.
+ */
+export const writeWorker = async (outDir: string): Promise<string> => {
+  const shell = shellOf(readTree(outDir))
+  const source = readFileSync(fileURLToPath(new URL('./src/sw.ts', import.meta.url)), 'utf8')
+  writeFileSync(join(outDir, 'sw.js'), await workerFile(source, shell))
+  return shell.hash
+}
+
 export const shellBuild = (): Plugin => {
   let outDir = ''
   return {
@@ -71,8 +82,7 @@ export const shellBuild = (): Plugin => {
       outDir = resolve(config.root, config.build.outDir)
     },
     async closeBundle() {
-      const source = readFileSync(fileURLToPath(new URL('./src/sw.ts', import.meta.url)), 'utf8')
-      writeFileSync(join(outDir, 'sw.js'), await workerFile(source, shellOf(readTree(outDir))))
+      await writeWorker(outDir)
     },
   }
 }
