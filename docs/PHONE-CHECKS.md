@@ -31,6 +31,12 @@ screens. Use a document with nothing private in it.
 | 4 | Type a word, tap Undo, tap Redo | The word goes and comes back on both screens. The keyboard stays open |
 | 5 | Open a new document | Undo and Redo are greyed out |
 
+## Keyboards that compose (B19)
+
+| # | Do this | It is right when |
+| --- | --- | --- |
+| 1 | Type a Vietnamese sentence with the phone's own keyboard while the Mac types at the start of the same document | Both screens show the same text. Every word is there once |
+
 ## Results
 
 | Date | Phone and system | Browser | Checks | Result |
@@ -39,3 +45,5 @@ screens. Use a document with nothing private in it.
 | | Android phone | Chrome | B17, 1 to 7 | not run yet |
 | | iPhone | Safari | B18, 1 to 5 | not run yet |
 | | Android phone | Chrome | B18, 1 to 5 | not run yet |
+| | iPhone | Safari | B19, 1 | not run yet |
+| | Android phone | Chrome | B19, 1 | not run yet |
