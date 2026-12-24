@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
 import type { Op } from '@dipper/core'
+import { LocalCopy, MemoryCopyStorage } from '../../client/src/local-copy.ts'
 import { MemoryQueueStorage, OfflineQueue } from '../../client/src/offline-queue.ts'
 import { SyncClient } from '../../client/src/sync.ts'
 import type { SocketHandlers } from '../../client/src/sync.ts'
@@ -22,9 +23,19 @@ const world = () => {
     while (inFlight.length > 0) inFlight.shift()!()
   }
 
-  /** One page load: a new document under a new replica ID, with whatever `storage` kept. */
-  const open = async (agent: string, storage: MemoryQueueStorage) => {
+  /** One page load: a new document under a new replica ID, with whatever `storage` and `copies` kept. */
+  const open = async (agent: string, storage: MemoryQueueStorage, copies = new MemoryCopyStorage()) => {
     const doc = new Doc(agent)
+    const copy = new LocalCopy(copies, {
+      doc,
+      token: null,
+      state: () => ({ safe: client.status === 'live' && client.pending === 0, title: null, role: undefined }),
+      // Saved only when a test says so.
+      setTimer: () => 0,
+      clearTimer: () => {},
+    })
+    await copy.restore()
+    const held = doc.version()
     const queue = new OfflineQueue(storage)
     const restored = await queue.restore(doc)
     /** The page is gone: nothing more arrives in either direction. */
@@ -33,7 +44,7 @@ const world = () => {
     let deaf = false
     const retries: (() => void)[] = []
     const startedOver = { times: 0 }
-    const client = new SyncClient({
+    const client: SyncClient = new SyncClient({
       url: 'memory',
       docName: 'notes',
       doc,
@@ -59,10 +70,11 @@ const world = () => {
         }
       },
     })
-    client.start()
+    client.start(held)
     run()
     return {
       doc,
+      copy,
       queue,
       client,
       restored,
@@ -356,6 +368,41 @@ describe('a client that was away too long', () => {
     expect(a.doc.text()).toBe('one three four')
     expect(a.doc.itemIds()).toEqual(b.doc.itemIds())
     expect([a.client.pending, a.queue.size]).toEqual([0, 0])
+  })
+
+  it('starts over a page that opened from a copy older than the cut, and keeps the edits it made on top of the copy', async () => {
+    const { stores, open, log } = world()
+    const [storage, copies] = [new MemoryQueueStorage(), new MemoryCopyStorage()]
+    const [a, b] = [await open('ann', storage, copies), await open('bob', new MemoryQueueStorage())]
+    b.doc.insert(0, 'shared text')
+    await b.settle()
+    await a.settle()
+    a.copy.saveNow()
+    await a.copy.settled()
+    // Edits after the copy, made with no connection: they are in the queue alone.
+    a.client.setOnline(false)
+    a.doc.insert(6, '!')
+    await a.kill()
+
+    b.doc.insert(6, ' more')
+    await b.settle()
+    await comeAndGo(b)
+    b.doc.delete(b.doc.length - 4, 4)
+    await b.settle()
+    await comeAndGo(b)
+    expect(cutAt(stores)).toBe(16)
+
+    const again = await open('ann2', storage, copies)
+    // The handshake has run. The copy is what this page began with, and the relay told it to start over.
+    await again.settle()
+    await b.settle()
+    expect(again.startedOver.times).toBe(1)
+    expect(again.client.status).toBe('live')
+    expect(again.doc.itemIds()).toEqual(b.doc.itemIds())
+    expect(again.doc.text()).toBe(b.doc.text())
+    expect(again.doc.text()).toContain('!')
+    expect([again.client.pending, again.queue.size, storage.size]).toEqual([0, 0, 0])
+    expect(log().filter((op) => op.id.agent === 'ann')).toHaveLength(1)
   })
 
   it('does not start over a client that has everything below the base', async () => {

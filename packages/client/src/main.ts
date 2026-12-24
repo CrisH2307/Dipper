@@ -1,4 +1,4 @@
-import { Doc } from '@dipper/core'
+import { Doc, mayEdit } from '@dipper/core'
 import type { PresenceState, Role } from '@dipper/core'
 import { OWN_ORIGIN, RELAY_PORT, isStartPage, newReplicaId, readConfig, startAddress, tokenOf } from './config.ts'
 import { Cursors, colorOf, shortName } from './cursors.ts'
@@ -8,13 +8,14 @@ import { createTextareaEditor } from './editor-textarea.ts'
 import type { Editor } from './editor.ts'
 import { deleteOnRelay } from './delete-doc.ts'
 import { DocList, rowAddress } from './doc-list.ts'
-import { indexedDbDocList, indexedDbStorage } from './indexeddb-storage.ts'
+import { indexedDbCopy, indexedDbDocList, indexedDbStorage } from './indexeddb-storage.ts'
+import { LocalCopy } from './local-copy.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
 import { pageRights } from './rights.ts'
 import { showStartPage } from './start-page.ts'
-import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, loadingText, pendingText, peopleText, refusalText, restoredText, roleText, slowConnectText } from './status.ts'
-import { SyncClient } from './sync.ts'
+import { STATUS_TEXT, copyText, deleteConfirmText, deleteNotSentText, goneText, loadingText, lostText, pendingText, peopleText, refusalText, restoredText, roleText, slowConnectText } from './status.ts'
+import { LOST_LOG, SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
 import type { SyncStatus } from './sync.ts'
 import { followVisibleArea } from './visible-area.ts'
@@ -81,9 +82,13 @@ if (isStartPage(location.search)) {
   // The relay said the document was deleted. The notice then follows the count of edits that never got there.
   let gone = false
   let unsent = 0
-  // What the relay's last welcome said this page's link may do, and whether there was a welcome yet.
+  // What the relay's last welcome said this page's link may do, and whether there was a welcome yet. A copy from
+  // an earlier visit brings both along, and `fromCopy` says that this visit has had no welcome of its own.
   let role: Role | undefined
   let welcomed = false
+  let fromCopy = false
+  // The stored text goes in first. Until it is there nobody types: an edit made before it would be in its way.
+  let ready = false
   let live = false
   const showStatus = (status: SyncStatus, detail?: string): void => {
     clearTimeout(slowTimer)
@@ -97,8 +102,8 @@ if (isStartPage(location.search)) {
       showNotice(goneText(unsent))
     } else if (status === 'connecting') {
       // A reason comes with the status only when the relay answered and the client has to wait: show it at once.
-      if (detail !== undefined) showNotice(`${detail}.`, true)
-      else slowTimer = setTimeout(() => showNotice(slowConnectText(relayUrl), true), 2500)
+      if (detail !== undefined) showNotice(detail === LOST_LOG ? lostText : `${detail}.`, true)
+      else slowTimer = setTimeout(() => showNotice(fromCopy ? copyText(mayEdit(role)) : slowConnectText(relayUrl), true), 2500)
     } else {
       // A reader is told so for as long as the page is live. What an earlier visit left here is not sent for a
       // reader, so the line about sending it is not shown.
@@ -117,10 +122,20 @@ if (isStartPage(location.search)) {
 
   // Edits the relay has not confirmed are kept in the browser, so they outlive a reload or a closed tab. One
   // range of keys per relay, document and ordering rule. Without IndexedDB the page still works, for this load only.
+  // The text the relay did confirm is kept next to them as a copy, for a load with no connection.
   let queue: OfflineQueue | null = null
+  let copy: LocalCopy | null = null
+  // Nothing is saved before the relay has sent what it has, or after it refused, lost or deleted the document.
+  let mayCopy = false
   try {
-    const storage = indexedDbStorage(`${relayUrl}|${docName}|${ordering.id}`)
-    queue = new OfflineQueue(storage, { onError: (e) => console.warn('Dipper: edits are not being saved in this browser', e) })
+    const scope = `${relayUrl}|${docName}|${ordering.id}`
+    copy = new LocalCopy(indexedDbCopy(docName, scope), {
+      doc,
+      token,
+      state: () => ({ safe: mayCopy && sync.pending === 0, title: titleBox.title, role }),
+      onError: (e) => console.warn('Dipper: the copy of this document in this browser was not used or not saved', e),
+    })
+    queue = new OfflineQueue(indexedDbStorage(scope), { onError: (e) => console.warn('Dipper: edits are not being saved in this browser', e) })
   } catch (e) {
     console.warn('Dipper: this browser has no storage for offline edits', e)
   }
@@ -160,6 +175,7 @@ if (isStartPage(location.search)) {
     document.title = tabTitle(title)
     // Keeps the row of a listed document in step with a rename by anyone.
     docList?.titled(docName, title).catch(listFailed)
+    copy?.changed()
   }
 
   // Delete is for everyone and for good, as far as this page can do. The relay does it, so the button works only
@@ -171,7 +187,7 @@ if (isStartPage(location.search)) {
   // The page offers only what its link may do: see `pageRights`. The relay is what enforces it.
   const applyRights = (): void => {
     const rights = pageRights({ hasToken: token !== null, welcomed, role })
-    editor?.setReadOnly(!rights.edit)
+    editor?.setReadOnly(!ready || !rights.edit)
     // A rename needs the relay, so the field is open only while live. So does a delete.
     titleField.disabled = !live || !rights.edit
     deleteButton.hidden = !rights.showDelete
@@ -186,8 +202,21 @@ if (isStartPage(location.search)) {
     onRole: (granted) => {
       role = granted
       welcomed = true
+      fromCopy = false
     },
     onStatus: (status, detail) => {
+      if (status === 'live') {
+        mayCopy = true
+        copy?.changed()
+      } else if (status === 'gone' || detail === LOST_LOG || detail?.startsWith('forbidden: ') === true) {
+        // The copy would open again what the relay no longer has or no longer gives to this link, and after a loss
+        // it would keep this page from ever opening what the relay does have.
+        mayCopy = false
+        copy?.forget()
+        if (status === 'refused') welcomed = false
+      } else if (status === 'connecting') {
+        copy?.saveNow()
+      }
       showStatus(status, detail)
       applyRights()
       if (status === 'gone') {
@@ -206,7 +235,10 @@ if (isStartPage(location.search)) {
         showCarets()
       }
     },
-    onPending: showPending,
+    onPending: (count) => {
+      showPending(count)
+      if (count === 0) copy?.changed()
+    },
     onAcked: (version) => queue?.acked(version),
     onPresence: (agent, state) => {
       cursors.receive(agent, state)
@@ -228,6 +260,8 @@ if (isStartPage(location.search)) {
   // within the usual limit. A phone that wakes up sends several of these in a row.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') sync.resume()
+    // A phone may close a hidden page without another word.
+    else copy?.saveNow()
   })
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) sync.resume()
@@ -326,13 +360,24 @@ if (isStartPage(location.search)) {
   document.title = `Dipper: ${docName}`
   byId('app').hidden = false
   made.focus()
-  // Stored edits go into the document before the handshake, so the first hello already counts them.
-  const begin = (found: number): void => {
+  // The copy and then the stored edits go into the document before the handshake, so the first hello counts them.
+  const begin = async (): Promise<void> => {
+    const kept = (await copy?.restore()) ?? null
+    // All of the copy was confirmed by the relay, so none of it counts as unsent.
+    const held = doc.version()
+    if (kept !== null) {
+      fromCopy = true
+      welcomed = true
+      role = kept.role
+      showTitle(kept.title)
+    }
+    const found = (await queue?.restore(doc)) ?? 0
     if (found > 0) restored = restoredText(found)
+    ready = true
+    applyRights()
+    sync.start(held)
     // The client reports the count only when it changes, so the first line is written here.
     showPending(sync.pending)
-    sync.start()
   }
-  if (queue === null) begin(0)
-  else void queue.restore(doc).then(begin, () => begin(0))
+  void begin()
 }

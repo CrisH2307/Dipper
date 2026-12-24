@@ -82,3 +82,11 @@ export const peopleText = (count: number): string =>
 /** Shown when edits from an earlier visit were found in the browser's storage. */
 export const restoredText = (count: number): string =>
   `${count} ${count === 1 ? 'edit' : 'edits'} from an earlier visit had not reached the relay. ${count === 1 ? 'It is' : 'They are'} being sent now.`
+
+/** Shown with no answer from the relay, while the text on the page is the copy that an earlier visit left. */
+export const copyText = (mayWrite: boolean): string =>
+  `No connection yet. This is the text from your last visit${mayWrite ? '. You can go on writing: your edits are kept in this browser and sent when the connection is back.' : ', and it may have changed since.'}`
+
+/** Shown when the relay came back without text that it had before, so this page cannot send or receive. */
+export const lostText =
+  'The relay lacks text that this page shows, so nothing is sent or received. Copy what you want to keep before you close or reload this page: after that it opens what the relay has.'
