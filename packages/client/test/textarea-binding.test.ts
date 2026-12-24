@@ -479,6 +479,35 @@ describe('a textarea during a composition', () => {
     b.expectInStep('local steps')
   })
 
+  it('places a local step after a held remote insert at the right place', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('V'))
+    b.doc.applyAll(a.select(0).type('X '))
+    expect(b.value).toBe('one V two')
+    const second = b.compose('Vi')
+    // 'V' sits at 6 in 'X one V two', so the 'i' goes at 7.
+    expect(second.map((op) => [op.kind, op.pos])).toEqual([['ins', 7]])
+    expect(b.doc.text()).toBe('X one Vi two')
+    a.doc.applyAll(second)
+    b.endComposition()
+    expect(b.value).toBe('X one Vi two')
+    b.expectInStep('step after a held insert')
+  })
+
+  it('keeps the rest of the composition when a step removes a character a friend already removed', () => {
+    const { a, b } = start()
+    a.doc.applyAll(b.compose('V'))
+    a.doc.applyAll(b.compose('Vi'))
+    b.doc.applyAll(a.select(5, 6).backspace())
+    expect(b.value).toBe('one Vi two')
+    const removing = b.compose('V')
+    expect(removing.map((op) => op.kind)).toEqual([])
+    expect(b.doc.text()).toBe('one V two')
+    b.endComposition()
+    expect(b.value).toBe('one V two')
+    b.expectInStep('step over a removed character')
+  })
+
   it('takes a snapshot that arrives during a composition, and writes it at the end', () => {
     const source = new Doc('ann')
     source.insert(0, 'hi')
