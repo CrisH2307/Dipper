@@ -56,8 +56,10 @@ describe('the manifest', () => {
 })
 
 describe('the page links the install files', () => {
-  it('links the manifest, a theme colour, an Apple touch icon and a real favicon', () => {
-    expect(page).toContain('<link rel="manifest" href="./manifest.webmanifest" />')
+  it('has a theme colour, an Apple touch icon, a real favicon and the tag that makes an iPhone open it as an app', () => {
+    // Not in the file: iOS reads a manifest named there even when a script takes the link out again (`install.ts`).
+    expect(page).not.toContain('rel="manifest"')
+    expect(page).toContain('<meta name="apple-mobile-web-app-capable" content="yes" />')
     expect(page).toContain(`<meta name="theme-color" content="${manifest.theme_color}" />`)
     expect(page).toContain('<link rel="apple-touch-icon" href="./apple-touch-icon.png" />')
     expect(page).toContain('<link rel="icon" href="./icon.svg" type="image/svg+xml" />')

@@ -7,15 +7,15 @@ import { startServer } from '../packages/server/src/server.ts'
 import type { RunningServer } from '../packages/server/src/server.ts'
 import { writeWorker } from '../packages/client/shell-build.ts'
 import { buildPage } from './built-page.ts'
-import { editorText, expectLive, content, newDocName, newTab, pageErrors } from './helpers.ts'
+import { editorText, expectLive, content, newDocName, newTab, pageErrors, savedCopies } from './helpers.ts'
 
 /**
  * Installing Dipper: the manifest and icons, the shell worker, and what a
  * visit with no network shows. The page is built once, and each test serves a
  * copy of it, so a test may change its files.
  *
- * What is not tested here: the document's own text offline. That is the local
- * copy of B20, which is not in this branch.
+ * The iPhone tests are not run on an iPhone: Chromium says it is one, by its
+ * name and by `navigator.standalone`, which is what the page looks at.
  */
 let built: string
 let dir: string
@@ -36,18 +36,25 @@ test.afterEach(async ({ context }) => {
 })
 
 /** A relay that serves its own copy of the built page. `stop` may be called more than once. */
-const serve = async (name: string): Promise<{ server: RunningServer; origin: string; stop: () => Promise<void> }> => {
+const serve = async (name: string): Promise<{ server: RunningServer; origin: string; stop: () => Promise<void>; again: () => Promise<void> }> => {
   const staticDir = join(dir, name)
   cpSync(built, staticDir, { recursive: true })
-  const server = await startServer({ port: 0, dataDir: join(dir, `data-${name}`), staticDir })
+  const dataDir = join(dir, `data-${name}`)
+  let server = await startServer({ port: 0, dataDir, staticDir })
+  const { port } = server
   let stopped = false
   return {
     server,
-    origin: `http://127.0.0.1:${server.port}`,
+    origin: `http://127.0.0.1:${port}`,
     stop: async () => {
       if (stopped) return
       stopped = true
       await server.close()
+    },
+    /** The same address and documents, after a `stop`. */
+    again: async () => {
+      server = await startServer({ port, dataDir, staticDir })
+      stopped = false
     },
   }
 }
@@ -210,3 +217,103 @@ test('under npm run dev the page registers no worker, and no sw.js is served', a
   // The dev server falls back to its page for a name it does not have, so the test is that no script comes back.
   expect((await page.request.get('/sw.js')).headers()['content-type'] ?? '').not.toMatch(/javascript/)
 })
+
+test('with the server stopped a reload shows the last text, takes an edit, and a second page gets it later', async ({ context }) => {
+  const { origin, stop, again } = await serve('text')
+  const docName = newDocName()
+  try {
+    const page = await controlled(context, origin, docName)
+    await content(page).pressSequentially('written before ')
+    await expect.poll(() => savedCopies(page)).toContain('written before ')
+
+    await stop()
+    await page.reload()
+    await expect.poll(() => editorText(page)).toBe('written before ')
+    await content(page).press('ControlOrMeta+End')
+    await content(page).pressSequentially('written offline ')
+    await expect(page.locator('#pending')).not.toHaveAttribute('data-count', '0')
+
+    await again()
+    const second = await newTab(context)
+    await second.goto(`${origin}/?doc=${docName}`)
+    await expect.poll(() => editorText(second), { timeout: 20_000 }).toBe('written before written offline ')
+  } finally {
+    await stop()
+  }
+})
+
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1'
+
+test('on an iPhone a document page names no manifest, and says once how to add the document to the Home Screen', async ({ browser }) => {
+  const { origin, stop } = await serve('iphone')
+  const context = await browser.newContext({ userAgent: IPHONE, viewport: { width: 360, height: 740 } })
+  await context.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: false }))
+  try {
+    const page = await newTab(context)
+    const manifest = page.locator('link[rel="manifest"]')
+    const hint = page.locator('#install-hint')
+    await page.goto(`${origin}/`)
+    await expect(page.locator('#start')).toBeVisible()
+    await expect(manifest).toHaveCount(1)
+    await expect(hint).toBeHidden()
+
+    const address = `${origin}/?doc=${newDocName()}`
+    await page.goto(address)
+    await expectLive(page)
+    await expect(manifest).toHaveCount(0)
+    await expect(hint).toContainText('Add to Home Screen')
+    // The hint must not push the page out of a narrow screen.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
+    await hint.getByRole('button').click()
+    await expect(hint).toBeHidden()
+
+    await page.reload()
+    await expectLive(page)
+    await expect(hint).toBeHidden()
+    expect(pageErrors.get(context) ?? [], 'uncaught errors in the pages').toEqual([])
+  } finally {
+    await context.close()
+    await stop()
+  }
+})
+
+test('opened from the Home Screen of an iPhone there is no hint, and an empty start page says how a document gets there', async ({ browser }) => {
+  const { origin, stop } = await serve('home-screen')
+  const context = await browser.newContext({ userAgent: IPHONE })
+  await context.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
+  try {
+    const page = await newTab(context)
+    await page.goto(`${origin}/`)
+    await expect(page.locator('#doc-empty')).toContainText('Safari')
+    await page.goto(`${origin}/?doc=${newDocName()}`)
+    await expectLive(page)
+    await expect(page.locator('#install-hint')).toBeHidden()
+  } finally {
+    await context.close()
+    await stop()
+  }
+})
+
+for (const kept of [true, false]) {
+  test(`the page asks the browser once to keep its storage, and ${kept ? 'says nothing when it does' : 'says so when it may be cleared'}`, async ({ context }) => {
+    const { origin, stop } = await serve(`storage-${kept}`)
+    try {
+      const page = await newTab(context)
+      await page.addInitScript((answer) => {
+        ;(window as unknown as { asked: number }).asked = 0
+        StorageManager.prototype.persisted = async () => false
+        StorageManager.prototype.persist = async () => {
+          ;(window as unknown as { asked: number }).asked++
+          return answer
+        }
+      }, kept)
+      await page.goto(`${origin}/?doc=${newDocName()}`)
+      await expectLive(page)
+      await expect.poll(() => page.evaluate(() => (window as unknown as { asked: number }).asked)).toBe(1)
+      if (kept) await expect(page.locator('#storage')).toBeHidden()
+      else await expect(page.locator('#storage')).toContainText('may clear')
+    } finally {
+      await stop()
+    }
+  })
+}
