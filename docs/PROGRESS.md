@@ -1127,3 +1127,19 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (82 files, 1,299 tests
 Not checked: a real phone that sleeps. The tests send the browser's events by hand. `docs/PHONE-CHECKS.md` has the list. Not run yet.
 
 What comes next: B19, keyboards that compose.
+
+## B19: keyboards that compose (2026-12-23)
+
+On top of B18.
+
+What changes for a person using Dipper: in the plain text editor (`?editor=textarea`), a word typed with a keyboard that composes, such as Vietnamese Telex, is no longer doubled when a friend types at the same moment. The friend's text shows when the word is finished. The normal editor was already right and did not change.
+
+What was measured first: "Việt" was composed in one page while a second page typed "B: " at the start. The normal editor gave "B: one Việt two" in both pages. The plain editor gave "B: one ViViệt two" in both pages.
+
+What was built: while a word is composed, the plain editor holds changes from others and writes them once at the end. The person's own letters still go out at once. An undo in the middle of a word ends the composition first.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (82 files, 1,312 tests passed), `npm run fuzz` (10,000 seeds for each ordering), `npm run e2e` (46 passed). Seven faults planted by hand, all caught.
+
+Not checked: a real phone keyboard. The tests drive the composition through the browser's developer tools. `docs/PHONE-CHECKS.md` has the line to run by hand. Not run yet.
+
+What comes next: B20, a local copy of the document.
