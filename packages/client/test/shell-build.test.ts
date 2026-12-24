@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SHELL_LINE, shellHash, shellOf, swSource } from '../shell-build.ts'
+import { SHELL_LINE, shellHash, shellOf, swSource, workerFile } from '../shell-build.ts'
 
 const file = (path: string, text: string): { path: string; bytes: Uint8Array } => ({ path, bytes: new TextEncoder().encode(text) })
 
@@ -59,5 +59,15 @@ describe('the worker file of the build', () => {
 
   it('refuses a worker source whose line is gone, so the build cannot ship a worker with no list', () => {
     expect(() => swSource('const x = 1\n', { hash: 'abc', files: [] })).toThrow(/line/)
+  })
+})
+
+describe('the worker file as the browser runs it', () => {
+  it('is a plain script: no export, valid syntax, and the list inside', async () => {
+    const source = `export const A = 1\nexport interface B { x: number }\n${SHELL_LINE}\nexport const c = SHELL.hash\n`
+    const out = await workerFile(source, { hash: 'abc', files: ['index.html'] })
+    expect(out).not.toMatch(/^export /m)
+    expect(out).toMatch(/"hash":\s*"abc"/)
+    expect(() => new Function(out)).not.toThrow()
   })
 })
