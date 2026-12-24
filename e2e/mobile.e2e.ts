@@ -71,7 +71,9 @@ for (const which of ['built', 'dev'] as const) {
     return page
   }
 
-  test(`${which} page: a phone shows the status and the editor with no sideways scroll, and typed text reaches a second page`, async ({ context }) => {
+  test(`${which} page: a phone shows the status and the editor with no sideways scroll, and typed text reaches a second page`, async ({ context, browserName }) => {
+    // What Safari on an iPhone says. WebKit says it by itself on a Mac and not on Linux.
+    if (browserName === 'webkit') await context.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: false }))
     const docName = newDocName()
     const a = await open(context, docName)
     const b = await open(context, docName)
@@ -79,6 +81,14 @@ for (const which of ['built', 'dev'] as const) {
     await fitsAcross(a)
     expect(await smallButtons(a)).toEqual([])
     await expect(a.locator('#status')).toBeInViewport({ ratio: 1 })
+
+    // Safari on an iPhone gets a hint on the first visit. Closed, it takes no room.
+    const hint = a.locator('#install-hint')
+    if (which === 'built' && browserName === 'webkit') {
+      await expect(hint).toBeInViewport({ ratio: 1 })
+      await hint.getByRole('button').tap()
+    }
+    await expect(hint).toBeHidden()
 
     // One line of controls, then the editor down to the bottom edge.
     const editor = (await a.locator('#editor').boundingBox())!

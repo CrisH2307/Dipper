@@ -9,12 +9,14 @@ import type { Editor } from './editor.ts'
 import { deleteOnRelay } from './delete-doc.ts'
 import { DocList, rowAddress } from './doc-list.ts'
 import { indexedDbCopy, indexedDbDocList, indexedDbStorage } from './indexeddb-storage.ts'
+import { keepStorage, linkManifest, showInstallHint } from './install.ts'
 import { LocalCopy } from './local-copy.ts'
 import { OfflineQueue } from './offline-queue.ts'
 import { defaultOrdering, orderings } from './orderings.ts'
 import { pageRights } from './rights.ts'
+import { registerShell } from './shell.ts'
 import { showStartPage } from './start-page.ts'
-import { STATUS_TEXT, copyText, deleteConfirmText, deleteNotSentText, goneText, loadingText, lostText, pendingText, peopleText, refusalText, restoredText, roleText, slowConnectText } from './status.ts'
+import { STATUS_TEXT, copyText, deleteConfirmText, deleteNotSentText, goneText, loadingText, lostText, pendingText, peopleText, refusalText, restoredText, roleText, slowConnectText, storageText } from './status.ts'
 import { LOST_LOG, SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
 import type { SyncStatus } from './sync.ts'
@@ -30,6 +32,11 @@ const devRelay = Number.isInteger(devRelayPort) && devRelayPort > 0 ? devRelayPo
 const defaultRelay = env?.DEV === true ? devRelay : OWN_ORIGIN
 // The product runs one ordering. The second one is for study, with `npm run dev`.
 const allowed = env?.DEV === true ? orderings : [defaultOrdering]
+// The product build only: `npm run dev` has no worker, so nothing is cached under the pages being developed.
+if (env?.DEV !== true) {
+  registerShell()
+  linkManifest(!isStartPage(location.search))
+}
 const result = readConfig(location.search, location, defaultRelay, allowed)
 
 // The documents opened on this device, for the start page. Kept in this browser. Without IndexedDB there is no
@@ -90,6 +97,7 @@ if (isStartPage(location.search)) {
   // The stored text goes in first. Until it is there nobody types: an edit made before it would be in its way.
   let ready = false
   let live = false
+  let wasLive = false
   const showStatus = (status: SyncStatus, detail?: string): void => {
     clearTimeout(slowTimer)
     statusPill.dataset.status = status
@@ -228,7 +236,19 @@ if (isStartPage(location.search)) {
         deleting = false
       }
       // Going live is what puts a document on this device's list, with the address it was opened by.
-      if (status === 'live') docList?.opened(docName, location.href, titleBox.title).catch(listFailed)
+      if (status === 'live') {
+        // The first time only: from here on there is something worth keeping, and worth a place on the home screen.
+        if (!wasLive && env?.DEV !== true) {
+          showInstallHint(byId('install-hint'))
+          void keepStorage(navigator.storage).then((kept) => {
+            const line = byId('storage')
+            line.textContent = storageText
+            line.hidden = kept
+          })
+        }
+        wasLive = true
+        docList?.opened(docName, location.href, titleBox.title).catch(listFailed)
+      }
       // Nothing is heard about the others while the connection is down, so their carets are not shown as if it were.
       if (status !== 'live') {
         cursors.clear()

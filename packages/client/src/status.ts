@@ -87,6 +87,13 @@ export const restoredText = (count: number): string =>
 export const copyText = (mayWrite: boolean): string =>
   `No connection yet. This is the text from your last visit${mayWrite ? '. You can go on writing: your edits are kept in this browser and sent when the connection is back.' : ', and it may have changed since.'}`
 
+/** Shown when the browser did not promise to keep this site's storage. */
+export const storageText = 'This browser may clear what Dipper keeps here, such as edits that were not sent yet. What the relay has is safe.'
+
+/** The empty list in an app on an iPhone's Home Screen, which does not share Safari's list. */
+export const homeScreenEmptyText =
+  'No documents opened in this app yet. It does not share the list in Safari. To add a document, open its link in Safari, tap Share, then Add to Home Screen.'
+
 /** Shown when the relay came back without text that it had before, so this page cannot send or receive. */
 export const lostText =
   'The relay lacks text that this page shows, so nothing is sent or received. Copy what you want to keep before you close or reload this page: after that it opens what the relay has.'
