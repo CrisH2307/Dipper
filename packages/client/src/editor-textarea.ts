@@ -85,14 +85,22 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
     event.preventDefault()
     run(action)
   }
+  // The end of a composition, waiting one task. Dropped when the next composition starts before it runs.
+  let endTimer: ReturnType<typeof setTimeout> | undefined
   // What was typed before an input method starts is a step of its own.
   const onCompositionStart = (): void => {
     history.settle()
+    clearTimeout(endTimer)
+    endTimer = undefined
     composing = true
+    binding.compositionStart()
   }
-  // Some browsers send the last input of a composition after this event, so the flag falls one task later.
+  // Some browsers send the last input of a composition after this event, so the composition ends one task later.
   const onCompositionEnd = (): void => {
-    setTimeout(() => {
+    endTimer = setTimeout(() => {
+      endTimer = undefined
+      // Before `composing` falls, so the last input still belongs to the composition's undo step.
+      binding.compositionEnd()
       composing = false
     }, 0)
   }
@@ -124,6 +132,7 @@ export const createTextareaEditor: CreateEditor = (parent, doc, hooks = {}) => {
       area.readOnly = on
     },
     destroy: () => {
+      clearTimeout(endTimer)
       binding.destroy()
       area.removeEventListener('keydown', onKeyDown)
       area.removeEventListener('beforeinput', onBeforeInput)
