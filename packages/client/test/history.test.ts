@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { Doc } from '@dipper/core'
 import type { Removed } from '@dipper/core'
 import { History, MERGE_MS, historyInput, historyKey } from '../src/history.ts'
+import type { HistoryOptions } from '../src/history.ts'
 
 /** A `Doc` with a history on a clock the test moves by hand. */
-const setup = (text = '') => {
+const setup = (text = '', options: Omit<HistoryOptions, 'now'> = {}) => {
   const doc = new Doc('me')
   if (text !== '') doc.insert(0, text)
   const clock = { now: 0 }
-  const history = new History(doc, { now: () => clock.now })
+  const history = new History(doc, { ...options, now: () => clock.now })
   /** Type `chars` one key at a time, `gap` ms apart, starting at `pos`. */
   const type = (chars: string, pos = doc.length, gap = 50, composing = false): void => {
     for (const char of chars) {
@@ -251,5 +252,102 @@ describe('a history that is locked, for a page that may only read', () => {
     history.lock(false)
     expect(history.redo()).toBe(3)
     expect(doc.text()).toBe('abc')
+  })
+})
+
+describe('undo and redo answers, for the toolbar buttons', () => {
+  /** A history whose `onChange` records the two answers each time they may have changed. */
+  const buttons = (text = '') => {
+    const calls: Array<[boolean, boolean]> = []
+    const ref: { history?: History } = {}
+    const made = setup(text, { onChange: () => calls.push([ref.history!.canUndo, ref.history!.canRedo]) })
+    ref.history = made.history
+    return { ...made, calls }
+  }
+
+  it('turns undo on at once when a character is typed, and signals the change', () => {
+    const { history, type, calls } = buttons()
+    expect(history.canUndo).toBe(false)
+    type('a')
+    expect(history.canUndo).toBe(true)
+    expect(calls).toEqual([[true, false]])
+  })
+
+  it('turns redo off at once when a new edit follows an undo, also while that edit is still open', () => {
+    const { history, type, calls } = buttons()
+    type('ab')
+    history.undo()
+    expect(history.canRedo).toBe(true)
+    type('c')
+    expect(history.canRedo).toBe(false)
+    expect(calls.at(-1)).toEqual([true, false])
+  })
+
+  it('does not close the open step when it is read', () => {
+    const { doc, history, type } = buttons()
+    type('ab')
+    expect(history.canUndo).toBe(true)
+    expect(history.canUndo).toBe(true)
+    type('c')
+    history.undo()
+    expect(doc.text()).toBe('')
+  })
+
+  it('leaves nothing to undo after a composing step whose text was all taken out again', () => {
+    const { doc, history, type, remove } = buttons()
+    type('ab', 0, 50, true)
+    remove(0, 2, true)
+    expect(doc.text()).toBe('')
+    expect(history.canUndo).toBe(false)
+    expect(history.undo()).toBeNull()
+  })
+
+  it('answers false for both while locked, and gives the answers back when unlocked', () => {
+    const { history, type, calls } = buttons()
+    type('abc')
+    history.settle()
+    history.lock(true)
+    expect(history.canUndo).toBe(false)
+    expect(history.canRedo).toBe(false)
+    expect(calls.at(-1)).toEqual([false, false])
+    history.lock(false)
+    expect(history.canUndo).toBe(true)
+    expect(calls.at(-1)).toEqual([true, false])
+  })
+
+  it('calls the listener only when one of the answers really changed', () => {
+    const { history, type, calls } = buttons()
+    type('abcdef')
+    type('g')
+    expect(calls).toEqual([[true, false]])
+    history.undo()
+    expect(calls).toEqual([[true, false], [false, true]])
+    history.lock(true)
+    history.lock(true)
+    expect(calls).toHaveLength(3)
+  })
+
+  it('turns undo off at once when an undo empties the list', () => {
+    const { history, type, calls } = buttons()
+    type('a')
+    history.settle()
+    expect(history.undo()).toBe(0)
+    expect(history.canUndo).toBe(false)
+    expect(calls.at(-1)).toEqual([false, true])
+  })
+
+  it('keeps undo on after a remote delete took the step\'s text, and undo then changes nothing: a known limit', () => {
+    const { doc, history, type } = buttons()
+    type('hi')
+    history.settle()
+    const other = new Doc('other')
+    other.applyAll(doc.allOps())
+    doc.applyAll(other.delete(0, 2))
+    expect(doc.text()).toBe('')
+    // The history cannot see remote edits, so the step still counts until it is used.
+    expect(history.canUndo).toBe(true)
+    expect(history.undo()).toBeNull()
+    expect(doc.text()).toBe('')
+    expect(history.canUndo).toBe(false)
   })
 })
