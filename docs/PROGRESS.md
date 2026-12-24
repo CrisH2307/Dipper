@@ -1113,3 +1113,17 @@ Checked: `npm run build`, `npm run typecheck`, `npm test` (82 files, 1,284 tests
 Not checked: a real phone and a real on-screen keyboard. `docs/PHONE-CHECKS.md` has the list. Not run yet.
 
 What comes next: B18, back from sleep at once, and undo buttons.
+
+## B18: back from sleep at once, and undo buttons (2026-12-23)
+
+On top of B17.
+
+What changes for a person using Dipper: a phone that wakes up connects at once. Before, it could wait up to 5 seconds for the next try. Undo and Redo are now buttons in the toolbar, on every screen. They are grey when there is nothing to undo or redo.
+
+What was built: one call, `resume`, for the three moments a page comes back: it is shown again, it comes out of the browser's cache, or the network is back. Several of them in a row open one connection. A page that was switched off stays off. The buttons do what the keys do, keep the phone's keyboard open, and also work in the middle of a word.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (82 files, 1,299 tests passed), `npm run fuzz` (10,000 seeds for each ordering), `npm run e2e` (42 passed). Nine faults planted by hand, all caught.
+
+Not checked: a real phone that sleeps. The tests send the browser's events by hand. `docs/PHONE-CHECKS.md` has the list. Not run yet.
+
+What comes next: B19, keyboards that compose.

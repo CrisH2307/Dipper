@@ -1628,10 +1628,9 @@ In both cases the editor then scrolls its own caret into view. A pinch zoom also
 ## Back from sleep, and undo buttons (B18)
 
 A phone that slept, or a page that came back from the back forward cache, may hold a dead socket or a retry that is
-still waiting. The page is meant to call `SyncClient.resume()` when it is shown again, when it comes back from the back forward
-cache, and when the browser says it is online. `resume` replaces `pingNow`, which only pinged an open link. Two public
-methods for the same moment would leave the page to choose between them. `pingNow` stays as a one line alias until
-`main.ts` calls `resume`, and then it goes.
+still waiting. The page calls `SyncClient.resume()` when it is shown again (`visibilitychange`), when it comes back from
+the back forward cache (`pageshow`), and when the browser says it is online (`online`). `resume` replaces `pingNow`,
+which only pinged an open link. Two public methods for the same moment would leave the page to choose between them.
 
 What `resume` does, and why:
 
@@ -1657,7 +1656,20 @@ Undo and redo answers, for the toolbar buttons:
 - Both answers are false while locked. The lock is for a page that may only read.
 - `onChange` runs only when one answer changed. Typing a word is one call, not one per key.
 
-What the tests prove (`sync.test.ts`, `history.test.ts`): a retry that is waiting connects at once and its timer is
+The two buttons stand in the toolbar on every screen, not only on phones, and do what the keys do. Two choices:
+
+- A press does not take the focus from the editor (`mousedown` is cancelled on the group). On a phone, losing the focus
+  closes the keyboard, and the next tap would have to open it again.
+- The buttons also work in the middle of a word that an input method composes. The keys do nothing there, because the
+  input method owns them. A button that did nothing would look broken: Android keyboards compose plain words, so
+  "in the middle of a word" is where a person usually is.
+
+What the browser tests prove: type, Undo, Redo by touch in both pages on both phone profiles, with the focus kept; Undo
+while composing, in both editors; each of the three events connects once with the page's clock standing still, all three
+in a row connect once, and none connects a page that was switched off (`mobile.e2e.ts`, `input.e2e.ts`,
+`network.e2e.ts`).
+
+What the unit tests prove (`sync.test.ts`, `history.test.ts`): a retry that is waiting connects at once and its timer is
 gone; two resumes in a row give one socket; an opening socket is left alone, and one opening for 30 s is replaced once;
 a switched off, refused, gone, stopped or unstarted client does not connect; the retry delay starts again after a
 resume; the answers and the listener follow every case above. Seven faults were planted by hand and each was caught by
