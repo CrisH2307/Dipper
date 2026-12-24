@@ -1,0 +1,29 @@
+# Checks on a real phone
+
+The browser tests use a phone's size, touch and user agent, but no real phone. Playwright's WebKit is not Safari on an
+iPhone, and no test browser has an on-screen keyboard. So this list is done by hand, once on an iPhone (Safari) and once
+on an Android phone (Chrome).
+
+## Before you start
+
+Follow `docs/DEPLOY-MAC.md` to get a link that opens on the phone. Open the same document on the Mac, so you can see both
+screens. Use a document with nothing private in it.
+
+## The page fits (B17)
+
+| # | Do this | It is right when |
+| --- | --- | --- |
+| 1 | Open the link on the phone | The title, the status and Menu are on one line. The status says Live. Nothing scrolls sideways |
+| 2 | Tap the text and type a few words | The words show on the Mac |
+| 3 | Type until the text is longer than the screen, with the keyboard open | The line you type on stays above the keyboard. The status stays on screen |
+| 4 | Close the keyboard, then open it again | The text fills the screen, then makes room again. The caret can be seen |
+| 5 | Turn the phone on its side and back, with the keyboard open and closed | The same as 3 and 4. No text under the notch |
+| 6 | Tap Menu, then Menu again | All documents and Delete document show, then go. Do not tap Delete unless you mean it |
+| 7 | Lock the phone, wait ten seconds, unlock it, type | The words show on the Mac |
+
+## Results
+
+| Date | Phone and system | Browser | Checks | Result |
+| --- | --- | --- | --- | --- |
+| | iPhone | Safari | B17, 1 to 7 | not run yet |
+| | Android phone | Chrome | B17, 1 to 7 | not run yet |

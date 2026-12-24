@@ -621,3 +621,166 @@ tr.active-row {
   font-family: var(--mono);
   font-size: 0.85em;
 }
+
+/* Controls that only the phone layout has. */
+#menu,
+.home {
+  display: none;
+}
+
+/* On a wide screen the controls in the menu stand in the row above the editor. */
+.tools {
+  display: contents;
+}
+
+/*
+ * The phone layout: a narrow screen, or a low one, which is a phone held sideways. An open document takes the
+ * whole screen: one line of controls, then the editor. The page itself does not scroll, only the editor does.
+ */
+@media (max-width: 720px), (max-height: 500px) {
+  button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* `--visible-*` say which part of the page a keyboard leaves free: see `visible-area.ts`. */
+  body:has(#app:not([hidden])) {
+    position: fixed;
+    top: var(--visible-top, 0);
+    left: 0;
+    right: 0;
+    height: var(--visible-height, 100dvh);
+    overflow: hidden;
+  }
+
+  body:has(#app:not([hidden])) :is(.top, .intro) {
+    display: none;
+  }
+
+  .page:has(#app:not([hidden])) {
+    max-width: none;
+    height: 100%;
+    margin: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  #app {
+    display: grid;
+    height: 100%;
+    margin: 0;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'title status menu'
+      'tools tools tools'
+      'notice notice notice'
+      'pending pending pending'
+      'people people people'
+      'editor editor editor'
+      'more more more';
+  }
+
+  #app > * {
+    margin: 0;
+  }
+
+  #app .controls {
+    display: contents;
+  }
+
+  #app .spacer {
+    display: none;
+  }
+
+  #app .doc-title {
+    grid-area: title;
+    width: auto;
+    min-width: 0;
+    min-height: 44px;
+    margin: 0.25rem;
+    font-size: 1rem;
+  }
+
+  #status {
+    grid-area: status;
+    align-self: center;
+    max-width: 45vw;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  #menu {
+    grid-area: menu;
+    display: block;
+    margin: 0.25rem;
+  }
+
+  .tools {
+    grid-area: tools;
+    display: none;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.25rem 0.5rem 0.5rem;
+  }
+
+  .menu-open .tools {
+    display: flex;
+  }
+
+  .home {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 0.5rem;
+  }
+
+  #notice {
+    grid-area: notice;
+    margin: 0.25rem 0.5rem;
+    max-height: 30dvh;
+    overflow: auto;
+  }
+
+  #pending,
+  #app .people {
+    padding: 0 0.75rem 0.25rem;
+    font-size: 0.8rem;
+  }
+
+  #pending {
+    grid-area: pending;
+  }
+
+  /* Nothing waits: no line for it on a small screen. */
+  #pending[data-count='0'] {
+    display: none;
+  }
+
+  #app .people {
+    grid-area: people;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  #editor {
+    grid-area: editor;
+    height: auto;
+    min-height: 0;
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+
+  .more {
+    grid-area: more;
+    display: none;
+    max-height: 40dvh;
+    overflow: auto;
+    padding: 0.75rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .menu-open .more {
+    display: block;
+  }
+}

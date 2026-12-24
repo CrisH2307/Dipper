@@ -13,6 +13,12 @@ export interface Editor {
    * reports the new selection through `onSelection`.
    */
   select(head: number, anchor: number): void
+  /**
+   * Scroll this page's own caret into view if the editor has the focus. For
+   * when the editor became smaller. The textarea leaves this to the browser,
+   * which has no call for it.
+   */
+  showOwnCaret(): void
   /** Draw the carets of the other clients, replacing those drawn before. The textarea cannot draw any. */
   showCarets(carets: readonly Caret[]): void
   /**

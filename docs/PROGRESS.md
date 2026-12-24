@@ -1099,3 +1099,17 @@ Not checked: anything on a Mac. Any `tailscale` command: each was read on Tailsc
 Tests for the log's form and for the settings were written together with their code. The tests for the relay, the server and the start file were written before the code.
 
 What comes next: the steps on your Mac, whenever you want to try it. After that, phase 3 has step 2 (Cloudflare, B22 and B23), and phase 4 is phones (B17 onward).
+
+## B17: a page that fits a phone (2026-12-23)
+
+The first step of phase 4. Cut from `qa` after B16.
+
+What changes for a person using Dipper: on a phone, an open document fills the screen. The title, the status and a Menu button are on one line, and the text has the rest. Buttons are large enough for a finger. The line being typed stays above the keyboard. On a laptop nothing changes.
+
+What was built: the phone layout in the stylesheet, the menu, and a small part that follows the space a keyboard leaves free. `npm run e2e` and GitHub now also run the phone tests, in Chromium as a Pixel 7 and in WebKit as an iPhone 15.
+
+Checked: `npm run build`, `npm run typecheck`, `npm test` (82 files, 1,284 tests passed), `npm run e2e` (35 passed: the 19 desktop tests as before, and 8 on each phone profile). The phone tests were written first and all 8 failed on both profiles.
+
+Not checked: a real phone and a real on-screen keyboard. `docs/PHONE-CHECKS.md` has the list. Not run yet.
+
+What comes next: B18, back from sleep at once, and undo buttons.

@@ -17,6 +17,7 @@ import { STATUS_TEXT, deleteConfirmText, deleteNotSentText, goneText, loadingTex
 import { SyncClient } from './sync.ts'
 import { TitleBox, tabTitle } from './title.ts'
 import type { SyncStatus } from './sync.ts'
+import { followVisibleArea } from './visible-area.ts'
 
 // What Vite tells the page: `DEV` is true under `npm run dev` and false in the product build.
 const env = (import.meta as { env?: { readonly DEV?: boolean; readonly VITE_RELAY_PORT?: string } }).env
@@ -109,6 +110,7 @@ if (isStartPage(location.search)) {
   const showPending = (count: number): void => {
     unsent = count
     pendingLabel.textContent = pendingText(count)
+    pendingLabel.dataset.count = String(count)
     if (gone) showNotice(goneText(count))
     else if (live && role === 'read') showNotice(roleText(role, count), true)
   }
@@ -234,6 +236,13 @@ if (isStartPage(location.search)) {
     if (deleting) deleteButton.disabled = true
     else showNotice(deleteNotSentText)
   })
+  // On a small screen the controls that are used least are behind this button. The stylesheet does the rest.
+  const menuButton = byId('menu')
+  menuButton.addEventListener('click', () => {
+    const open = byId('app').classList.toggle('menu-open')
+    menuButton.setAttribute('aria-expanded', String(open))
+  })
+
   let online = true
   offlineButton?.addEventListener('click', () => {
     online = !online
@@ -250,6 +259,10 @@ if (isStartPage(location.search)) {
     },
   })
   editor = made
+  // A keyboard that opens takes away the lower half of the page, which is where the caret often is.
+  if (window.visualViewport) {
+    followVisibleArea(window.visualViewport, (name, value) => document.documentElement.style.setProperty(name, value), () => made.showOwnCaret())
+  }
   applyRights()
   showCarets()
   // A link to the same document with another key changes only the part after "#", and a browser does not load

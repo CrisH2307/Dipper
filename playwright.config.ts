@@ -40,7 +40,10 @@ export default defineConfig({
   // `channel: 'chromium'` runs the full browser without a window, not the separate headless shell: the tests
   // exist to see what a person's browser does with keys, the DOM and IndexedDB.
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
+    { name: 'chromium', testIgnore: '**/mobile.e2e.ts', use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
+    // A phone's size, touch and user agent. WebKit here is not iOS Safari: docs/PHONE-CHECKS.md is for real phones.
+    { name: 'mobile-chrome', testMatch: '**/mobile.e2e.ts', use: { ...devices['Pixel 7'], channel: 'chromium' } },
+    { name: 'mobile-webkit', testMatch: '**/mobile.e2e.ts', use: { ...devices['iPhone 15'] } },
     // The recorded walkthrough: slow on purpose, so it is a project of its own and `npm run e2e` stays fast.
     { name: 'walkthrough', testMatch: '**/*.walkthrough.ts', use: { ...devices['Desktop Chrome'], channel: 'chromium' } },
     // Timings of typing: they depend on the machine, so they run by hand (`npm run e2e:latency`) and never block a merge.

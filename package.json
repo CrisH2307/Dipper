@@ -12,7 +12,7 @@
     "build": "tsc -b packages/core/tsconfig.build.json",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p e2e/tsconfig.json --noEmit && tsc -p packages/yardstick/tsconfig.json --noEmit",
     "test": "vitest run",
-    "e2e": "playwright test --project=chromium",
+    "e2e": "playwright test --project=chromium --project=mobile-chrome --project=mobile-webkit",
     "walkthrough": "playwright test --project=walkthrough",
     "e2e:latency": "playwright test --project=latency",
     "fuzz": "node packages/core/fuzz/run.ts",

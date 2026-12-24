@@ -1600,3 +1600,27 @@ Step 1 of the free plan puts the relay on the internet from Cris's Mac, behind a
 The tests live in `e2e/` as `*.e2e.ts` so vitest does not collect them. They run one at a time against one relay, each on a document name of its own. They use the full Chromium without a window, not the smaller headless shell, because the goal is to see what a person's browser does. Only Chromium: the code under test uses nothing engine specific, and each extra engine is another download on every CI run.
 
 **A recorded walkthrough next to the tests.** A passing test says nothing a person can look at. `npm run walkthrough` plays the same features slowly and records them. Playwright records one video per page, so two real tabs would give two videos to watch side by side by hand. The walkthrough instead opens one window with two frames, each holding the editor page: one video shows both. Frames of one origin share IndexedDB and each has a WebSocket of its own, so they behave like two tabs. What is lost: a window has one keyboard, so typing "at once" is alternating keystrokes, and closing a tab is not shown. The real two tab cases stay in the tests. CI keeps the video for 30 days with `actions/upload-artifact`, pinned by commit like the other actions.
+
+## The phone layout (B17)
+
+An open document takes the whole screen of a phone: one line with the title, the status and a menu, then the editor down to the bottom edge. The page itself does not scroll, only the text does.
+
+**One page, one stylesheet.** The same HTML serves a laptop and a phone. The layout switches at 720 px of width, and also at 500 px of height, which is a phone held sideways. The switch looks at the size of the screen and not at touch, so a narrow window on a laptop gets it too. The options were a second page for phones (two pages to keep in step) and a menu on every screen (hides controls where there is room).
+
+**The menu** is a button that sets one class. It holds the way back to the list of documents, Delete, and under `npm run dev` the tools for study. The status never goes into it: a person must see that they are offline without looking for it. The editor stays on screen while the menu is open.
+
+**The keyboard.** Android and iOS differ:
+
+| | What the keyboard does to the page | What Dipper does |
+| --- | --- | --- |
+| Android, Chrome | Makes the page shorter, because the viewport tag asks for it (`interactive-widget=resizes-content`) | The editor shrinks with the page |
+| iPhone, Safari | Covers the page. Only the visual viewport gets smaller, and it may move down the page | `visible-area.ts` tells the stylesheet the height and the top of the part that can be seen, and the layout fits itself into it |
+
+In both cases the editor then scrolls its own caret into view. A pinch zoom also makes the visual viewport smaller. The layout ignores it, or the text would shrink away from the person zooming in.
+
+**Limits.**
+
+- The textarea editor (`?editor=textarea`) leaves the scroll to the caret to the browser. A textarea has no call for it. The editor people get is CodeMirror.
+- The tests change the size of the page, and give it a stand-in for the visual viewport. No real keyboard was opened. `docs/PHONE-CHECKS.md` is for that.
+
+**Tests.** `e2e/mobile.e2e.ts` runs in Chromium as a Pixel 7 and in WebKit as an iPhone 15, both cut to 360 by 740, on the built page and on the dev page: no sideways scroll, no button under 44 px, the status on screen, typed text in a second page, the menu, and the caret above the keyboard in both ways. `packages/client/test/visible-area.test.ts` holds the zoom rule.
