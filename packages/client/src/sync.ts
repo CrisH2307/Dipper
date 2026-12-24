@@ -298,11 +298,6 @@ export class SyncClient {
     this.freshStart()
   }
 
-  /** The old name of `resume`. `main.ts` calls it until it calls `resume`: remove it with that change. */
-  pingNow(): void {
-    this.resume()
-  }
-
   /**
    * Ask the relay to delete the document, for everyone. Sent only while live.
    * Returns whether it was sent. The document counts as deleted once the

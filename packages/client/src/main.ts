@@ -223,11 +223,16 @@ if (isStartPage(location.search)) {
       if (selection !== null) editor?.select(doc.posOfAnchor(selection.head) ?? 0, doc.posOfAnchor(selection.anchor) ?? 0)
     },
   })
-  // A hidden tab gets slow timers, so the sync client does not judge a quiet link there. Back in view, it asks
-  // the relay at once, and a link that died meanwhile is noticed within the usual limit.
+  // A hidden tab gets slow timers, and a sleeping phone none, so the sync client does not judge a quiet link there.
+  // Back in view, or back on a network, a link that is down connects at once, and one that died unseen is noticed
+  // within the usual limit. A phone that wakes up sends several of these in a row.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') sync.pingNow()
+    if (document.visibilityState === 'visible') sync.resume()
   })
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) sync.resume()
+  })
+  window.addEventListener('online', () => sync.resume())
 
   deleteButton.addEventListener('click', () => {
     if (!confirm(deleteConfirmText(titleBox.title, docName))) return
